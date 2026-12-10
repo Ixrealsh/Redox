@@ -849,6 +849,100 @@
   border-color: var(--color-red);
 }
 
+/* --- Card image chooser --- */
+.coverHint {
+  margin: 0 0 var(--space-2);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--color-steel);
+}
+
+.coverChooser {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.coverOptions {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.coverOption {
+  position: relative;
+  width: 72px;
+  aspect-ratio: 4/5;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.02);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.coverOption img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.coverOption:hover {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.coverOption:focus-visible {
+  outline: 2px solid var(--color-red, #d72638);
+  outline-offset: 2px;
+}
+
+.coverOptionActive,
+.coverOptionActive:hover {
+  border-color: var(--color-red, #d72638);
+  box-shadow: 0 0 0 2px var(--color-red, #d72638);
+}
+
+.coverOptionLabel {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 2px 4px;
+  background: rgba(0, 0, 0, 0.75);
+  color: var(--color-white, #fff);
+  font-size: 9px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.coverOptionActive .coverOptionLabel {
+  background: var(--color-red, #d72638);
+  font-weight: 600;
+}
+
+.coverUpload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-style: dashed;
+  color: var(--color-steel);
+  font-size: 9px;
+}
+
+.coverUpload span:first-child {
+  font-size: 1rem;
+}
+
 /* --- Form CTA Actions --- */
 .formActions {
   display: flex;

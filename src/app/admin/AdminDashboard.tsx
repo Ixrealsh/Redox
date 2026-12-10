@@ -394,6 +394,26 @@ export function AdminDashboard({
   const [activeVariantUploadIndex, setActiveVariantUploadIndex] = useState<number | null>(null);
   const variantFileInputRef = useRef<HTMLInputElement>(null);
 
+  /**
+   * A cover photo uploaded on its own, outside any colour variant. Kept apart
+   * from `productForm.image` so picking a variant photo as the card image and
+   * then changing your mind does not throw the upload away.
+   */
+  const [standaloneCoverImage, setStandaloneCoverImage] = useState('');
+
+  /** Every photo the admin can put on the shop card: the standalone upload first, then each variant's photos in order. */
+  const cardImageOptions = useMemo(
+    () => Array.from(new Set([standaloneCoverImage, ...colorVariants.flatMap((variant) => variant.imageUrls)].filter(Boolean))),
+    [standaloneCoverImage, colorVariants]
+  );
+
+  /**
+   * The photo the card will really show. If the chosen one has since been
+   * deleted from its variant, fall back to the first photo still there, so a
+   * saved card never points at an image that is gone.
+   */
+  const cardImage = cardImageOptions.includes(productForm.image) ? productForm.image : cardImageOptions[0] || '';
+
   // Drop Form State
   const [dropForm, setDropForm] = useState({
     slug: '',
@@ -889,6 +909,7 @@ export function AdminDashboard({
       if (response.ok && data.url) {
         if (targetField === 'product') {
           setProductForm((prev) => ({ ...prev, image: data.url }));
+          setStandaloneCoverImage(data.url);
         } else if (targetField === 'drop') {
           setDropForm((prev) => ({ ...prev, image: data.url }));
         } else if (targetField === 'collection') {
@@ -904,6 +925,7 @@ export function AdminDashboard({
           const base64data = reader.result as string;
           if (targetField === 'product') {
             setProductForm((prev) => ({ ...prev, image: base64data }));
+            setStandaloneCoverImage(base64data);
           } else if (targetField === 'drop') {
             setDropForm((prev) => ({ ...prev, image: base64data }));
           } else if (targetField === 'collection') {
@@ -922,6 +944,7 @@ export function AdminDashboard({
         const base64data = reader.result as string;
         if (targetField === 'product') {
           setProductForm((prev) => ({ ...prev, image: base64data }));
+          setStandaloneCoverImage(base64data);
         } else if (targetField === 'drop') {
           setDropForm((prev) => ({ ...prev, image: base64data }));
         } else if (targetField === 'collection') {
@@ -1132,8 +1155,8 @@ export function AdminDashboard({
             unitPrice: Number(productForm.wholesalePrice)
           }
         : null,
-      image: productForm.image || colorVariants.flatMap((variant) => variant.imageUrls).find(Boolean) || '',
-      secondaryImage: finalColorImages[finalColors[0]]?.[0] || productForm.image,
+      image: cardImage,
+      secondaryImage: finalColorImages[finalColors[0]]?.[0] || cardImage,
       imageAlt: productForm.name,
       rating: 4.8,
       reviewCount: 24
@@ -1449,11 +1472,15 @@ export function AdminDashboard({
       };
     });
 
-    setColorVariants(
+    const loadedVariants =
       variantsList.length > 0
         ? variantsList
-        : [{ colorName: safeColors[0] || 'Obsidian Black', imageUrls: p.image ? [p.image] : [], sizes: createSizeRows() }]
-    );
+        : [{ colorName: safeColors[0] || 'Obsidian Black', imageUrls: p.image ? [p.image] : [], sizes: createSizeRows() }];
+    setColorVariants(loadedVariants);
+
+    // A cover that is not one of the variant photos was uploaded on its own: keep it selectable.
+    const coverIsVariantPhoto = loadedVariants.some((variant) => variant.imageUrls.includes(p.image));
+    setStandaloneCoverImage(p.image && !coverIsVariantPhoto ? p.image : '');
 
     setShowProductModal(true);
   };
@@ -1765,6 +1792,7 @@ export function AdminDashboard({
                   { colorName: 'Obsidian Black', imageUrls: [], sizes: createSizeRows() },
                   { colorName: 'Oxide Bone', imageUrls: [], sizes: createSizeRows() }
                 ]);
+                setStandaloneCoverImage('');
                 setShowProductModal(true);
               }}
             >
@@ -3026,29 +3054,71 @@ export function AdminDashboard({
 
 
 
-                {/* Image Upload Widget */}
+                {/* Card Image: the photo shown on the shop card before the product is opened */}
                 <div className={`${styles.field} ${styles.formGridFull}`}>
-                  <label className={styles.fieldLabel}>Product Display Image *</label>
-                  {productForm.image ? (
-                    <div style={{ position: 'relative', display: 'inline-block' }}>
+                  <label className={styles.fieldLabel}>Card Image *</label>
+                  <p className={styles.coverHint}>
+                    The photo customers see on the shop card before they open the product. Pick any photo below,
+                    from any colour variant, or upload a separate one.
+                  </p>
+                  {cardImage ? (
+                    <div className={styles.coverChooser}>
                       <div className={styles.uploadedPreview}>
-                        <Image 
-                          src={productForm.image} 
-                          alt="Product preview" 
-                          fill 
-                          className={styles.previewImage} 
+                        <Image
+                          src={cardImage}
+                          alt="Card image preview"
+                          fill
+                          className={styles.previewImage}
                         />
-                        <button 
-                          type="button" 
-                          className={styles.removeImage}
-                          onClick={() => setProductForm((p) => ({ ...p, image: '' }))}
+                        {cardImage === standaloneCoverImage && (
+                          <button
+                            type="button"
+                            aria-label="Remove the separately uploaded card image"
+                            className={styles.removeImage}
+                            onClick={() => {
+                              setStandaloneCoverImage('');
+                              setProductForm((p) => ({ ...p, image: '' }));
+                            }}
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+
+                      <div className={styles.coverOptions} role="group" aria-label="Choose the card image">
+                        {cardImageOptions.map((url, optionIndex) => {
+                          const source =
+                            url === standaloneCoverImage
+                              ? 'Separate upload'
+                              : colorVariants.find((variant) => variant.imageUrls.includes(url))?.colorName || 'Variant photo';
+                          const isSelected = url === cardImage;
+                          return (
+                            <button
+                              key={url}
+                              type="button"
+                              aria-pressed={isSelected}
+                              aria-label={`Use ${source} photo ${optionIndex + 1} on the card`}
+                              className={`${styles.coverOption} ${isSelected ? styles.coverOptionActive : ''}`}
+                              onClick={() => setProductForm((p) => ({ ...p, image: url }))}
+                              title={source}
+                            >
+                              <img src={url} alt="" />
+                              <span className={styles.coverOptionLabel}>{isSelected ? 'On card' : source}</span>
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className={`${styles.coverOption} ${styles.coverUpload}`}
+                          onClick={() => {
+                            setUploadingImageField('product');
+                            fileInputRef.current?.click();
+                          }}
                         >
-                          &times;
+                          <span aria-hidden="true">☁</span>
+                          <span>{uploadingImageField === 'product' ? 'Uploading…' : standaloneCoverImage ? 'Replace upload' : 'Upload separate'}</span>
                         </button>
                       </div>
-                      <p style={{ fontSize: '0.75rem', color: '#10b981', marginTop: 'var(--space-1)', fontFamily: 'monospace' }}>
-                        Linked to Cloudinary image safely!
-                      </p>
                     </div>
                   ) : (
                     <div 
@@ -3061,6 +3131,9 @@ export function AdminDashboard({
                       <span className={styles.uploadIcon}>☁</span>
                       <span className={styles.uploadText}>
                         {uploadingImageField === 'product' ? 'Securely Uploading to Cloudinary...' : 'Click to Upload Image to Cloudinary'}
+                      </span>
+                      <span className={styles.coverHint}>
+                        Or add photos to a colour variant below, then pick one here.
                       </span>
                     </div>
                   )}
@@ -3215,9 +3288,10 @@ export function AdminDashboard({
                                   width: '64px', 
                                   height: '64px', 
                                   borderRadius: 'var(--radius-sm)', 
-                                  overflow: 'hidden', 
-                                  border: '1px solid var(--color-border)' 
+                                  overflow: 'hidden',
+                                  border: url === cardImage ? '2px solid var(--color-red, #d72638)' : '1px solid var(--color-border)'
                                 }}
+                                title={url === cardImage ? 'Shown on the shop card' : undefined}
                               >
                                 <img src={url} alt={variant.colorName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                 <button
@@ -3311,7 +3385,7 @@ export function AdminDashboard({
                 <button type="button" className={styles.cancelButton} onClick={() => setShowProductModal(false)}>
                   Cancel
                 </button>
-                <button type="submit" className={styles.saveButton} disabled={!productForm.image}>
+                <button type="submit" className={styles.saveButton} disabled={!cardImage}>
                   {isDbConnected ? (productForm.id ? 'Save Live' : 'Create Live') : (productForm.id ? 'Update Sandbox' : 'Create Sandbox')}
                 </button>
               </div>
