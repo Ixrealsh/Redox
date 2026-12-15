@@ -4,7 +4,7 @@ import Image from 'next/image';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Product } from '@/types/product';
 import { getProductStockSummary, visibleProducts } from '@/lib/inventory';
-import { pickHeroProduct } from '@/lib/hero-product';
+import { resolveHero, type HeroPick } from '@/lib/hero-product';
 import { moveItem, sameOrder } from '@/lib/product-order';
 import { ArrowDownIcon, ArrowUpIcon, DragHandleIcon, ToTopIcon } from '@/components/ui/Icons';
 import styles from './ProductOrderPanel.module.css';
@@ -12,6 +12,8 @@ import styles from './ProductOrderPanel.module.css';
 interface ProductOrderPanelProps {
   /** The catalogue in its current shop order. */
   products: Product[];
+  /** What the owner put in the homepage picture. Empty means the site chooses. */
+  heroPicks: HeroPick[];
   saving: boolean;
   onCancel: () => void;
   onSave: (ids: string[]) => void;
@@ -27,7 +29,7 @@ type Control = 'handle' | 'up' | 'down' | 'top';
  * arrows — the top row shows first on the homepage, the shop and search.
  * Nothing changes on the site until Save.
  */
-export function ProductOrderPanel({ products, saving, onCancel, onSave }: ProductOrderPanelProps) {
+export function ProductOrderPanel({ products, heroPicks, saving, onCancel, onSave }: ProductOrderPanelProps) {
   const savedIds = useMemo(() => products.map((product) => product.id), [products]);
   const [draftIds, setDraftIds] = useState<string[]>(savedIds);
   const [dragId, setDragId] = useState<string | null>(null);
@@ -46,7 +48,7 @@ export function ProductOrderPanel({ products, saving, onCancel, onSave }: Produc
 
   const orderedIds = useMemo(() => ordered.map((product) => product.id), [ordered]);
   const changed = !sameOrder(orderedIds, savedIds);
-  const heroId = useMemo(() => pickHeroProduct(visibleProducts(ordered))?.id ?? null, [ordered]);
+  const heroIds = useMemo(() => new Set(resolveHero(visibleProducts(ordered), heroPicks).products.map((product) => product.id)), [ordered, heroPicks]);
 
   /** Keeps focus on the control that was used, so repeated taps keep moving the same piece. */
   const focusControl = (id: string, control: Control) => {
@@ -193,9 +195,9 @@ export function ProductOrderPanel({ products, saving, onCancel, onSave }: Produc
 
               <span className={styles.info}>
                 <span className={styles.name}>{product.name}</span>
-                {(product.id === heroId || product.visibility === 'hidden' || soldOut) && (
+                {(heroIds.has(product.id) || product.visibility === 'hidden' || soldOut) && (
                   <span className={styles.tags}>
-                    {product.id === heroId && <span className={styles.tagHero}>Homepage hero</span>}
+                    {heroIds.has(product.id) && <span className={styles.tagHero}>Homepage picture</span>}
                     {product.visibility === 'hidden' && <span className={styles.tagHidden}>Hidden</span>}
                     {soldOut && <span className={styles.tagSoldOut}>Sold out</span>}
                   </span>

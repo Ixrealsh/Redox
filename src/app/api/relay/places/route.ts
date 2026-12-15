@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
-import { isRelayConfigured, RelayError, searchRelayPlaces } from '@/lib/relay';
+import { getRelayCatalog, isRelayConfigured, RelayError, searchRelayPlaces } from '@/lib/relay';
 import { rateLimit, requestKey } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
@@ -32,12 +32,20 @@ export async function GET(request: Request) {
   try {
     const settings = await getDeliverySettings();
     if (!settings.relay.enabled || !isRelayConfigured()) {
-      return NextResponse.json({ error: 'Accra delivery is not available right now.' }, { status: 404 });
+      return NextResponse.json({ error: 'Accra rider delivery is not available right now.' }, { status: 404 });
     }
     if (hasPin && !inGreaterAccra(lat, lng)) {
       return NextResponse.json({ outsideAccra: true, city: null, places: [] });
     }
     const result = await searchRelayPlaces(hasPin ? { lat, lng } : { q });
+    if (hasPin) {
+      // Relay prices a pin to the metre, but the customer is choosing a town and
+      // the order is quoted for that town. Show the town's own price, so the
+      // fee on screen is the fee they are charged.
+      const { areas } = await getRelayCatalog();
+      const byName = new Map(areas.map((area) => [area.area.toLowerCase(), area]));
+      result.places = result.places.map((place) => byName.get(place.area.toLowerCase()) || place);
+    }
     return NextResponse.json(result, { headers: { 'Cache-Control': 'private, max-age=60' } });
   } catch (error) {
     if (error instanceof RelayError && error.code === 'outside_accra') {

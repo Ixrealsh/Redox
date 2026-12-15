@@ -6,7 +6,7 @@ import { priceOrderDraft } from '@/lib/order-pricing';
 import { adminOrderSchema, resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
 import { notifyOrderOnce } from '@/lib/payment-service';
 import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
-import { quoteDeliveryForCheckout, type ServerDeliveryQuote } from '@/lib/checkout-delivery';
+import { deliveryFeeChanged, quoteDeliveryForCheckout, type ServerDeliveryQuote } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
 
@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     if (delivery.error) {
       return NextResponse.json({ error: delivery.error, code: delivery.code }, { status: delivery.status || 400 });
     }
-    if (Math.abs(input.expectedDeliveryFee - delivery.fee) > 0.001) {
+    if (deliveryFeeChanged(delivery, input.expectedDeliveryFee)) {
       return NextResponse.json({
         error: 'The delivery price changed. Review the updated total before creating the order.',
         code: 'delivery_price_changed',

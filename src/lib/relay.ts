@@ -1,4 +1,10 @@
-import type { RelayApiDelivery, RelayAreaOption } from './relay-shared.ts';
+import type {
+  RelayApiCollection,
+  RelayApiDelivery,
+  RelayAreaOption,
+  RelayLandmarkOption,
+  RelayPickupPoint
+} from './relay-shared.ts';
 
 /**
  * Server-side client for the Relay Dispatch API (https://relay.shabs.dev/developers).
@@ -144,6 +150,8 @@ export interface RelayPrices {
   urgentFee: number;
   zones: RelayZone[];
   station: { name: string; area: string } | null;
+  /** Extra per km for drop-offs far from Relay's station. Already inside every price Relay returns. */
+  distanceFee: { freeKm: number; perKm: number; max: number } | null;
 }
 
 export async function getRelayPrices(timeoutMs = 8_000): Promise<RelayPrices> {
@@ -152,14 +160,19 @@ export async function getRelayPrices(timeoutMs = 8_000): Promise<RelayPrices> {
     urgent_fee?: number;
     zones?: { id?: string; name?: string; max_km?: number | null; price?: number }[];
     station?: { name?: string; area?: string } | null;
+    distance_fee?: { free_km?: number; per_km?: number; max?: number } | null;
   }>('/prices', { timeoutMs });
+  const distance = data.distance_fee;
   return {
     currency: data.currency || 'GHS',
     urgentFee: typeof data.urgent_fee === 'number' ? data.urgent_fee : 0,
     zones: (data.zones || [])
       .filter((zone) => typeof zone.price === 'number')
       .map((zone) => ({ id: String(zone.id || ''), name: String(zone.name || zone.id || ''), maxKm: zone.max_km ?? null, price: zone.price as number })),
-    station: data.station ? { name: String(data.station.name || ''), area: String(data.station.area || '') } : null
+    station: data.station ? { name: String(data.station.name || ''), area: String(data.station.area || '') } : null,
+    distanceFee: typeof distance?.per_km === 'number' && distance.per_km > 0
+      ? { freeKm: Number(distance.free_km) || 0, perKm: distance.per_km, max: Number(distance.max) || 0 }
+      : null
   };
 }
 
@@ -174,10 +187,16 @@ const CATALOG_TTL_MS = 10 * 60 * 1000;
 let catalogCache: { value: RelayCatalog; expiresAt: number } | null = null;
 let catalogInFlight: Promise<RelayCatalog> | null = null;
 
+/** Drops the saved price list, after a live quote showed it is out of date. */
+export function forgetRelayCatalog(): void {
+  catalogCache = null;
+  landmarkCache.clear();
+}
+
 /**
  * Every Greater Accra town with its price from the shop, plus the urgent fee.
- * Prices are flat zones that rarely change, so one copy serves every shopper
- * for a few minutes instead of each one costing a Relay request.
+ * Prices rarely change, so one copy serves every shopper for a few minutes
+ * instead of each one costing a Relay request.
  */
 export async function getRelayCatalog(): Promise<RelayCatalog> {
   if (catalogCache && catalogCache.expiresAt > Date.now()) return catalogCache.value;
@@ -219,7 +238,7 @@ export interface RelayPlaceSearch {
   places: RelayAreaOption[];
 }
 
-/** Town search (`q`) or the towns nearest a map pin (`lat`, `lng`), each priced. */
+/** Town search (`q`), or the town at a map pin (`lat`, `lng`) priced to the pin itself. */
 export async function searchRelayPlaces(input: { q?: string; lat?: number; lng?: number }): Promise<RelayPlaceSearch> {
   const data = await relayRequest<{ outside_accra?: boolean; city?: string | null; places?: RawArea[] }>('/places', {
     query: { q: input.q, lat: input.lat, lng: input.lng },
@@ -232,6 +251,59 @@ export async function searchRelayPlaces(input: { q?: string; lat?: number; lng?:
   };
 }
 
+export interface RelayLandmarkList {
+  landmarks: RelayLandmarkOption[];
+  /** Map credit that must be shown wherever the landmarks are. */
+  attribution: string;
+}
+
+const LANDMARK_TTL_MS = 10 * 60 * 1000;
+const MAX_CACHED_TOWNS = 300;
+const landmarkCache = new Map<string, { value: RelayLandmarkList; expiresAt: number }>();
+
+/**
+ * Well-known places near a town, each priced to its exact spot, for the
+ * customer to pick as their landmark. Empty when Relay knows none there, or
+ * when its server does not have landmarks yet: they only ever add to checkout.
+ */
+export async function getRelayLandmarks(area: string): Promise<RelayLandmarkList> {
+  const key = area.trim().toLowerCase();
+  const cached = landmarkCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  let value: RelayLandmarkList;
+  try {
+    const data = await relayRequest<{
+      landmarks?: { name?: string; kind?: string; lat?: number; lng?: number; price?: number; duration_min?: number }[];
+      attribution?: string;
+    }>('/landmarks', { query: { area: area.trim(), limit: 10 }, timeoutMs: 8_000 });
+    value = {
+      landmarks: (data.landmarks || []).flatMap((raw) =>
+        typeof raw.name === 'string' && raw.name.trim() && typeof raw.lat === 'number' && typeof raw.lng === 'number' && typeof raw.price === 'number'
+          ? [{
+              name: raw.name.replace(/\s+/g, ' ').trim().slice(0, 120),
+              kind: typeof raw.kind === 'string' ? raw.kind.replace(/_/g, ' ') : '',
+              lat: raw.lat,
+              lng: raw.lng,
+              price: Math.round(raw.price * 100) / 100,
+              minutes: typeof raw.duration_min === 'number' ? Math.round(raw.duration_min) : null
+            }]
+          : []),
+      attribution: typeof data.attribution === 'string' ? data.attribution : '© OpenStreetMap contributors'
+    };
+  } catch (error) {
+    if (!(error instanceof RelayError) || error.status !== 404) throw error;
+    value = { landmarks: [], attribution: '' };
+  }
+
+  // An empty answer is not kept, so a town Relay fills in later shows up at once.
+  if (value.landmarks.length > 0) {
+    if (landmarkCache.size >= MAX_CACHED_TOWNS) landmarkCache.delete(landmarkCache.keys().next().value as string);
+    landmarkCache.set(key, { value, expiresAt: Date.now() + LANDMARK_TTL_MS });
+  }
+  return value;
+}
+
 export interface RelayQuote {
   price: number;
   area: string;
@@ -240,8 +312,12 @@ export interface RelayQuote {
   km: number | null;
 }
 
-/** The exact price of a delivery from the shop to this town. "The quote is exactly what the delivery costs." */
-export async function quoteRelay(input: { area: string; urgent: boolean }): Promise<RelayQuote> {
+/**
+ * The exact price of a delivery from the shop to this town, or to the exact
+ * spot when a landmark was chosen. "The quote is exactly what the delivery costs."
+ */
+export async function quoteRelay(input: { area: string; lat?: number; lng?: number; urgent: boolean }): Promise<RelayQuote> {
+  const spot = input.lat !== undefined && input.lng !== undefined ? { lat: input.lat, lng: input.lng } : {};
   const data = await relayRequest<{
     price?: number;
     zone?: string;
@@ -250,7 +326,7 @@ export async function quoteRelay(input: { area: string; urgent: boolean }): Prom
     dropoff?: { area?: string };
   }>('/quote', {
     method: 'POST',
-    body: { dropoff: { area: input.area }, urgent: input.urgent },
+    body: { dropoff: { area: input.area, ...spot }, urgent: input.urgent },
     timeoutMs: 10_000
   });
   if (typeof data.price !== 'number' || !Number.isFinite(data.price)) {
@@ -263,6 +339,52 @@ export async function quoteRelay(input: { area: string; urgent: boolean }): Prom
     minutes: typeof data.duration_min === 'number' ? Math.round(data.duration_min) : null,
     km: typeof data.distance_km === 'number' ? data.distance_km : null
   };
+}
+
+// ── What the shop offers: riders, pickup points ────────────────────
+
+export interface RelayFulfilment {
+  /** Riders to the customer's door. Off when the shop is pickup-only in Relay. */
+  doorstep: boolean;
+  points: RelayPickupPoint[];
+}
+
+const FULFILMENT_TTL_MS = 60 * 1000;
+let fulfilmentCache: { value: RelayFulfilment; expiresAt: number } | null = null;
+
+/**
+ * How the shop has set itself up in Relay. Kept for a minute, so a point opened
+ * or closed there reaches checkout almost at once; `fresh` skips the saved copy
+ * for the moment money is about to change hands.
+ */
+export async function getRelayFulfilment(options: { fresh?: boolean } = {}): Promise<RelayFulfilment> {
+  if (!options.fresh && fulfilmentCache && fulfilmentCache.expiresAt > Date.now()) return fulfilmentCache.value;
+  const data = await relayRequest<{
+    express?: boolean;
+    collection?: {
+      id?: string; name?: string; area?: string; address?: string; hours?: string;
+      fee_pesewas?: number; hold_hours?: number; paused?: boolean; version?: string;
+    }[];
+  }>('/fulfillment-options', { timeoutMs: 8_000 });
+  const value: RelayFulfilment = {
+    doorstep: data.express !== false,
+    points: (data.collection || []).flatMap((raw) =>
+      raw.paused !== true && typeof raw.id === 'string' && typeof raw.version === 'string' && typeof raw.name === 'string' &&
+      typeof raw.fee_pesewas === 'number' && Number.isFinite(raw.fee_pesewas)
+        ? [{
+            id: raw.id,
+            name: raw.name,
+            area: raw.area || '',
+            address: raw.address || '',
+            hours: raw.hours || '',
+            fee: raw.fee_pesewas / 100,
+            holdHours: Number(raw.hold_hours) || 0,
+            version: raw.version
+          }]
+        : [])
+  };
+  fulfilmentCache = { value, expiresAt: Date.now() + FULFILMENT_TTL_MS };
+  return value;
 }
 
 // ── Deliveries ─────────────────────────────────────────────────────
@@ -281,4 +403,32 @@ export async function cancelRelayDelivery(id: string, reason?: string): Promise<
     body: reason && reason.trim().length >= 2 ? { reason: reason.trim().slice(0, 200) } : {},
     timeoutMs: 10_000
   });
+}
+
+/** The delivery Relay already holds for an order, the live one first. Null when there is none. */
+export async function findRelayDelivery(orderRef: string): Promise<RelayApiDelivery | null> {
+  const list = await relayRequest<{ data?: RelayApiDelivery[] }>('/deliveries', { query: { order_ref: orderRef, limit: 20 }, timeoutMs: 8_000 });
+  const found = (list.data || []).filter((delivery) => typeof delivery?.id === 'string');
+  return found.find((delivery) => delivery.status !== 'cancelled' && delivery.status !== 'returned') || found[0] || null;
+}
+
+// ── Pickup orders ──────────────────────────────────────────────────
+
+export async function createRelayCollection(body: unknown, idempotencyKey: string): Promise<RelayApiCollection> {
+  return relayRequest<RelayApiCollection>('/collections', { method: 'POST', body, idempotencyKey, timeoutMs: 12_000 });
+}
+
+/** Relay sends no status updates for pickup orders, so their status is always asked for. */
+export async function getRelayCollection(id: string, timeoutMs = 8_000): Promise<RelayApiCollection> {
+  return relayRequest<RelayApiCollection>(`/collections/${encodeURIComponent(id)}`, { timeoutMs });
+}
+
+/** The pickup order Relay already holds for an order, an open one first. Null when there is none. */
+export async function findRelayCollection(orderRef: string): Promise<RelayApiCollection | null> {
+  for (const view of ['open', 'closed']) {
+    const list = await relayRequest<{ collections?: RelayApiCollection[] }>('/collections', { query: { view, order_ref: orderRef }, timeoutMs: 8_000 });
+    const found = (list.collections || []).find((collection) => typeof collection?.id === 'string');
+    if (found) return found;
+  }
+  return null;
 }

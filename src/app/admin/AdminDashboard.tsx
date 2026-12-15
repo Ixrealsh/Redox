@@ -6,18 +6,19 @@ import type { Product, Drop, Collection, LookbookIssue, Order } from '@/types/pr
 import type { OrderPaymentSummary } from '@/lib/order-receipt';
 import type { WaitlistSignup } from '@/lib/catalog-db';
 import { formatCurrency } from '@/lib/format';
-import { describeDelivery, FREE_STATION_DELIVERY_LABEL, OUTSIDE_ACCRA_STATION_DELIVERY_LABEL, URGENT_STATION_DELIVERY_LABEL } from '@/lib/delivery';
+import { describeDelivery, FREE_STATION_DELIVERY_LABEL, OUTSIDE_ACCRA_STATION_DELIVERY_LABEL, URGENT_STATION_DELIVERY_LABEL, usesRelay } from '@/lib/delivery';
 import { getProductStockSummary, visibleProducts } from '@/lib/inventory';
 import { sumOrderExtras } from '@/lib/order-schema';
 import { formatAdminDateTime, revenueForRange, type RevenueRange } from '@/lib/admin-metrics';
 import { AUTO_DELIVER_AFTER_HOURS, autoDeliveryDueAt, formatTimeLeft, isAutoDeliveryDue } from '@/lib/auto-delivery';
-import { pickHeroProduct } from '@/lib/hero-product';
+import { resolveHero, type HeroPick } from '@/lib/hero-product';
 import { moveToFront } from '@/lib/product-order';
 import { CreateOrderModal, type CreatedOrderResult } from './CreateOrderModal';
 import { SmsOrderEditor } from './SmsOrderEditor';
 import { DeliverySettingsPanel } from './DeliverySettingsPanel';
 import { RelayOrderCell } from './RelayOrderCell';
 import { ProductOrderPanel } from './ProductOrderPanel';
+import { HomepagePicturePanel } from './HomepagePicturePanel';
 import styles from './Admin.module.css';
 
 interface AdminDashboardProps {
@@ -28,6 +29,10 @@ interface AdminDashboardProps {
   initialCollections: Collection[];
   initialLookbooks: LookbookIssue[];
   initialWaitlist: WaitlistSignup[];
+  /** What the owner put in the homepage picture. Empty means the site chooses. */
+  initialHeroPicks: HeroPick[];
+  /** Arrived from the "Change this picture" link on the homepage. */
+  openHomepagePicture?: boolean;
 }
 
 type AdminStockStatus = 'in_stock' | 'out_of_stock';
@@ -255,7 +260,7 @@ function buildOrderSlipHtml(order: Order, origin: string): string {
         <div class="l">Phone</div>
         <div class="d">${escapeHtml(order.customerPhone)}</div>
       </div>
-      ${order.deliveryMethod && order.deliveryMethod !== 'none' ? `<div class="field"><div class="l">Delivery</div><div class="d">${order.deliveryMethod === 'relay' ? `${escapeHtml(describeDelivery('relay', order.deliveryFee || 0, { urgent: order.relay?.urgent }).label)} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${escapeHtml(order.relay.ref)}` : ''}${order.relay?.digital ? ` · ${escapeHtml(order.relay.digital)}` : ''}` : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})` : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`}</div></div>` : ''}
+      ${order.deliveryMethod && order.deliveryMethod !== 'none' ? `<div class="field"><div class="l">Delivery</div><div class="d">${usesRelay(order.deliveryMethod) ? `${escapeHtml(describeDelivery(order.deliveryMethod, order.deliveryFee || 0, { urgent: order.relay?.urgent }).label)} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${escapeHtml(order.relay.ref)}` : ''}${order.relay?.digital ? ` · ${escapeHtml(order.relay.digital)}` : ''}` : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})` : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`}</div></div>` : ''}
       <div class="field">
         <div class="l">Email</div>
         <div class="d">${escapeHtml(order.customerEmail)}</div>
@@ -299,7 +304,9 @@ export function AdminDashboard({
   initialDrops,
   initialCollections,
   initialLookbooks,
-  initialWaitlist
+  initialWaitlist,
+  initialHeroPicks,
+  openHomepagePicture = false
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<'products' | 'drops' | 'collections' | 'lookbooks' | 'waitlist' | 'orders' | 'delivery'>('products');
   const [products, setProducts] = useState<Product[]>(initialProducts);
@@ -341,8 +348,13 @@ export function AdminDashboard({
   /** Shop-order mode: the product grid is swapped for the drag-to-arrange list. */
   const [isArrangingProducts, setIsArrangingProducts] = useState(false);
   const [isSavingProductOrder, setIsSavingProductOrder] = useState(false);
-  // The same rule the homepage uses, so the tag always names the real hero.
-  const heroProductId = useMemo(() => pickHeroProduct(visibleProducts(products))?.id ?? null, [products]);
+  /** Homepage mode: the product grid is swapped for the homepage picture chooser. */
+  const [isChoosingHomepage, setIsChoosingHomepage] = useState(openHomepagePicture);
+  const [isSavingHomepage, setIsSavingHomepage] = useState(false);
+  const [heroPicks, setHeroPicks] = useState<HeroPick[]>(initialHeroPicks);
+  // The same rule the homepage uses, so the tag always names what it really shows.
+  const hero = useMemo(() => resolveHero(visibleProducts(products), heroPicks), [products, heroPicks]);
+  const heroProductIds = useMemo(() => new Set(hero.products.map((product) => product.id)), [hero]);
 
   // Notification State
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -716,6 +728,33 @@ export function AdminDashboard({
     if (await saveProductOrder(ids)) {
       setIsArrangingProducts(false);
       triggerNotification(isDbConnected ? 'Shop order saved. The site shows it now.' : 'Sandbox Mode: Shop order updated in-memory.', 'success');
+    }
+  };
+
+  const handleSaveHomepagePicture = async (picks: HeroPick[]) => {
+    if (!isDbConnected) {
+      setHeroPicks(picks);
+      setIsChoosingHomepage(false);
+      triggerNotification('Sandbox Mode: Homepage picture updated in-memory.', 'success');
+      return;
+    }
+
+    setIsSavingHomepage(true);
+    try {
+      const response = await fetch('/api/admin/homepage', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hero: picks })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Could not save the homepage picture.');
+      setHeroPicks(Array.isArray(data.hero) ? data.hero : picks);
+      setIsChoosingHomepage(false);
+      triggerNotification(picks.length > 0 ? 'Homepage picture saved. The site shows it now.' : 'Saved. The site chooses the homepage picture now.', 'success');
+    } catch (err: any) {
+      triggerNotification(err.message || 'Could not save the homepage picture.', 'error');
+    } finally {
+      setIsSavingHomepage(false);
     }
   };
 
@@ -1675,7 +1714,17 @@ export function AdminDashboard({
           <div className={styles.sectionHeader}>
             <h2 className={styles.sectionTitle}>Product Catalog</h2>
             <div className={styles.productHeaderActions}>
-            {products.length > 1 && !isArrangingProducts && (
+            {products.length > 0 && !isArrangingProducts && !isChoosingHomepage && (
+              <button
+                className={styles.arrangeButton}
+                onClick={() => setIsChoosingHomepage(true)}
+                title="Choose the big picture at the top of your homepage"
+                type="button"
+              >
+                ★ Homepage picture
+              </button>
+            )}
+            {products.length > 1 && !isArrangingProducts && !isChoosingHomepage && (
               <button
                 className={styles.arrangeButton}
                 onClick={() => setIsArrangingProducts(true)}
@@ -1724,8 +1773,17 @@ export function AdminDashboard({
             </div>
           </div>
 
-          {isArrangingProducts ? (
+          {isChoosingHomepage ? (
+            <HomepagePicturePanel
+              onCancel={() => setIsChoosingHomepage(false)}
+              onSave={handleSaveHomepagePicture}
+              picks={heroPicks}
+              products={products}
+              saving={isSavingHomepage}
+            />
+          ) : isArrangingProducts ? (
             <ProductOrderPanel
+              heroPicks={heroPicks}
               onCancel={() => setIsArrangingProducts(false)}
               onSave={handleSaveArrangedOrder}
               products={products}
@@ -1755,10 +1813,15 @@ export function AdminDashboard({
                   <div className={styles.stockPills}>
                     {/* Two independent facts: whether the site shows it, and
                         whether there is anything left to sell. */}
-                    {p.id === heroProductId && (
-                      <span className={styles.stockPillHero} title="Leads the homepage: first product in the shop order with 2+ colour photos in stock">
-                        ★ Homepage hero
-                      </span>
+                    {heroProductIds.has(p.id) && (
+                      <button
+                        className={styles.stockPillHero}
+                        onClick={() => setIsChoosingHomepage(true)}
+                        title={hero.automatic ? 'The site put this in the homepage picture. Tap to choose your own.' : 'You put this in the homepage picture. Tap to change it.'}
+                        type="button"
+                      >
+                        ★ Homepage picture
+                      </button>
                     )}
                     {p.visibility === 'hidden' && (
                       <span className={styles.stockPillHidden}>⊘ Hidden from site</span>
@@ -2120,10 +2183,10 @@ export function AdminDashboard({
                       <td data-label="Ship to" style={{ padding: 'var(--space-3)' }}>
                         <div style={{ color: '#f5f3ee' }}>{o.shippingAddress || 'No address'}</div>
                         <div style={{ color: '#888', fontSize: '0.75rem' }}>{o.shippingCity || 'No region'}</div>
-                        {o.deliveryMethod === 'relay' && o.relay && (
+                        {usesRelay(o.deliveryMethod) && o.relay && (
                           <RelayOrderCell notify={triggerNotification} onUpdated={(updated) => patchOrder(updated, o.id)} order={o} />
                         )}
-                        {o.deliveryMethod && o.deliveryMethod !== 'none' && o.deliveryMethod !== 'relay' && <div style={{ color: o.deliveryMethod === 'urgent' ? '#f5b459' : '#aaa', fontSize: '0.72rem', marginTop: '4px' }}>{o.deliveryMethod === 'urgent' ? `${URGENT_STATION_DELIVERY_LABEL} · +${formatCurrency(o.deliveryFee || 0)}` : o.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(o.deliveryFee || 0)})` : o.deliveryMethod === 'location' ? `${describeDelivery('location', o.deliveryFee || 0).label}${o.deliveryFee ? ` · ${formatCurrency(o.deliveryFee)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} · Monday, Wednesday and Friday`}</div>}
+                        {o.deliveryMethod && o.deliveryMethod !== 'none' && !usesRelay(o.deliveryMethod) && <div style={{ color: o.deliveryMethod === 'urgent' ? '#f5b459' : '#aaa', fontSize: '0.72rem', marginTop: '4px' }}>{o.deliveryMethod === 'urgent' ? `${URGENT_STATION_DELIVERY_LABEL} · +${formatCurrency(o.deliveryFee || 0)}` : o.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(o.deliveryFee || 0)})` : o.deliveryMethod === 'location' ? `${describeDelivery('location', o.deliveryFee || 0).label}${o.deliveryFee ? ` · ${formatCurrency(o.deliveryFee)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} · Monday, Wednesday and Friday`}</div>}
                       </td>
                       <td data-label="Payment" style={{ padding: 'var(--space-3)', verticalAlign: 'top' }}>
                         {(() => {
@@ -2345,7 +2408,7 @@ export function AdminDashboard({
                           return null;
                         })()}
 
-                        {o.status === 'Shipped' && !o.shippedSmsSent && (
+                        {o.status === 'Shipped' && !o.shippedSmsSent && o.deliveryMethod !== 'relay-pickup' && (
                           <button
                             type="button"
                             className={styles.smsEditButton}

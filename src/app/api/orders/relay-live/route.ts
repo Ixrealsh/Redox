@@ -6,8 +6,8 @@ import { relayEmbedUrl, relayHasLiveMap } from '@/lib/relay-shared';
 export const dynamic = 'force-dynamic';
 
 /**
- * Opens the live rider map for an order once the person proves it is theirs
- * with the last four digits of the order's phone number.
+ * Opens the live rider map, or the page with the pickup code, for an order once
+ * the person proves it is theirs with the last four digits of its phone number.
  *
  * Relay's tracking page shows the customer's four-digit handover code, and our
  * order numbers are sequential, so the link is never handed out on the order
@@ -37,6 +37,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Those digits don’t match this order’s phone number.' }, { status: 403 });
     }
     const relay = order.relay;
+    if (relay?.pickup) {
+      if (!relay.trackingUrl || relay.pickup.status !== 'ready') {
+        return NextResponse.json({ error: 'Your pickup code shows here once the order is ready.' }, { status: 409 });
+      }
+      return NextResponse.json({ trackingUrl: relay.trackingUrl }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     const embedUrl = relayEmbedUrl(relay?.trackingUrl);
     if (!relay?.trackingUrl || !embedUrl || !relayHasLiveMap(relay.status)) {
       return NextResponse.json({ error: 'The live map opens once a rider has your order.' }, { status: 409 });

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { RequestedLine } from '@/lib/order-pricing';
 import { formatGhanaPhone, isValidGhanaPhone } from './phone.ts';
 import { GHANA_REGIONS } from './delivery.ts';
-import { normalizeGhanaPostAddress } from './relay-shared.ts';
+import { normalizeGhanaPostAddress, parseRelayLandmark } from './relay-shared.ts';
 
 /** Shared request validation for every route that can create an order. */
 
@@ -25,6 +25,14 @@ export const orderExtraSchema = z.object({
   amount: z.number().positive().max(1_000_000)
 });
 
+/** A landmark from Relay's list. Only its name and spot are taken; the price is asked for again. */
+const relayLandmarkSchema = z.unknown().transform((value, ctx) => {
+  const landmark = parseRelayLandmark(value);
+  if (landmark) return landmark;
+  ctx.addIssue({ code: 'custom', message: 'Choose the landmark again.' });
+  return z.NEVER;
+});
+
 export const customerSchema = z.object({
   customerName: z.string().trim().min(2).max(255),
   customerPhone: z.string().trim().min(8).max(100),
@@ -38,7 +46,13 @@ export const customerSchema = z.object({
   /** A Greater Accra town for a Relay Dispatch rider. Priced live by Relay, server-side. */
   relayArea: z.string().trim().min(2).max(120).optional(),
   /** Optional GhanaPost GPS address for the rider. */
-  relayDigital: z.string().trim().max(20).optional()
+  relayDigital: z.string().trim().max(20).optional(),
+  relayLandmark: relayLandmarkSchema.optional(),
+  /** A Relay pickup point, and the version of its details the customer agreed to. */
+  relayPoint: z.object({
+    id: z.string().trim().min(1).max(64),
+    version: z.string().trim().min(1).max(64)
+  }).optional()
 });
 
 const basketShape = {
@@ -134,6 +148,7 @@ export const adminDeliverySchema = z.object({
   deliveryLocationId: customerSchema.shape.deliveryLocationId,
   relayArea: customerSchema.shape.relayArea,
   relayDigital: customerSchema.shape.relayDigital,
+  relayLandmark: customerSchema.shape.relayLandmark,
   expectedDeliveryFee: z.number().finite().min(0).max(10000),
   customerName: adminOrderBaseSchema.shape.customerName,
   customerPhone: adminOrderBaseSchema.shape.customerPhone,
@@ -141,7 +156,7 @@ export const adminDeliverySchema = z.object({
   shippingCity: adminOrderBaseSchema.shape.shippingCity
 }).superRefine((input, ctx) => {
   const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
-  if (input.deliveryMode !== 'relay' && (input.relayArea || input.relayDigital)) {
+  if (input.deliveryMode !== 'relay' && (input.relayArea || input.relayDigital || input.relayLandmark)) {
     issue('relayArea', 'Choose Relay Dispatch to use a Relay area.');
   }
   if (input.deliveryMode !== 'standard' && input.deliveryLocationId) {

@@ -80,7 +80,7 @@ Batch page ──► pick colour + size ──► choose: 30% / 3 parts / full �
             │
    making ──► on the way ──► LANDED ──► SMS with pay-balance link
             │
-   balance paid ──► delivery (Relay same-day in Accra, or the usual delivery)
+   balance paid ──► delivery (Relay rider in Accra, or the usual delivery)
 ```
 
 ### Squad

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdminSession } from '@/lib/admin-auth';
 import { getDbRelayOrderCounts, type RelayOrderCounts } from '@/lib/catalog-db';
-import { getRelayPrices, isRelayConfigured, relayKeyMode, relayWebhookSecret, RelayError } from '@/lib/relay';
+import { getRelayFulfilment, getRelayPrices, isRelayConfigured, relayKeyMode, relayWebhookSecret, RelayError, type RelayFulfilment } from '@/lib/relay';
 import { resolveSiteUrl } from '@/lib/site-url';
 
 export const dynamic = 'force-dynamic';
@@ -23,16 +23,20 @@ export async function GET(request: Request) {
     webhookUrl: `${resolveSiteUrl(request)}/api/relay/webhook`,
     connection: { ok: false, message: configured ? '' : 'No RELAY_API_KEY on the server yet.' },
     prices: null as Awaited<ReturnType<typeof getRelayPrices>> | null,
+    /** Null when Relay could not say. */
+    fulfilment: null as RelayFulfilment | null,
     orders: null as RelayOrderCounts | null,
     checkedAt: new Date().toISOString()
   };
 
-  const [prices, orders] = await Promise.allSettled([
+  const [prices, orders, fulfilment] = await Promise.allSettled([
     configured ? getRelayPrices() : Promise.reject(new RelayError('not_configured', '', 0)),
-    getDbRelayOrderCounts()
+    getDbRelayOrderCounts(),
+    configured ? getRelayFulfilment({ fresh: true }) : Promise.reject(new RelayError('not_configured', '', 0))
   ]);
 
   if (orders.status === 'fulfilled') status.orders = orders.value;
+  if (fulfilment.status === 'fulfilled') status.fulfilment = fulfilment.value;
 
   if (prices.status === 'fulfilled') {
     status.prices = prices.value;

@@ -32,7 +32,7 @@ import {
   refreshStaleRelayDeliveries,
   syncRelayOrder
 } from '@/lib/relay-dispatch';
-import { canCancelRelay } from '@/lib/relay-shared';
+import { canCancelRelay, isRelayOrderActive } from '@/lib/relay-shared';
 
 export const dynamic = 'force-dynamic';
 
@@ -290,7 +290,13 @@ export async function POST(request: Request) {
     // ── Relay Dispatch rider ──────────────────────────────────────
     if (action === 'relayDispatch' || action === 'relayRefresh' || action === 'relayCancel') {
       const result = action === 'relayDispatch'
-        ? await dispatchRelayForOrder(orderId, { rebook: true })
+        ? await dispatchRelayForOrder(orderId, {
+            rebook: true,
+            // Only the price the admin was shown and agreed to; Relay refuses any other.
+            ...(typeof body?.acceptPrice === 'number' && Number.isFinite(body.acceptPrice) && body.acceptPrice >= 0
+              ? { acceptPrice: body.acceptPrice }
+              : {})
+          })
         : action === 'relayRefresh'
           ? await syncRelayOrder(order)
           : await cancelRelayForOrder(order, String(body?.reason || '').trim() || undefined);
@@ -320,11 +326,14 @@ export async function POST(request: Request) {
         const cancelled = await cancelRelayForOrder(updated, 'Order cancelled by the shop');
         relayNote = ` ${cancelled.message}`;
         if (cancelled.order) updated = cancelled.order;
+      } else if (status === 'Cancelled' && updated?.relay?.pickup && isRelayOrderActive(updated.relay)) {
+        relayNote = ' The pickup is still open in Relay: cancel it there too, under Pickup orders.';
       }
 
       let shippedSmsSent: boolean | undefined;
       let shippedSmsReason: string | undefined;
-      if (status === 'Shipped' && updated && !updated.shippedSmsSent) {
+      // Relay texts a pickup customer itself, with their code, when the order is ready.
+      if (status === 'Shipped' && updated && !updated.shippedSmsSent && updated.deliveryMethod !== 'relay-pickup') {
         const claimed = await claimDbOrderShippedSms(orderId);
         if (claimed) {
           try {

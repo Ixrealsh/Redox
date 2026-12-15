@@ -4,6 +4,7 @@ import { AdminDashboard } from './AdminDashboard';
 import { AdminLogin } from './AdminLogin';
 import { cookies } from 'next/headers';
 import { isAdminSessionValid } from '@/lib/admin-auth';
+import { getHeroPicksOrAutomatic } from '@/lib/homepage-settings-db';
 
 export const metadata = {
   title: 'Admin Console | REDOXDESIGNX',
@@ -14,7 +15,7 @@ export const metadata = {
   }
 };
 
-export default async function AdminPage() {
+export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
   const cookieStore = await cookies();
   const sessionToken = cookieStore.get('admin_session')?.value;
 
@@ -42,6 +43,8 @@ export default async function AdminPage() {
   const collections = await getDbCollections();
   const lookbooks = await getDbLookbooks();
   const waitlist = await getDbWaitlist();
+  const heroPicks = await getHeroPicksOrAutomatic();
+  const { edit } = await searchParams;
 
   return (
     // The console keeps its dark look whatever theme the visitor picked.
@@ -54,6 +57,8 @@ export default async function AdminPage() {
         initialCollections={collections}
         initialLookbooks={lookbooks}
         initialWaitlist={waitlist}
+        initialHeroPicks={heroPicks}
+        openHomepagePicture={edit === 'homepage'}
       />
     </div>
   );

@@ -13,13 +13,27 @@ export type GhanaRegion = (typeof GHANA_REGIONS)[number];
  * - `standard`  free delivery to a bus station (unlisted town, eligible region).
  * - `urgent`    priority station delivery, charged on top.
  * - `none`      no scheduled option; the team calls to arrange delivery.
- * - `relay`     rider across Greater Accra in 24–48 hours, booked with Relay Dispatch.
+ * - `relay`     rider across Greater Accra within 24 hours, booked with Relay Dispatch.
+ * - `relay-pickup` the customer collects from one of the shop's Relay pickup points.
  * - `station`   fixed GH₵10 delivery to a chosen station outside Greater Accra.
  */
-export type DeliveryMethod = 'none' | 'standard' | 'urgent' | 'location' | 'relay' | 'station';
+export type DeliveryMethod = 'none' | 'standard' | 'urgent' | 'location' | 'relay' | 'relay-pickup' | 'station';
 
 export const RELAY_DELIVERY_LABEL = 'Relay delivery';
 export const RELAY_EXPRESS_LABEL = 'Relay express';
+export const RELAY_PICKUP_LABEL = 'Pickup point';
+
+/** The shop's promise, counted from booking. Never say "same day": Relay does not offer it. */
+export const RELAY_STANDARD_TIME = 'Within 24 hours';
+/** Express is also due within 24 hours, but goes first in the rider's run. */
+export const RELAY_EXPRESS_TIME = 'Within 24 hours, first in line';
+/** How long after booking the customer is promised their parcel. */
+export const RELAY_PROMISE_HOURS = 24;
+
+/** Carried by Relay, whether a rider brings it or a pickup point hands it over. */
+export function usesRelay(method: DeliveryMethod | undefined): boolean {
+  return method === 'relay' || method === 'relay-pickup';
+}
 
 /** How the shop uses Relay Dispatch. The API key itself lives in the server's environment. */
 export interface RelaySettings {
@@ -29,9 +43,11 @@ export interface RelaySettings {
   autoDispatch: boolean;
   /** Offer Relay's express option, for its flat urgent fee. */
   urgent: boolean;
+  /** Offer the pickup points set up in Relay. Shows nothing until the shop adds one there. */
+  pickup: boolean;
 }
 
-export const DEFAULT_RELAY_SETTINGS: RelaySettings = { enabled: true, autoDispatch: true, urgent: true };
+export const DEFAULT_RELAY_SETTINGS: RelaySettings = { enabled: true, autoDispatch: true, urgent: true, pickup: true };
 
 /**
  * Whether paid Relay orders get a rider booked on their own. Off whenever the
@@ -47,7 +63,8 @@ export function normalizeRelaySettings(value: unknown): RelaySettings {
   return {
     enabled: input.enabled !== false,
     autoDispatch: input.autoDispatch !== false,
-    urgent: input.urgent !== false
+    urgent: input.urgent !== false,
+    pickup: input.pickup !== false
   };
 }
 
@@ -305,9 +322,11 @@ export function describeDelivery(
       return {
         label: options.urgent ? RELAY_EXPRESS_LABEL : RELAY_DELIVERY_LABEL,
         detail: options.urgent
-          ? 'Express rider across Accra. Tracking link by SMS.'
-          : 'Delivery across Accra in 24–48 hours. Tracking link by SMS.'
+          ? 'Priority rider across Accra within 24 hours. Tracking link by SMS.'
+          : 'Rider across Accra within 24 hours. Tracking link by SMS.'
       };
+    case 'relay-pickup':
+      return { label: RELAY_PICKUP_LABEL, detail: 'Collect from the pickup point. You’ll get an SMS when it is ready.' };
     case 'urgent':
       return { label: URGENT_STATION_DELIVERY_LABEL, detail: 'Priority delivery. Our team will confirm the earliest time.' };
     case 'standard':
@@ -325,5 +344,5 @@ export function describeDelivery(
 }
 
 export function normalizeDeliveryMethod(value: unknown): DeliveryMethod {
-  return value === 'urgent' || value === 'standard' || value === 'location' || value === 'relay' || value === 'station' ? value : 'none';
+  return value === 'urgent' || value === 'standard' || value === 'location' || value === 'relay' || value === 'relay-pickup' || value === 'station' ? value : 'none';
 }

@@ -1,12 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import type { RelayAreaOption } from '@/lib/relay-shared';
+import type { RelayAreaOption, RelayPickupPoint } from '@/lib/relay-shared';
 
 export interface RelayCatalogState {
   areas: RelayAreaOption[];
   urgentFee: number;
   fromPrice: number | null;
+  /** Riders to the door. Off when the shop is pickup-only in Relay. */
+  doorstep: boolean;
+  /** Pickup points open right now. */
+  points: RelayPickupPoint[];
   loading: boolean;
   error: string;
   /** The shop has switched Relay off (or it is not connected): hide it, don't show an error. */
@@ -18,6 +22,8 @@ interface CatalogData {
   areas: RelayAreaOption[];
   urgentFee: number;
   fromPrice: number | null;
+  doorstep: boolean;
+  points: RelayPickupPoint[];
 }
 
 class CatalogError extends Error {
@@ -46,7 +52,9 @@ function load(force = false): Promise<CatalogData> {
       const clean: CatalogData = {
         areas: data.areas,
         urgentFee: Number(data.urgentFee) || 0,
-        fromPrice: typeof data.fromPrice === 'number' ? data.fromPrice : null
+        fromPrice: typeof data.fromPrice === 'number' ? data.fromPrice : null,
+        doorstep: data.doorstep !== false,
+        points: Array.isArray(data.points) ? data.points : []
       };
       cached = { data: clean, at: Date.now() };
       return clean;
@@ -90,6 +98,8 @@ export function useRelayCatalog(enabled: boolean): RelayCatalogState {
     areas: data?.areas || [],
     urgentFee: data?.urgentFee || 0,
     fromPrice: data?.fromPrice ?? null,
+    doorstep: data?.doorstep ?? true,
+    points: data?.points || [],
     loading: enabled && !data && !error && !unavailable,
     error,
     unavailable,

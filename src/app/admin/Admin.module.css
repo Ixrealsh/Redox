@@ -906,7 +906,11 @@
 }
 
 /* --- Alerts and Notifications --- */
+/* Stays in view: most saves happen far down the page. */
 .notification {
+  position: sticky;
+  top: 84px;
+  z-index: 30;
   padding: 14px 20px;
   border-radius: 6px;
   margin-bottom: var(--space-6);
@@ -919,13 +923,13 @@
 }
 
 .notificationSuccess {
-  background: rgba(39, 174, 96, 0.08);
+  background: #0a1a11;
   color: var(--color-success, #27ae60);
   border: 1px solid rgba(39, 174, 96, 0.25);
 }
 
 .notificationError {
-  background: rgba(215, 38, 56, 0.08);
+  background: #1d0c0f;
   color: var(--color-red, #d72638);
   border: 1px solid rgba(215, 38, 56, 0.25);
 }
@@ -2056,6 +2060,7 @@
 
 .stockPillHero {
   display: inline-block;
+  cursor: pointer;
   padding: 3px 8px;
   border: 1px solid rgba(215, 38, 56, 0.5);
   border-radius: 3px;

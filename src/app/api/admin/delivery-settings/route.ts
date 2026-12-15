@@ -28,7 +28,7 @@ const settingsSchema = z.object({
   allowUnlisted: z.boolean().optional(),
   otherDeliveryEnabled: z.boolean().optional(),
   useLocation: z.boolean().optional(),
-  relay: z.object({ enabled: z.boolean(), autoDispatch: z.boolean(), urgent: z.boolean() }).optional()
+  relay: z.object({ enabled: z.boolean(), autoDispatch: z.boolean(), urgent: z.boolean(), pickup: z.boolean().optional() }).optional()
 });
 
 export async function GET() {
@@ -59,7 +59,7 @@ export async function PUT(request: Request) {
       allowUnlisted: parsed.data.allowUnlisted ?? current.allowUnlisted,
       otherDeliveryEnabled: parsed.data.otherDeliveryEnabled ?? current.otherDeliveryEnabled,
       useLocation: parsed.data.useLocation ?? current.useLocation,
-      relay: parsed.data.relay ?? current.relay
+      relay: { ...current.relay, ...parsed.data.relay }
     }));
   } catch (error) {
     console.error('Could not save delivery settings:', error);

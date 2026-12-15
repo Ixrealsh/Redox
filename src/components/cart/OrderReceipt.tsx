@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { CheckIcon } from '@/components/ui/Icons';
 import { RelayLogo } from '@/components/delivery/RelayLogo';
-import { describeDelivery } from '@/lib/delivery';
+import { describeDelivery, RELAY_EXPRESS_TIME, RELAY_STANDARD_TIME } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
 import type { CustomerReceipt } from '@/lib/order-receipt';
 import styles from './CartDrawer.module.css';
@@ -12,6 +12,7 @@ import styles from './CartDrawer.module.css';
 export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; onDone: () => void }) {
   const delivery = describeDelivery(receipt.deliveryMethod, receipt.deliveryFee, { urgent: receipt.relay?.urgent });
   const isRelay = receipt.deliveryMethod === 'relay';
+  const isPickup = receipt.deliveryMethod === 'relay-pickup';
 
   return (
     <>
@@ -51,7 +52,7 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
         </div>
 
         <dl className={styles.metaList}>
-          <div><dt>Deliver to</dt><dd>{receipt.shippingAddress}, {receipt.shippingCity}</dd></div>
+          <div><dt>{isPickup ? 'Collect from' : 'Deliver to'}</dt><dd>{receipt.shippingAddress}, {receipt.shippingCity}</dd></div>
           {receipt.deliveryMethod !== 'none' && <div><dt>Delivery</dt><dd>{delivery.detail}</dd></div>}
           <div>
             <dt>Payment</dt>
@@ -69,8 +70,16 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
           <div className={styles.relayReceipt}>
             <RelayLogo size={15} />
             <p>
-              A rider brings it{receipt.relay?.urgent ? ' express' : ' today'}. Live tracking link by SMS to{' '}
+              A rider brings it {(receipt.relay?.urgent ? RELAY_EXPRESS_TIME : RELAY_STANDARD_TIME).toLowerCase()}. Live tracking link by SMS to{' '}
               <strong>{receipt.customerPhone}</strong>.
+            </p>
+          </div>
+        ) : isPickup ? (
+          <div className={styles.relayReceipt}>
+            <RelayLogo size={15} />
+            <p>
+              Please wait for the SMS before you go. It comes to <strong>{receipt.customerPhone}</strong> with your pickup code
+              when the order is ready.
             </p>
           </div>
         ) : (

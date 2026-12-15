@@ -1596,3 +1596,90 @@ select.input {
 .relayReceipt strong {
   color: var(--fg);
 }
+
+/* ── Relay landmarks and pickup points ──────────────────── */
+.landmarks {
+  display: grid;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+}
+
+.landmarkChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.landmarkChip {
+  display: inline-flex;
+  min-height: 44px;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--fg);
+  padding: 6px 14px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-align: left;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.landmarkChip:hover {
+  border-color: var(--fg-3);
+}
+
+.landmarkChip small {
+  color: var(--fg-2);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.landmarkOn,
+.landmarkOn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.landmarkStatus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--fg-2);
+  font-size: 0.85rem;
+}
+
+.landmarkSpinner {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: landmarkSpin 0.8s linear infinite;
+}
+
+@keyframes landmarkSpin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landmarkSpinner { animation: none; }
+}
+
+.mapCredit {
+  color: var(--fg-3);
+  font-size: 0.72rem;
+}
+
+.pointList .locationOption {
+  padding-block: 12px;
+}

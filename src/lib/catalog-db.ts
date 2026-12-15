@@ -15,7 +15,7 @@ import {
 } from '@/lib/inventory';
 import { SERVICE_CHARGE_RATE } from '@/lib/format';
 import { normalizeWholesaleRule } from '@/lib/wholesale';
-import { normalizeDeliveryMethod } from '@/lib/delivery';
+import { normalizeDeliveryMethod, usesRelay } from '@/lib/delivery';
 import { parseRelayInfo, type RelayOrderInfo } from '@/lib/relay-shared';
 import {
   AUTO_DELIVER_AFTER_HOURS,
@@ -904,8 +904,10 @@ async function ensureOrdersSchema(): Promise<void> {
           WHERE orders.status IN ('Processing', 'Shipped')
             AND orders.fulfilment_started_at IS NOT NULL
             AND orders.fulfilment_started_at <= NOW() - make_interval(hours => p_hours)
-            -- A booked Relay rider reports the real handover; never guess it.
-            AND (orders.relay IS NULL OR orders.relay->>'deliveryId' IS NULL)
+            -- A booked Relay rider reports the real handover, and a refused
+            -- booking is still waiting for someone: never guess either.
+            AND (orders.relay IS NULL
+              OR (orders.relay->>'deliveryId' IS NULL AND orders.relay->>'error' IS NULL))
           RETURNING orders.id;
         END;
         $fn$;
@@ -2261,7 +2263,7 @@ export async function updateDbOrderRelay(
 export async function listDbRelayOrdersToDispatch(limit: number, lastAttemptBefore: string): Promise<Order[]> {
   if (!isDbConfigured) {
     return sandboxOrders.filter((order) =>
-      order.deliveryMethod === 'relay' && order.paymentStatus === 'paid' && order.relay && !order.relay.deliveryId &&
+      usesRelay(order.deliveryMethod) && order.paymentStatus === 'paid' && order.relay && !order.relay.deliveryId &&
       ['Pending', 'Processing'].includes(order.status) &&
       (!order.relay.lastAttemptAt || order.relay.lastAttemptAt < lastAttemptBefore)
     ).slice(0, limit);
@@ -2270,7 +2272,7 @@ export async function listDbRelayOrdersToDispatch(limit: number, lastAttemptBefo
   await ensureOrdersSchema();
   const rows = await sql`
     SELECT * FROM orders
-    WHERE delivery_method = 'relay'
+    WHERE delivery_method IN ('relay', 'relay-pickup')
       AND payment_status = 'paid'
       AND status IN ('Pending', 'Processing')
       AND relay IS NOT NULL
@@ -2281,6 +2283,12 @@ export async function listDbRelayOrdersToDispatch(limit: number, lastAttemptBefo
     LIMIT ${limit}
   `;
   return rows.map(mapOrderRow);
+}
+
+/** Nothing more will happen to it: handed over, collected, back at the shop or called off. */
+function relayFinished(relay: RelayOrderInfo): boolean {
+  const status = relay.pickup ? relay.pickup.status : relay.status;
+  return ['delivered', 'collected', 'returned', 'cancelled'].includes(status || '');
 }
 
 export interface RelayOrderCounts {
@@ -2294,13 +2302,12 @@ export interface RelayOrderCounts {
 
 /** A quick health check for the admin: what Relay is carrying right now. */
 export async function getDbRelayOrderCounts(): Promise<RelayOrderCounts> {
-  const finished = ['delivered', 'returned', 'cancelled'];
   if (!isDbConfigured) {
-    const relayOrders = sandboxOrders.filter((order) => order.deliveryMethod === 'relay' && order.relay);
+    const relayOrders = sandboxOrders.filter((order) => usesRelay(order.deliveryMethod) && order.relay);
     return {
-      onTheRoad: relayOrders.filter((order) => order.relay?.deliveryId && !finished.includes(order.relay.status || '')).length,
+      onTheRoad: relayOrders.filter((order) => order.relay?.deliveryId && !relayFinished(order.relay)).length,
       waiting: relayOrders.filter((order) => !order.relay?.deliveryId && order.paymentStatus === 'paid' && ['Pending', 'Processing'].includes(order.status)).length,
-      delivered: relayOrders.filter((order) => order.relay?.status === 'delivered').length
+      delivered: relayOrders.filter((order) => order.relay?.status === 'delivered' || order.relay?.pickup?.status === 'collected').length
     };
   }
 
@@ -2309,14 +2316,16 @@ export async function getDbRelayOrderCounts(): Promise<RelayOrderCounts> {
     SELECT
       COUNT(*) FILTER (
         WHERE relay->>'deliveryId' IS NOT NULL
-          AND COALESCE(relay->>'status', 'received') NOT IN ('delivered', 'returned', 'cancelled')
+          AND COALESCE(relay->'pickup'->>'status', relay->>'status', 'received') NOT IN ('delivered', 'collected', 'returned', 'cancelled')
       )::INTEGER AS on_the_road,
       COUNT(*) FILTER (
         WHERE relay->>'deliveryId' IS NULL AND payment_status = 'paid' AND status IN ('Pending', 'Processing')
       )::INTEGER AS waiting,
-      COUNT(*) FILTER (WHERE relay->>'status' = 'delivered')::INTEGER AS delivered
+      COUNT(*) FILTER (
+        WHERE relay->>'status' = 'delivered' OR relay->'pickup'->>'status' = 'collected'
+      )::INTEGER AS delivered
     FROM orders
-    WHERE delivery_method = 'relay' AND relay IS NOT NULL AND created_at > NOW() - INTERVAL '30 days'
+    WHERE delivery_method IN ('relay', 'relay-pickup') AND relay IS NOT NULL AND created_at > NOW() - INTERVAL '30 days'
   `;
   const row = rows[0] || {};
   return { onTheRoad: Number(row.on_the_road) || 0, waiting: Number(row.waiting) || 0, delivered: Number(row.delivered) || 0 };
@@ -2324,10 +2333,9 @@ export async function getDbRelayOrderCounts(): Promise<RelayOrderCounts> {
 
 /** Booked deliveries still on the road that have not heard from Relay recently. */
 export async function listDbActiveRelayOrders(limit: number, syncedBefore: string): Promise<Order[]> {
-  const finished = ['delivered', 'returned', 'cancelled'];
   if (!isDbConfigured) {
     return sandboxOrders.filter((order) =>
-      order.relay?.deliveryId && !finished.includes(order.relay.status || '') &&
+      order.relay?.deliveryId && !relayFinished(order.relay) &&
       (!order.relay.syncedAt || order.relay.syncedAt < syncedBefore)
     ).slice(0, limit);
   }
@@ -2337,7 +2345,7 @@ export async function listDbActiveRelayOrders(limit: number, syncedBefore: strin
     SELECT * FROM orders
     WHERE relay IS NOT NULL
       AND relay->>'deliveryId' IS NOT NULL
-      AND COALESCE(relay->>'status', 'received') NOT IN ('delivered', 'returned', 'cancelled')
+      AND COALESCE(relay->'pickup'->>'status', relay->>'status', 'received') NOT IN ('delivered', 'collected', 'returned', 'cancelled')
       AND (relay->>'syncedAt' IS NULL OR relay->>'syncedAt' < ${syncedBefore})
       AND created_at > NOW() - INTERVAL '30 days'
     ORDER BY relay->>'syncedAt' ASC NULLS FIRST

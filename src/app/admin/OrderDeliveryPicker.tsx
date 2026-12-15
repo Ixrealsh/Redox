@@ -4,10 +4,10 @@ import { useState } from 'react';
 import { DeliveryPicker } from '@/components/cart/DeliveryPicker';
 import { RelayPicker } from '@/components/cart/RelayPicker';
 import { RelayLogo } from '@/components/delivery/RelayLogo';
-import { activeLocations, GHANA_REGIONS, OUTSIDE_ACCRA_STATION_DELIVERY_FEE, quoteCheckoutDelivery } from '@/lib/delivery';
+import { activeLocations, GHANA_REGIONS, OUTSIDE_ACCRA_STATION_DELIVERY_FEE, quoteCheckoutDelivery, RELAY_STANDARD_TIME } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
 import { adminDeliverySchema } from '@/lib/order-schema';
-import type { RelayAreaOption } from '@/lib/relay-shared';
+import { relayDirections, type RelayAreaOption, type RelayLandmarkOption } from '@/lib/relay-shared';
 import { useDeliverySettings } from '@/lib/use-delivery-settings';
 import { useRelayCatalog } from '@/lib/use-relay-catalog';
 import styles from '@/components/cart/CartDrawer.module.css';
@@ -22,12 +22,13 @@ interface DeliveryForm {
   station: string;
   speed: 'standard' | 'urgent';
   relayOption: RelayAreaOption | null;
+  relayLandmark: RelayLandmarkOption | null;
   relayDigital: string;
 }
 
 const emptyDelivery: DeliveryForm = {
   mode: '', locationId: '', unlisted: false, region: '', address: '', station: '',
-  speed: 'standard', relayOption: null, relayDigital: ''
+  speed: 'standard', relayOption: null, relayLandmark: null, relayDigital: ''
 };
 
 /** Uses the storefront catalog, pickers and pricing; never an editable delivery charge. */
@@ -36,7 +37,8 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
   const { settings, loading } = useDeliverySettings();
   const catalog = useRelayCatalog(!loading && settings.relay.enabled);
   const [relayWentOff, setRelayWentOff] = useState(false);
-  const relayEnabled = settings.relay.enabled && !catalog.unavailable && !relayWentOff;
+  const relayEnabled = settings.relay.enabled && !catalog.unavailable && catalog.doorstep && !relayWentOff;
+  const landmark = form.relayOption ? form.relayLandmark : null;
   const [updatedFee, setUpdatedFee] = useState<{ signature: string; fee: number } | null>(null);
   const locations = activeLocations(settings);
   const regionMode = !locations.length || (form.unlisted && settings.allowUnlisted);
@@ -44,16 +46,22 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
   const urgent = form.speed === 'urgent' && (form.mode !== 'relay' || (settings.relay.urgent && catalog.urgentFee > 0));
   const quote = quoteCheckoutDelivery({ locationId: regionMode ? undefined : form.locationId, region: form.region, requested: urgent ? 'urgent' : 'standard' }, settings);
   const estimatedFee = form.mode === 'relay'
-    ? form.relayOption ? Math.round((form.relayOption.price + (urgent ? catalog.urgentFee : 0)) * 100) / 100 : 0
+    ? form.relayOption ? Math.round(((landmark?.price ?? form.relayOption.price) + (urgent ? catalog.urgentFee : 0)) * 100) / 100 : 0
     : form.mode === 'outside-accra' ? OUTSIDE_ACCRA_STATION_DELIVERY_FEE
       : form.mode === 'standard' ? quote.fee : 0;
   const selection = {
     deliveryMode: form.mode,
     deliveryMethod: urgent ? 'urgent' as const : 'standard' as const,
-    shippingAddress: (form.mode === 'outside-accra' ? form.station : form.mode === 'pickup' ? '' : form.address).trim(),
+    shippingAddress: (form.mode === 'outside-accra' ? form.station
+      : form.mode === 'pickup' ? ''
+        : form.mode === 'relay' ? relayDirections(landmark, form.address) : form.address).trim(),
     shippingCity: form.mode === 'relay' ? `${form.relayOption?.area || ''}, Greater Accra`
       : form.mode === 'pickup' ? '' : form.mode === 'standard' ? quote.shippingCity : form.region,
-    ...(form.mode === 'relay' ? { relayArea: form.relayOption?.area, relayDigital: form.relayDigital.trim() } : {}),
+    ...(form.mode === 'relay' ? {
+      relayArea: form.relayOption?.area,
+      relayDigital: form.relayDigital.trim(),
+      ...(landmark ? { relayLandmark: { name: landmark.name, lat: landmark.lat, lng: landmark.lng } } : {})
+    } : {}),
     ...(form.mode === 'standard' && !regionMode ? { deliveryLocationId: location?.id } : {})
   };
   const signature = JSON.stringify(selection);
@@ -88,7 +96,7 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
 export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnType<typeof useOrderDelivery>; paidNow: boolean }) {
   const { form, settings, loading, catalog, relayEnabled, regionMode, location, quote, update, switchMode } = delivery;
   const choices = [
-    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: 'Delivery across Accra in 24–48 hours' }] : []),
+    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: `Rider across Accra, ${RELAY_STANDARD_TIME.toLowerCase()}` }] : []),
     ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Other delivery', detail: 'Listed places and regional options' }] : []),
     { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` },
     { mode: 'pickup' as const, label: 'Customer collection', detail: 'Collected in person · no delivery fee' }
@@ -108,7 +116,7 @@ export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnTyp
       </div>
       {form.mode === 'relay' && relayEnabled && (
         <>
-          <RelayPicker address={form.address} catalog={catalog} digital={form.relayDigital} errors={{}}
+          <RelayPicker address={form.address} catalog={catalog} digital={form.relayDigital} errors={{}} landmark={form.relayLandmark}
             onChange={update} onUseOther={() => switchMode(settings.otherDeliveryEnabled ? 'standard' : 'outside-accra')}
             onUseOutsideAccra={() => switchMode('outside-accra')} option={form.relayOption} speed={form.speed} urgentAllowed={settings.relay.urgent} />
           <p className={styles.infoNote}>

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { rateLimit, requestKey } from '@/lib/rate-limit';
 import { createDbOrderWithStock, findDbOrderByClientRequestId, rebrandDbOrderReference } from '@/lib/catalog-db';
 import { isDbConfigured } from '@/lib/db';
-import { quoteDeliveryForCheckout } from '@/lib/checkout-delivery';
+import { deliveryFeeChanged, quoteDeliveryForCheckout } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { priceOrderDraft } from '@/lib/order-pricing';
 import { checkoutInitSchema, toRequestedLines } from '@/lib/order-schema';
@@ -108,8 +108,13 @@ export async function POST(request: Request) {
     if (delivery.error) {
       return NextResponse.json({ error: delivery.error, code: delivery.code }, { status: delivery.status || 400 });
     }
-    if (input.expectedDeliveryFee !== undefined && Math.abs(input.expectedDeliveryFee - delivery.fee) > 0.001) {
-      return NextResponse.json({ error: 'Delivery options changed. Refresh the page to see the current price before paying.' }, { status: 409 });
+    if (deliveryFeeChanged(delivery, input.expectedDeliveryFee)) {
+      // The browser shows the new price and lets the customer decide; nothing was saved.
+      return NextResponse.json({
+        error: 'The delivery price just changed. Check the new total, then tap Pay again.',
+        code: 'delivery_price_changed',
+        deliveryFee: delivery.fee
+      }, { status: 409 });
     }
     const grandTotal = Math.round((draft.grandTotal + delivery.fee) * 100) / 100;
 
@@ -136,7 +141,7 @@ export async function POST(request: Request) {
         customerName: input.customerName,
         customerPhone: input.customerPhone,
         customerEmail: input.customerEmail,
-        shippingAddress: input.shippingAddress,
+        shippingAddress: delivery.shippingAddress || input.shippingAddress,
         shippingCity: delivery.shippingCity,
         paymentMethod: 'PAYSTACK',
         momoNumber: provisionalReference,

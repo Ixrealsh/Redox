@@ -83,8 +83,11 @@ export function TrackOrder() {
     void lookupOrder(fromUrl);
   }, [lookupOrder]);
 
-  // While a Relay rider is on the move, keep the status fresh without a reload.
-  const relayMoving = Boolean(order?.relay?.booked && isRelayActive(order.relay.status));
+  // While a Relay rider or pickup is under way, keep the status fresh without a reload.
+  const tracked = order?.relay;
+  const relayMoving = Boolean(tracked?.booked && (tracked.pickup
+    ? !['collected', 'cancelled', 'returned'].includes(tracked.pickup.status || '')
+    : isRelayActive(tracked.status)));
   useEffect(() => {
     if (!relayMoving || !activeRef) return;
     const timer = window.setInterval(() => {
@@ -120,7 +123,9 @@ export function TrackOrder() {
         <div className={styles.result} aria-live="polite">
           <div className={styles.summary}>
             <p className={styles.eyebrow}>Order RD-{order.id}</p>
-            <h2>{order.status === 'Pending' ? 'Order placed' : order.status}</h2>
+            <h2>{order.status === 'Pending' ? 'Order placed'
+              // "Shipped" would send nobody to the pickup point.
+              : order.status === 'Shipped' && order.relay?.pickup ? 'Ready to collect' : order.status}</h2>
             <p className={styles.payment} data-payment={order.paymentStatus}>{paymentLabel(order.paymentStatus)}</p>
             {(order.paymentStatus === 'failed' || order.paymentStatus === 'abandoned') && (
               <p className={styles.note}>If you were charged, contact us with your payment reference.</p>

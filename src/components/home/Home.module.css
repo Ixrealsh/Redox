@@ -1,5 +1,5 @@
 /* ═════════════════════════════════════════════════════
-   HERO — one shirt, every colour
+   HERO — the chosen pieces, every colour
    ═════════════════════════════════════════════════════ */
 .hero {
   position: relative;
@@ -340,11 +340,36 @@
   transform: scale(1.12);
 }
 
+/* A little air where the next product's colours begin. */
+.swatchNext {
+  margin-left: 14px;
+}
+
 .stageCaption {
   margin: -4px 0 0;
   color: var(--fg-3);
   font-size: 0.82rem;
   font-weight: 600;
+}
+
+/* Only the signed-in owner sees this. */
+.stageEdit {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0 18px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.stageEdit:hover {
+  border-color: var(--fg);
 }
 
 /* ═════════════════════════════════════════════════════

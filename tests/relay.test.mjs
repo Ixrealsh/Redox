@@ -2,17 +2,27 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { signRelayPayload, verifyRelaySignature } from '../src/lib/relay-signature.ts';
 import {
+  buildRelayCollectionBody,
   buildRelayDeliveryBody,
   canCancelRelay,
   canRebookRelay,
+  formatRelayArrival,
+  formatRelayDeadline,
+  relayPromisedBy,
   formatRelayEta,
+  isRelayOrderActive,
+  needsRelayApproval,
   normalizeGhanaPostAddress,
   parseRelayInfo,
+  parseRelayLandmark,
+  relayDirections,
   relayEmbedUrl,
   relayIdempotencyKey,
   relayItemSummary,
+  relayPickupToOrderStatus,
   relayProgressIndex,
   relayStatusToOrderStatus,
+  toRelayPickupSnapshot,
   toRelaySnapshot
 } from '../src/lib/relay-shared.ts';
 import { describeDelivery, normalizeDeliveryMethod, normalizeDeliverySettings, relayAutoBookingOn } from '../src/lib/delivery.ts';
@@ -118,8 +128,82 @@ test('a paid web order becomes a Relay delivery with nothing to collect', () => 
   assert.equal(body.urgent, true);
   assert.equal(body.item, '3 items · Heavy Tee Black/L x2, Dad Cap Red/One size');
   assert.ok(body.note.length <= 500);
+  assert.equal(body.expected_price, 48, 'Relay refuses the booking if its price moved from what the customer paid');
   // Relay refuses unknown fields, so the body carries only documented ones.
-  assert.deepEqual(Object.keys(body).sort(), ['collect', 'customer', 'dropoff', 'fee_paid_by', 'item', 'note', 'order_ref', 'urgent']);
+  assert.deepEqual(Object.keys(body).sort(), ['collect', 'customer', 'dropoff', 'expected_price', 'fee_paid_by', 'item', 'note', 'order_ref', 'urgent']);
+
+  const agreed = buildRelayDeliveryBody({ ...order, relay: { ...order.relay, acceptedPrice: 52 } });
+  assert.equal(agreed.expected_price, 52, 'the price the shop agreed to replaces the paid one');
+  assert.equal('expected_price' in buildRelayDeliveryBody({ ...order, relay: { ...order.relay, quotedPrice: 0 } }), false,
+    'an old order with no saved price still books');
+});
+
+test('a chosen landmark sends the rider, and the price, to its exact spot', () => {
+  const landmark = { name: 'A&C Mall', lat: 5.6411, lng: -0.1522 };
+  const address = relayDirections(landmark, '  2nd gate,\nblue door ');
+  assert.equal(address, 'Near A&C Mall. 2nd gate, blue door');
+  assert.equal(relayDirections(landmark, ''), 'Near A&C Mall');
+  assert.equal(relayDirections(null, 'Behind the church'), 'Behind the church');
+
+  const body = buildRelayDeliveryBody({ ...order, shippingAddress: address, relay: { ...order.relay, landmark } });
+  assert.deepEqual(body.dropoff, { area: 'East Legon', lat: 5.6411, lng: -0.1522, landmark: address, digital: 'GA-123-4567' });
+
+  assert.deepEqual(parseRelayLandmark({ ...landmark, price: 1, extra: 'x' }), landmark, 'only the name and the spot are kept');
+  for (const bad of [null, 'A&C Mall', { name: 'A', lat: 5.6, lng: 0 }, { name: 'Mall', lat: '5.6', lng: 0 }, { name: 'London', lat: 51.5, lng: 0 }, { name: 'Mall', lat: NaN, lng: 0 }]) {
+    assert.equal(parseRelayLandmark(bad), null, JSON.stringify(bad));
+  }
+});
+
+const pickup = {
+  id: 'pt_osu', name: 'Osu Station', area: 'Osu', address: '12 Oxford St', hours: 'Mon–Sat 8am–7pm', fee: 7.5, holdHours: 72, version: 'v_abc'
+};
+
+test('a pickup order books the point the customer saw, at the fee they paid', () => {
+  const body = buildRelayCollectionBody({ ...order, relay: { area: 'Osu', urgent: false, quotedPrice: 7.5, pickup } });
+  assert.deepEqual(body, {
+    point_id: 'pt_osu', point_version: 'v_abc', expected_fee_pesewas: 750,
+    customer: { name: 'Ama Owusu', phone: '024 410 2290' }, order_ref: 'RD-1042',
+    item: '3 items · Heavy Tee Black/L x2, Dad Cap Red/One size'
+  });
+  assert.throws(() => buildRelayCollectionBody(order));
+});
+
+test('a pickup order is read from Relay and back from the database unchanged', () => {
+  const snapshot = toRelayPickupSnapshot({
+    id: 'cp_1', status: 'ready', price: 7.5, test: false, tracking_url: 'https://track.shabs.dev/collect/secret',
+    ready_at: '2026-12-13T09:00:00.000Z', collect_by: '2026-12-16T09:00:00.000Z'
+  }, pickup);
+  assert.equal(snapshot.deliveryId, 'cp_1');
+  assert.equal(snapshot.pickup.status, 'ready');
+  assert.equal(snapshot.pickup.address, '12 Oxford St', 'the point stays as the customer chose it');
+  const stored = parseRelayInfo(JSON.stringify({ area: 'Osu', urgent: false, quotedPrice: 7.5, ...snapshot }));
+  assert.deepEqual(stored.pickup, snapshot.pickup);
+  assert.equal(toRelayPickupSnapshot({ id: 'cp_1', status: 'lost' }, pickup).pickup.status, undefined);
+  assert.equal(parseRelayInfo({ area: 'Osu', pickup: { id: 'pt_osu' } }).pickup, undefined, 'a half-saved point is not trusted');
+  // The customer's pickup page is not a rider map.
+  assert.equal(relayEmbedUrl(snapshot.trackingUrl), null);
+});
+
+test('a pickup order is only delivered once it is collected', () => {
+  assert.equal(relayPickupToOrderStatus('awaiting_point', 'Pending'), 'Processing');
+  assert.equal(relayPickupToOrderStatus('ready', 'Processing'), 'Shipped');
+  assert.equal(relayPickupToOrderStatus('collected', 'Shipped'), 'Delivered');
+  assert.equal(relayPickupToOrderStatus('awaiting_point', 'Shipped'), null, 'never backwards');
+  assert.equal(relayPickupToOrderStatus('returned', 'Shipped'), null);
+  assert.equal(relayPickupToOrderStatus('collected', 'Awaiting Payment'), null);
+
+  assert.equal(isRelayOrderActive({ deliveryId: 'cp_1', pickup: { ...pickup, status: 'ready' } }), true);
+  assert.equal(isRelayOrderActive({ deliveryId: 'cp_1', pickup: { ...pickup, status: 'collected' } }), false);
+  assert.equal(isRelayOrderActive({ deliveryId: 'dl_1', status: 'on_the_way' }), true);
+  assert.equal(isRelayOrderActive({ status: 'received' }), false, 'nothing booked');
+  assert.ok(canRebookRelay('returned'));
+});
+
+test('the shop is asked only when Relay refused over a changed price', () => {
+  assert.equal(needsRelayApproval({ errorCode: 'express_price_changed', newPrice: 52 }), true);
+  assert.equal(needsRelayApproval({ errorCode: 'pickup_point_changed', newPrice: 0 }), true);
+  assert.equal(needsRelayApproval({ errorCode: 'express_price_changed', newPrice: null }), false, 'no price to agree to');
+  assert.equal(needsRelayApproval({ errorCode: 'outside_accra', newPrice: 52 }), false);
 });
 
 test('the delivery body respects Relay field limits', () => {
@@ -176,6 +260,8 @@ test("Relay's delivery record is reduced to what the order keeps, and read back 
   assert.equal(stored.area, 'East Legon');
   assert.equal(stored.status, 'on_the_way');
   assert.equal(stored.rider, 'Kwame');
+  assert.equal(toRelaySnapshot({ id: 'dl_1', due_by: '2026-12-14T15:00:00.000Z' }).dueBy, '2026-12-14T15:00:00.000Z');
+  assert.equal(toRelaySnapshot({ id: 'dl_1', due_by: 'soon' }).dueBy, null);
   assert.equal(parseRelayInfo(null), undefined);
   assert.equal(parseRelayInfo('{bad json'), undefined);
   assert.equal(parseRelayInfo({ urgent: true }), undefined, 'no area, no Relay record');
@@ -193,18 +279,43 @@ test('ETA windows read in Accra time', () => {
   assert.equal(formatRelayEta({ from: '2026-11-26T15:10:00.000Z', to: '2026-11-26T15:30:00.000Z' }), '3:10 – 3:30 pm');
   assert.equal(formatRelayEta(null), '');
   assert.equal(formatRelayEta({ from: 'soon', to: 'later' }), '');
+
+  // A 24-hour promise often lands on another day, so the day is said too.
+  const now = new Date('2026-12-12T10:00:00.000Z');
+  const tomorrow = { from: '2026-12-13T15:10:00.000Z', to: '2026-12-13T15:30:00.000Z' };
+  assert.equal(formatRelayArrival(tomorrow, now), 'Sun 13 Dec, 3:10 – 3:30 pm');
+  assert.equal(formatRelayArrival(tomorrow, new Date('2026-12-13T08:00:00.000Z')), '3:10 – 3:30 pm');
+  assert.equal(formatRelayArrival(null, now), '');
+  assert.equal(formatRelayDeadline('2026-12-14T15:00:00.000Z', now), 'Mon 14 Dec, 3 pm');
+  assert.equal(formatRelayDeadline('2026-12-12T18:45:00.000Z', now), 'today, 6:45 pm');
+  assert.equal(formatRelayDeadline('whenever', now), '');
+  assert.equal(formatRelayDeadline(null, now), '');
+});
+
+test('the customer is promised their parcel within 24 hours of booking', () => {
+  // Relay's due_by is booking + 48 hours for Standard and + 24 for Express.
+  assert.equal(relayPromisedBy({ dueBy: '2026-12-14T15:00:00.000Z' }), '2026-12-13T15:00:00.000Z');
+  assert.equal(relayPromisedBy({ dueBy: '2026-12-13T15:00:00.000Z', urgent: true }), '2026-12-13T15:00:00.000Z');
+  assert.equal(relayPromisedBy({ dueBy: null }), null);
+  assert.equal(relayPromisedBy({ dueBy: 'soon' }), null);
+  assert.equal(relayPromisedBy(null), null);
 });
 
 test('delivery settings turn Relay on by default and keep the merchant choices', () => {
-  assert.deepEqual(normalizeDeliverySettings({}).relay, { enabled: true, autoDispatch: true, urgent: true });
+  assert.deepEqual(normalizeDeliverySettings({}).relay, { enabled: true, autoDispatch: true, urgent: true, pickup: true });
   assert.deepEqual(
-    normalizeDeliverySettings({ relay: { enabled: false, autoDispatch: false, urgent: false } }).relay,
-    { enabled: false, autoDispatch: false, urgent: false }
+    normalizeDeliverySettings({ relay: { enabled: false, autoDispatch: false, urgent: false, pickup: false } }).relay,
+    { enabled: false, autoDispatch: false, urgent: false, pickup: false }
   );
   assert.equal(normalizeDeliveryMethod('relay'), 'relay');
+  assert.equal(normalizeDeliveryMethod('relay-pickup'), 'relay-pickup');
   assert.equal(describeDelivery('relay', 34).label, 'Relay delivery');
-  assert.match(describeDelivery('relay', 34).detail, /24–48 hours/);
   assert.equal(describeDelivery('relay', 48, { urgent: true }).label, 'Relay express');
+  for (const text of [describeDelivery('relay', 34), describeDelivery('relay', 48, { urgent: true })]) {
+    assert.doesNotMatch(JSON.stringify(text), /same.day|today/i, 'Relay promises 24 hours, never the same day');
+    assert.match(text.detail, /within 24 hours/);
+    assert.doesNotMatch(text.detail, /48/);
+  }
 });
 
 test('a booked Relay rider stops the 24-hour auto-delivery clock', () => {

@@ -18,7 +18,9 @@ interface RelayStatus {
     urgentFee: number;
     zones: { id: string; name: string; maxKm: number | null; price: number }[];
     station: { name: string; area: string } | null;
+    distanceFee: { freeKm: number; perKm: number; max: number } | null;
   } | null;
+  fulfilment: { doorstep: boolean; points: { id: string }[] } | null;
   orders: { onTheRoad: number; waiting: number; delivered: number } | null;
   checkedAt: string;
 }
@@ -119,7 +121,10 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
       ? 'Not connected yet. Customers see it once the Relay key is added.'
       : !connected
         ? 'Relay refused the key. Customers don’t see it until this is fixed.'
-        : 'Accra customers see 24–48 hour delivery first.';
+        : status.fulfilment?.doorstep === false
+          ? 'Riders are off in Relay (pickup only). Customers see your pickup points.'
+          : 'Accra customers see rider delivery first: within 24 hours.';
+  const points = status?.fulfilment?.points.length ?? 0;
 
   const switchRow = (key: Exclude<keyof RelaySettings, 'enabled'>, title: string, body: string, onText: string, offText: string) => (
     <div className={`${styles.optionCard} ${!on ? relayStyles.dim : ''}`}>
@@ -146,7 +151,7 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
       <div className={relayStyles.head}>
         <div className={relayStyles.brand}>
           <RelayLogo size={24} />
-          <h3 id="relay-settings-title">24–48 hour delivery across Accra</h3>
+          <h3 id="relay-settings-title">Rider delivery across Accra</h3>
         </div>
         <span className={relayStyles.pill} data-tone={pill.tone}>{pill.text}</span>
       </div>
@@ -206,9 +211,18 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
       {switchRow(
         'urgent',
         'Offer express',
-        `Customers can pay ${status?.prices ? formatCurrency(status.prices.urgentFee) : 'Relay’s urgent fee'} more to go first in line.`,
+        `Customers can pay ${status?.prices ? formatCurrency(status.prices.urgentFee) : 'Relay’s urgent fee'} more to go first in the rider’s run.`,
         'Express is offered at checkout.',
         'Express is hidden.'
+      )}
+      {switchRow(
+        'pickup',
+        'Offer pickup points',
+        points > 0
+          ? `Customers can collect from ${points === 1 ? 'your pickup point' : `your ${points} pickup points`}. Relay texts them a code when the order is ready.`
+          : 'You have no open pickup point in Relay yet. Add one there (Businesses → your shop) and it shows at checkout.',
+        'Pickup points are offered at checkout.',
+        'Pickup points are hidden.'
       )}
 
       <div className={relayStyles.webhook}>
@@ -242,7 +256,11 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
               );
             })}
           </div>
-          <small className={styles.muted}>Road distance from your pickup. Express adds {formatCurrency(status.prices.urgentFee)}. No surge.</small>
+          <small className={styles.muted}>Road distance from your pickup. Express adds {formatCurrency(status.prices.urgentFee)}. No surge.
+            {status.prices.distanceFee && (
+              <> Drop-offs more than {status.prices.distanceFee.freeKm} km from Relay’s station add {formatCurrency(status.prices.distanceFee.perKm)} per extra km{status.prices.distanceFee.max > 0 ? `, up to ${formatCurrency(status.prices.distanceFee.max)}` : ''}. Checkout already includes it.</>
+            )}
+          </small>
         </div>
       )}
 

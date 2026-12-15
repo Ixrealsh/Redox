@@ -64,6 +64,9 @@ const mocks = {
   '@/lib/relay': mockModule(`
     export const isRelayConfigured = () => true;
     export class RelayError extends Error {}
+    export const forgetRelayCatalog = () => {};
+    export const getRelayLandmarks = async () => ({ landmarks: s.landmarks, attribution: '' });
+    export const getRelayFulfilment = async () => ({ doorstep: true, points: [] });
     export const quoteRelay = async (input) => {
       s.quotes.push(input);
       if (s.quoteError) throw s.quoteError;
@@ -80,7 +83,7 @@ const { POST } = await import('../src/app/api/admin/orders/create/route.ts');
 hooks.deregister();
 
 function reset() {
-  Object.assign(state, { authError: null, existing: null, saved: [], queued: [], quotes: [], sms: 0, price: 34, quoteError: null,
+  Object.assign(state, { authError: null, existing: null, saved: [], queued: [], quotes: [], sms: 0, price: 34, quoteError: null, landmarks: [],
     settings: normalizeDeliverySettings({ otherDeliveryEnabled: true, relay: { enabled: true, urgent: true, autoDispatch: true },
       locations: [{ id: 'kumasi', name: 'Kumasi', region: 'Ashanti', fee: 20 }] }) });
 }
@@ -105,6 +108,23 @@ test('manual Relay orders persist the live quote and dispatch-ready recipient; d
   assert.equal(booking.customer.phone, base.customerPhone);
   assert.equal(booking.collect, 0);
   assert.match(booking.note, /Payment confirmed/);
+});
+
+test('a landmark on a manual order must be one Relay lists, and is priced to its spot', async () => {
+  const landmark = { name: 'A&C Mall', lat: 5.6411, lng: -0.1522 };
+  reset();
+  let response = await create({ relayLandmark: landmark });
+  assert.equal(response.status, 400, 'a spot Relay does not list is refused');
+  assert.equal(state.saved.length, 0);
+
+  reset();
+  state.landmarks = [{ ...landmark, kind: 'mall', price: 34, minutes: 40 }];
+  response = await create({ relayLandmark: landmark, shippingAddress: 'Near A&C Mall. Blue gate' });
+  assert.equal(response.status, 200);
+  const { order } = await response.json();
+  assert.deepEqual(state.quotes[0], { area: 'East Legon', lat: 5.6411, lng: -0.1522, urgent: false });
+  assert.deepEqual(order.relay.landmark, landmark);
+  assert.equal(buildRelayDeliveryBody(order).dropoff.lat, 5.6411);
 });
 
 test('unpaid express orders retain delivery for dispatch after payment', async () => {

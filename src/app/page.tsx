@@ -1,12 +1,14 @@
 import { ShopGrid } from '@/components/commerce/ShopGrid';
-import { Hero, type HeroLook, type HeroProduct } from '@/components/home/Hero';
+import { Hero, type HeroLook } from '@/components/home/Hero';
 import { PreorderTeaser } from '@/components/home/PreorderTeaser';
 import { PrintBand, type PrintShot } from '@/components/home/PrintBand';
 import { Steps } from '@/components/home/Steps';
 import { TypeTiles, type TypeTile } from '@/components/home/TypeTiles';
 import { WeightScale, type WeightItem } from '@/components/home/WeightScale';
 import { getVisibleDbProducts } from '@/lib/catalog-db';
-import { MAX_HERO_LOOKS, pickHeroProduct, stockedColors } from '@/lib/hero-product';
+import { isAdminSessionValid, getAdminSessionToken } from '@/lib/admin-auth';
+import { pickHeroProduct, resolveHero, stockedColors, type HeroSlide } from '@/lib/hero-product';
+import { getHeroPicksOrAutomatic } from '@/lib/homepage-settings-db';
 import { getProductStockSummary } from '@/lib/inventory';
 import {
   KIND_LABELS,
@@ -27,26 +29,27 @@ import type { Product } from '@/types/product';
 
 export const dynamic = 'force-dynamic';
 
-function heroLooks(product: Product | null): HeroLook[] {
-  if (!product) return [];
-  const stocked = stockedColors(product);
-  return toLooks(product, stocked.length >= 2 ? stocked : colorsWithPhotos(product));
-}
-
-function toLooks(product: Product, colors: string[]): HeroLook[] {
-  return colors
-    .slice(0, MAX_HERO_LOOKS)
-    .map((color) => {
-      const tint = colorTones(color, product.colorHex?.[color])[0] || '#cc2131';
-      return {
-        color,
-        label: displayColorName(color),
-        image: colorImage(product, color),
-        swatch: swatchBackground(color, product.colorHex?.[color]),
-        tint,
-        ink: inkOn(tint)
-      };
-    });
+/** What the hero needs to draw one picture: the colour it glows in and the product it sells. */
+function toLook({ product, color, image }: HeroSlide): HeroLook {
+  const colors = product.colors || [];
+  // A product shown by its main photo has no colour picked: name its only colour, or count them.
+  const shade = color || (colors.length === 1 ? colors[0] : '');
+  const tint = (shade && colorTones(shade, product.colorHex?.[shade])[0]) || '#cc2131';
+  return {
+    color,
+    label: shade ? displayColorName(shade) : colors.length > 1 ? `${colors.length} colours` : 'See it',
+    image,
+    swatch: shade ? swatchBackground(shade, product.colorHex?.[shade]) : tint,
+    tint,
+    ink: inkOn(tint),
+    product: {
+      slug: product.slug,
+      name: displayProductName(product.name),
+      price: product.price,
+      gsm: productGsm(product),
+      soldOut: getProductStockSummary(product).isSoldOut
+    }
+  };
 }
 
 /**
@@ -90,37 +93,49 @@ function weightItems(products: Product[]): WeightItem[] {
     .sort((a, b) => a.gsm - b.gsm || a.price - b.price);
 }
 
-/** Three shirts for the print card: dark, light and a colour, when the hero shirt has them. */
-function printShots(looks: HeroLook[]): PrintShot[] {
-  if (looks.length < 3) return [];
-  const byName = (pattern: RegExp) => looks.find((look) => pattern.test(look.color));
-  const dark = byName(/^black$/i) || looks[0];
-  const light = byName(/^white$/i) || byName(/cream/i) || looks[1];
-  const colour = looks.find((look) => look !== dark && look !== light && !/black|white|grey|gray|cream/i.test(look.color))
-    || looks.find((look) => look !== dark && look !== light)!;
-  return [dark, colour, light].map((look) => ({ image: look.image }));
+/**
+ * Three shirts for the print card: dark, light and a colour. Taken from a hero
+ * product when one has enough colour photos, otherwise from the product the
+ * site would lead with. Decorative, so sold-out colours are fine here.
+ */
+function printShots(heroProducts: Product[], products: Product[]): PrintShot[] {
+  const source = [...heroProducts, pickHeroProduct(products)]
+    .find((product): product is Product => Boolean(product && colorsWithPhotos(product).length >= 3));
+  if (!source) return [];
+  const colors = colorsWithPhotos(source);
+  const byName = (pattern: RegExp) => colors.find((color) => pattern.test(color));
+  const dark = byName(/^black$/i) || colors[0];
+  const light = [byName(/^white$/i), byName(/cream/i), ...colors].find((color): color is string => Boolean(color) && color !== dark)!;
+  const colour = colors.find((color) => color !== dark && color !== light && !/black|white|grey|gray|cream/i.test(color))
+    || colors.find((color) => color !== dark && color !== light)!;
+  return [dark, colour, light].map((color) => ({ image: colorImage(source, color) }));
 }
 
 export default async function HomePage() {
   // Already in the admin's shop order, so everything below follows it.
-  const products = await getVisibleDbProducts();
-  const featured = pickHeroProduct(products);
-  const looks = heroLooks(featured);
-  const heroProduct: HeroProduct | null = featured
-    ? { slug: featured.slug, name: displayProductName(featured.name), price: featured.price, gsm: productGsm(featured) }
-    : null;
+  const [products, heroPicks, adminToken] = await Promise.all([
+    getVisibleDbProducts(),
+    getHeroPicksOrAutomatic(),
+    getAdminSessionToken()
+  ]);
+  const hero = resolveHero(products, heroPicks);
+  const looks = hero.slides.map(toLook);
   const bulkMins = products.map((product) => getWholesaleRule(product)?.minQuantity).filter((min): min is number => Boolean(min));
 
   return (
     <>
-      <Hero looks={looks} product={heroProduct} />
+      {/* Keyed by what it shows, so a new choice in the admin starts from its first picture. */}
+      <Hero
+        canEdit={isAdminSessionValid(adminToken)}
+        key={looks.map((look) => `${look.product.slug}:${look.color}`).join('|')}
+        looks={looks}
+      />
       <TypeTiles tiles={typeTiles(products)} />
       <Steps bulkMin={bulkMins.length ? Math.min(...bulkMins) : null} />
       <PreorderTeaser />
       <WeightScale items={weightItems(products)} />
       <ShopGrid id="shop" products={products} />
-      {/* Decorative, so any colour photo will do — sold out or not. */}
-      <PrintBand shots={featured ? printShots(toLooks(featured, colorsWithPhotos(featured))) : []} />
+      <PrintBand shots={printShots(hero.products, products)} />
     </>
   );
 }

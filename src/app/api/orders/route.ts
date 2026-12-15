@@ -9,7 +9,7 @@ import { directOrderSchema, toRequestedLines } from '@/lib/order-schema';
 import { toCustomerReceipt } from '@/lib/order-receipt';
 import { notifyOrderOnce, settleOrderPayment } from '@/lib/payment-service';
 import { queueRelayDispatch, syncRelayOrder } from '@/lib/relay-dispatch';
-import { isRelayActive, relayHasLiveMap } from '@/lib/relay-shared';
+import { isRelayOrderActive, relayHasLiveMap } from '@/lib/relay-shared';
 import type { Order } from '@/types/product';
 import { adjudicatePayment, verifyPaystackTransaction } from '@/lib/paystack-server';
 
@@ -143,7 +143,7 @@ export async function POST(request: Request) {
         customerName: orderData.customerName,
         customerPhone: orderData.customerPhone,
         customerEmail: orderData.customerEmail,
-        shippingAddress: orderData.shippingAddress,
+        shippingAddress: delivery.shippingAddress || orderData.shippingAddress,
         shippingCity: delivery.shippingCity,
         paymentMethod: orderData.paymentMethod,
         momoNetwork: orderData.paymentMethod === 'MOMO' ? orderData.momoNetwork : undefined,
@@ -201,9 +201,9 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'No active order found with this reference.' }, { status: 404 });
     }
 
-    // A rider on the road: ask Relay for the latest if we have not heard lately.
+    // On the road, or at a pickup point: ask Relay for the latest if we have not heard lately.
     const relay = order.relay;
-    if (relay?.deliveryId && isRelayActive(relay.status)) {
+    if (relay && isRelayOrderActive(relay)) {
       const syncedAt = relay.syncedAt ? new Date(relay.syncedAt).getTime() : 0;
       if (Date.now() - syncedAt > 30_000) {
         const synced = await syncRelayOrder(order, 4_000);
@@ -249,10 +249,21 @@ export async function GET(request: Request) {
           status: order.relay.status,
           rider: order.relay.rider || null,
           eta: order.relay.eta || null,
+          dueBy: order.relay.dueBy || null,
           failedReason: order.relay.failedReason || null,
           receivedBy: order.relay.receivedBy || null,
           updatedAt: order.relay.updatedAt,
-          liveMap: relayHasLiveMap(order.relay.status) && Boolean(order.relay.trackingUrl)
+          liveMap: relayHasLiveMap(order.relay.status) && Boolean(order.relay.trackingUrl),
+          // The point itself is public; the page with the pickup code is not.
+          pickup: order.relay.pickup ? {
+            name: order.relay.pickup.name,
+            area: order.relay.pickup.area,
+            address: order.relay.pickup.address,
+            hours: order.relay.pickup.hours,
+            status: order.relay.pickup.status,
+            collectBy: order.relay.pickup.collectBy || null,
+            hasCode: order.relay.pickup.status === 'ready' && Boolean(order.relay.trackingUrl)
+          } : undefined
         } : undefined,
         extras: order.extras,
         discount: order.discount,
