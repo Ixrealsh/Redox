@@ -124,7 +124,7 @@ test('a paid order books one rider, at the price the customer paid, however ofte
   queueRelayDispatch(state.order);
   await Promise.all(state.after);
   assert.equal(state.order.relay.deliveryId, 'dl_1');
-  assert.equal(state.order.status, 'Processing');
+  assert.equal(state.order.status, 'Pending', 'booked, but stays Pending until a rider is assigned');
   assert.equal(bookings()[0].body.expected_price, 34);
   const again = await dispatchRelayForOrder(1042);
   assert.equal(again.ok, true);
@@ -191,7 +191,7 @@ test('a pickup order is booked at its point, then followed until it is collected
   assert.equal(booked.ok, true);
   assert.deepEqual([bookings()[0].path, bookings()[0].key], ['/collections', 'redox-RD-1042']);
   assert.equal(state.order.relay.deliveryId, 'cp_1');
-  assert.equal(state.order.status, 'Processing');
+  assert.equal(state.order.status, 'Pending', 'waiting for drop-off at the point stays Pending');
 
   Object.assign(state.relay.collection, { status: 'ready', ready_at: '2026-12-13T09:00:00.000Z', collect_by: '2026-12-16T09:00:00.000Z' });
   await syncRelayOrder(structuredClone(state.order));
