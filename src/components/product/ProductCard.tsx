@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/Badge';
 import { HeartIcon } from '@/components/ui/Icons';
 import { formatCurrency } from '@/lib/format';
@@ -15,6 +15,7 @@ import {
   displayProductName,
   swatchBackground
 } from '@/lib/product-display';
+import { rememberProduct } from '@/lib/product-preview';
 import { getWholesaleRule } from '@/lib/wholesale';
 import { useWishlistStore } from '@/store/wishlist.store';
 import type { Product } from '@/types/product';
@@ -43,6 +44,11 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
   const previewable = useMemo(() => colorsWithPhotos(product), [product]);
   const [preview, setPreview] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
+
+  // Lets the product page open instantly from this card's data (see product-preview).
+  useEffect(() => {
+    rememberProduct(product);
+  }, [product]);
 
   const cover = coverImage(product);
   const image = preview ? colorImage(product, preview) : cover;

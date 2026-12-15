@@ -60,7 +60,7 @@ test('the signature is computed exactly as the Relay guide documents', async () 
 });
 
 test('Relay statuses only ever move a paid order forward', () => {
-  assert.equal(relayStatusToOrderStatus('received', 'Pending'), 'Processing');
+  assert.equal(relayStatusToOrderStatus('received', 'Pending'), null, 'a new Relay delivery stays Pending');
   assert.equal(relayStatusToOrderStatus('assigned', 'Pending'), 'Processing');
   assert.equal(relayStatusToOrderStatus('assigned', 'Processing'), null);
   assert.equal(relayStatusToOrderStatus('picked_up', 'Processing'), 'Shipped');
@@ -185,7 +185,7 @@ test('a pickup order is read from Relay and back from the database unchanged', (
 });
 
 test('a pickup order is only delivered once it is collected', () => {
-  assert.equal(relayPickupToOrderStatus('awaiting_point', 'Pending'), 'Processing');
+  assert.equal(relayPickupToOrderStatus('awaiting_point', 'Pending'), null, 'a new pickup stays Pending');
   assert.equal(relayPickupToOrderStatus('ready', 'Processing'), 'Shipped');
   assert.equal(relayPickupToOrderStatus('collected', 'Shipped'), 'Delivered');
   assert.equal(relayPickupToOrderStatus('awaiting_point', 'Shipped'), null, 'never backwards');

@@ -183,7 +183,7 @@ export async function POST(request: Request) {
           ? {
               paymentMethod: settledMethod,
               momoNetwork: settledMethod === 'MOMO' ? input.momoNetwork : undefined,
-              status: input.fulfilmentStatus || 'Processing',
+              status: input.fulfilmentStatus || 'Pending',
               paymentStatus: 'paid' as const,
               paidAt: now,
               amountPaid: grandTotal,

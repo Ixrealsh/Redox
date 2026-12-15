@@ -201,13 +201,31 @@ async function ensureProductsSchema(): Promise<void> {
   return productsSchemaPromise;
 }
 
+/**
+ * Runs a read, bringing the products table up to date only if the read finds a
+ * column missing. The ALTER TABLE in ensureProductsSchema takes a lock and a
+ * round trip, and used to run on the first page view of every new server
+ * instance; on a table that is already current (the normal case) it is skipped.
+ */
+async function readProducts<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error: any) {
+    // 42703: undefined_column, e.g. `sort_order` on a database not yet migrated.
+    if (error?.code !== '42703') throw error;
+    await ensureProductsSchema();
+    return read();
+  }
+}
+
 export const getDbProducts = cache(async (): Promise<Product[]> => {
   if (!isDbConfigured) return mockProducts;
   try {
-    await ensureProductsSchema();
     // Every storefront list (homepage, shop, search, collections) reads through
     // here, so this one ORDER BY is what puts the admin's chosen products first.
-    const rows = await sql`SELECT * FROM products ORDER BY sort_order ASC NULLS LAST, created_at DESC`;
+    const rows = await readProducts<any[]>(
+      () => sql`SELECT * FROM products ORDER BY sort_order ASC NULLS LAST, created_at DESC`
+    );
     return rows.map(mapProductRow);
   } catch (error) {
     console.error('Failed to fetch products from Neon Postgres:', error);
@@ -233,7 +251,8 @@ export const getDbProduct = cache(async (slug: string): Promise<Product | undefi
   if (!isDbConfigured) return findInMock();
 
   try {
-    await ensureProductsSchema();
+    // `SELECT *` names no newer column, and mapProductRow defaults them, so
+    // this read needs no schema step at all.
     const rows = await sql`
       SELECT * FROM products 
       WHERE slug = ${decoded} 

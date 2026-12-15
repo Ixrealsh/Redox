@@ -25,6 +25,7 @@ import {
   locationLabel,
   OUTSIDE_ACCRA_STATION_DELIVERY_FEE,
   quoteCheckoutDelivery,
+  isStationRegion,
   RELAY_STANDARD_TIME
 } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
@@ -225,7 +226,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
     ? Boolean(relayOption)
     : isPickup ? Boolean(point)
     : isOutsideAccra
-      ? Boolean(delivery.region && delivery.station.trim().length >= 5)
+      ? Boolean(delivery.region && delivery.station.trim().length >= 2)
       : isOtherDelivery ? (regionMode ? Boolean(delivery.region) : Boolean(location)) : false;
   const deliveryFee = isRelay
     ? relayFee
@@ -321,14 +322,16 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
     }
     if (isOutsideAccra) {
       if (!OUTSIDE_ACCRA_REGIONS.includes(delivery.region)) next.region = 'Choose a region outside Greater Accra.';
-      if (delivery.station.trim().length < 5) next.address = 'Enter your nearest bus station, for example VIP Station, Kumasi.';
+      if (delivery.station.trim().length < 2) next.address = 'Enter your town, for example Kumasi.';
       return next;
     }
     if (regionMode && !delivery.region) next.region = 'Choose your region.';
     if (!regionMode && !location) next.location = 'Choose your town or city.';
     // The address box appears once a place is chosen, so only ask for it then.
-    if ((regionMode ? delivery.region : location) && delivery.address.trim().length < 5) {
-      next.address = 'Add a little more detail (at least 5 characters).';
+    // Station delivery to an unlisted town only needs the town, and "Ho" is a whole town.
+    const townOnly = regionMode && Boolean(delivery.region) && isStationRegion(delivery.region, settings);
+    if ((regionMode ? delivery.region : location) && delivery.address.trim().length < (townOnly ? 2 : 5)) {
+      next.address = townOnly ? 'Enter your town.' : 'Add a little more detail (at least 5 characters).';
     }
     return next;
   };
@@ -533,7 +536,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
     { urgent: relayUrgent }
   );
   const deliveryPriceText = !placeChosen
-    ? (isRelay ? 'Choose area' : isPickup ? 'Choose a point' : isOutsideAccra ? 'Choose region and station' : 'Choose location')
+    ? (isRelay ? 'Choose area' : isPickup ? 'Choose a point' : isOutsideAccra ? 'Choose region and town' : 'Choose location')
     : deliveryFee > 0 ? formatCurrency(deliveryFee) : 'Free';
 
   const field = (
@@ -691,7 +694,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
               ) : isOutsideAccra ? (
                 <div className={styles.picker}>
                   <p className={styles.infoNote}>
-                    Choose your region and the bus station closest to you. Station delivery is GH₵10 only; our team will call to confirm the station.
+                    Choose your region and your town. Station delivery is GH₵10 only; our team will call to confirm the station in your town.
                   </p>
                   <div className={styles.field}>
                     <label className={styles.fieldLabel} htmlFor="checkout-outside-region">Your region</label>
@@ -709,23 +712,23 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                     {errors.region && <p className={styles.fieldError}>{errors.region}</p>}
                   </div>
                   <div className={styles.field}>
-                    <label className={styles.fieldLabel} htmlFor="checkout-outside-station">Nearest bus station</label>
+                    <label className={styles.fieldLabel} htmlFor="checkout-outside-station">Town</label>
                     <input
                       aria-describedby={errors.address ? 'checkout-outside-station-error' : 'checkout-outside-station-hint'}
                       aria-invalid={Boolean(errors.address)}
-                      autoComplete="off"
+                      autoComplete="address-level2"
                       className={styles.input}
                       data-field="address"
                       id="checkout-outside-station"
                       onChange={(event) => updateDelivery({ station: event.target.value })}
-                      placeholder="e.g. VIP Station, Kumasi"
+                      placeholder="e.g. Kumasi"
                       type="text"
                       value={delivery.station}
                     />
                     {errors.address ? (
                       <p className={styles.fieldError} id="checkout-outside-station-error">{errors.address}</p>
                     ) : (
-                      <p className={styles.fieldHint} id="checkout-outside-station-hint">Enter the station name and town so we can confirm the right place with you.</p>
+                      <p className={styles.fieldHint} id="checkout-outside-station-hint">Our team will call you to confirm where to collect it.</p>
                     )}
                   </div>
                 </div>

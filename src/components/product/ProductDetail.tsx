@@ -35,10 +35,13 @@ import {
   unitsUntilWholesale
 } from '@/lib/wholesale';
 import { ProductGallery } from './ProductGallery';
+import { wasJustPreviewed } from '@/lib/product-preview';
 import styles from './ProductDetail.module.css';
 
 interface ProductDetailProps {
   product: Product;
+  /** Rendered from the card's data while the server copy is on its way. */
+  preview?: boolean;
 }
 
 type Quantities = Record<string, Record<string, number>>;
@@ -51,7 +54,10 @@ function lowStockHint(variant: Variant) {
   return left <= 3 ? `${left} left` : '';
 }
 
-export function ProductDetail({ product }: ProductDetailProps) {
+export function ProductDetail({ product, preview = false }: ProductDetailProps) {
+  // The instant preview already played the entrance; the server copy replacing
+  // it must look like the same page, not fade in a second time.
+  const [skipEntrance] = useState(() => !preview && wasJustPreviewed(product.id));
   const safeColors = useMemo(
     () => (Array.isArray(product.colors) && product.colors.length > 0 ? product.colors : ['Default']),
     [product.colors]
@@ -263,7 +269,7 @@ export function ProductDetail({ product }: ProductDetailProps) {
           <ProductGallery alt={`${name} in ${displayColorName(selectedColor)}`} images={photos} key={selectedColor} preloadFirst />
         </div>
 
-        <div className={styles.panel}>
+        <div className={skipEntrance ? `${styles.panel} ${styles.panelSettled}` : styles.panel}>
           <Link className={styles.back} href="/shop">
             <ChevronLeftIcon height={16} width={16} /> Shop
           </Link>

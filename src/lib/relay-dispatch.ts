@@ -46,7 +46,8 @@ import type { Order } from '@/types/product';
  *
  *   paid  →  book a rider (POST /deliveries, keyed by the order number)
  *         →  Relay posts each status change to /api/relay/webhook
- *         →  the order moves Processing → Shipped → Delivered on its own.
+ *         →  the order stays Pending until a rider is assigned, then moves
+ *            Processing → Shipped → Delivered on its own.
  *
  * Every step is safe to repeat. Relay's Idempotency-Key means booking the same
  * order twice returns the delivery it already made, so the payment confirmation,

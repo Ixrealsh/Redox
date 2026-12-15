@@ -37,7 +37,8 @@ export const customerSchema = z.object({
   customerName: z.string().trim().min(2).max(255),
   customerPhone: z.string().trim().min(8).max(100),
   customerEmail: z.string().trim().email().max(255),
-  shippingAddress: z.string().trim().min(5).max(500),
+  // 2, not 5: outside Accra the customer gives only their town ("Ho").
+  shippingAddress: z.string().trim().min(2).max(500),
   shippingCity: z.string().trim().min(2).max(255),
   deliveryMethod: z.enum(['standard', 'urgent']).optional(),
   outsideAccraStation: z.boolean().optional(),
@@ -168,7 +169,11 @@ export const adminDeliverySchema = z.object({
   }
   if (input.customerName.length < 2) issue('customerName', 'Enter the recipient’s full name for delivery.');
   if (!isValidGhanaPhone(formatGhanaPhone(input.customerPhone))) issue('customerPhone', 'Enter the recipient’s Ghanaian phone number for delivery.');
-  if (input.shippingAddress.length < 5) issue('shippingAddress', 'Enter an address, landmark or bus station with at least 5 characters.');
+  if (input.deliveryMode === 'outside-accra') {
+    if (input.shippingAddress.length < 2) issue('shippingAddress', 'Enter the recipient’s town.');
+  } else if (input.shippingAddress.length < 5) {
+    issue('shippingAddress', 'Enter an address or landmark with at least 5 characters.');
+  }
   if (input.deliveryMode === 'relay') {
     if (!input.relayArea) issue('relayArea', 'Choose the recipient’s Relay area.');
     if (normalizeGhanaPostAddress(input.relayDigital) === null) issue('relayDigital', 'Check the GhanaPost GPS address, e.g. GA-123-4567.');

@@ -154,10 +154,10 @@ export function DeliveryPicker({
   const showChooser = !regionMode && (!location || choosing);
 
   const addressLabel = regionMode
-    ? isStation ? 'Town or bus station' : 'Delivery address'
+    ? isStation ? 'Town' : 'Delivery address'
     : 'Address or nearest landmark';
   const addressPlaceholder = regionMode
-    ? isStation ? 'e.g. Ho, VIP station' : 'House no., street, area'
+    ? isStation ? 'e.g. Ho' : 'House no., street, area'
     : 'e.g. House 12, near the post office';
 
   return (

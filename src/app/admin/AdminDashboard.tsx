@@ -253,7 +253,7 @@ function buildOrderSlipHtml(order: Order, origin: string): string {
       <div class="section-title">Customer</div>
       <div class="recipient">${escapeHtml(order.customerName)}</div>
       <div class="field">
-        <div class="l">${order.deliveryMethod && order.deliveryMethod !== 'none' ? 'Station / Town' : 'Location'}</div>
+        <div class="l">${order.deliveryMethod === 'station' || order.deliveryMethod === 'standard' || order.deliveryMethod === 'urgent' ? 'Town' : 'Location'}</div>
         <div class="d">${escapeHtml(order.shippingAddress)}, ${escapeHtml(order.shippingCity)}</div>
       </div>
       <div class="field">

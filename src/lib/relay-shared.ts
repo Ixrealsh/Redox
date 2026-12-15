@@ -277,7 +277,9 @@ const ORDER_RANK: Record<string, number> = { Pending: 0, Processing: 1, Shipped:
  */
 export function relayStatusToOrderStatus(status: RelayStatus | undefined, current: string): string | null {
   let target: string | null = null;
-  if (status === 'received' || status === 'assigned') target = 'Processing';
+  // A delivery Relay has only just received leaves the order Pending; it moves
+  // to Processing once a rider is actually assigned.
+  if (status === 'assigned') target = 'Processing';
   else if (status === 'picked_up' || status === 'on_the_way') target = 'Shipped';
   else if (status === 'delivered') target = 'Delivered';
   return forwardOnly(target, current);
@@ -286,8 +288,8 @@ export function relayStatusToOrderStatus(status: RelayStatus | undefined, curren
 /** The same rule for a pickup order. At the point counts as shipped; only "collected" is delivered. */
 export function relayPickupToOrderStatus(status: RelayPickupStatus | undefined, current: string): string | null {
   let target: string | null = null;
-  if (status === 'awaiting_point') target = 'Processing';
-  else if (status === 'ready') target = 'Shipped';
+  // Waiting for the parcel at the point is the "just in" state: stays Pending.
+  if (status === 'ready') target = 'Shipped';
   else if (status === 'collected') target = 'Delivered';
   return forwardOnly(target, current);
 }

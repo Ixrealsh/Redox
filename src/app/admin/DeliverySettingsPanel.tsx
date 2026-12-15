@@ -286,7 +286,7 @@ export function DeliverySettingsPanel() {
               {settings.otherDeliveryEnabled && settings.useLocation && live.some(hasCoordinates) && <li>📍 Find the closest place to me</li>}
               {settings.otherDeliveryEnabled && <li>Search or pick from {live.length} {live.length === 1 ? 'place' : 'places'}{settings.locations.some((location) => location.featured && location.active) ? ' (★ popular ones first)' : ''}</li>}
               {settings.otherDeliveryEnabled && settings.allowUnlisted && <li>My town isn’t listed → choose region</li>}
-              <li>Outside Greater Accra: nearest bus station, GH₵10 only</li>
+              <li>Outside Greater Accra: customer gives their town, GH₵10 only</li>
             </ol>
           </div>
         </section>
