@@ -267,7 +267,7 @@ export async function settleOrderPayment(
       smsSent = await notifyOrderOnce(current);
     }
 
-    // Same-day Accra orders: book the Relay rider once the response is out.
+    // Relay Accra orders: book the Relay rider once the response is out.
     queueRelayDispatch(current);
 
     return {

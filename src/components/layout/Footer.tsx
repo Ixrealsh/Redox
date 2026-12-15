@@ -1,7 +1,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import type { CSSProperties } from 'react';
-import { InstagramIcon, TiktokIcon, WhatsappIcon } from '@/components/ui/Icons';
+import { InstagramIcon, TiktokIcon } from '@/components/ui/Icons';
 import { whatsappLink } from '@/lib/product-display';
 import { InstallApp } from './InstallApp';
 import styles from './Footer.module.css';
@@ -42,7 +42,6 @@ export function Footer() {
 
           <div className={styles.contact}>
             <a className={styles.whatsapp} href={whatsappLink()} rel="noopener noreferrer" target="_blank">
-              <WhatsappIcon size={20} />
               WhatsApp us
             </a>
             <div className={styles.socials}>
@@ -73,7 +72,7 @@ export function Footer() {
 
         <div className={styles.bottom}>
           <span>&copy; 2026 {NAME}. All rights reserved.</span>
-          <span>MoMo · Card · Bank — secured by Paystack</span>
+          <span>MoMo · Card · Bank · secured by Paystack</span>
         </div>
       </div>
     </footer>

@@ -168,7 +168,7 @@ export function RelayPicker({ catalog, urgentAllowed, option, speed, address, di
   if (catalog.error || catalog.areas.length === 0) {
     return (
       <div className={styles.relayDown} role="alert">
-        <p>{catalog.error || 'Accra same-day delivery is busy right now.'}</p>
+        <p>{catalog.error || 'Accra delivery is busy right now.'}</p>
         <div>
           <button className={styles.changeButton} onClick={catalog.reload} type="button">Try again</button>
           <button className={styles.linkButton} onClick={onUseOther} type="button">Use other delivery</button>
@@ -189,7 +189,7 @@ export function RelayPicker({ catalog, urgentAllowed, option, speed, address, di
           <div className={styles.chosenText}>
             <small>Delivering to</small>
             <strong>{option.area}</strong>
-            <span>{['Same-day', minutesText(option)].filter(Boolean).join(' · ')}</span>
+            <span>{['24–48 hours', minutesText(option)].filter(Boolean).join(' · ')}</span>
           </div>
           <div className={styles.chosenSide}>
             <span className={styles.locationPrice}>{formatCurrency(option.price)}</span>
@@ -277,8 +277,8 @@ export function RelayPicker({ catalog, urgentAllowed, option, speed, address, di
           <label className={`${styles.speedOption} ${speed !== 'urgent' ? styles.speedSelected : ''}`}>
             <input checked={speed !== 'urgent'} name="relay-speed" onChange={() => onChange({ speed: 'standard' })} type="radio" />
             <span>
-              <strong>Same-day</strong>
-              <small>Across Accra, today</small>
+              <strong>Standard</strong>
+              <small>24–48 hours across Accra</small>
             </span>
             <em>{formatCurrency(option!.price)}</em>
           </label>

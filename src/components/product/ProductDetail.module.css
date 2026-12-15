@@ -260,7 +260,7 @@
 /* ── Size tiles ────────────────────────────────────── */
 .sizeGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
   gap: 8px;
 }
 
@@ -268,9 +268,11 @@
   position: relative;
   display: grid;
   grid-template-areas:
-    'label hint'
-    'stepper stepper';
-  grid-template-columns: 1fr auto;
+    'label'
+    'hint'
+    'stepper';
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   align-items: center;
   gap: 8px 6px;
   min-height: 92px;
@@ -309,6 +311,8 @@
 
 .sizeLabel {
   grid-area: label;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--font-display);
   font-variation-settings: var(--display-width);
   font-size: 1.3rem;
@@ -319,11 +323,14 @@
 
 .sizeHint {
   grid-area: hint;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   justify-self: end;
   color: var(--warning);
   font-size: 0.7rem;
   font-weight: 700;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .sizeTileOut .sizeHint {
@@ -332,6 +339,8 @@
 
 .stepper {
   grid-area: stepper;
+  min-width: 0;
+  align-self: end;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -340,6 +349,7 @@
 
 .stepper button {
   display: inline-grid;
+  flex-shrink: 0;
   width: 36px;
   height: 36px;
   place-items: center;
@@ -748,10 +758,6 @@
     bottom: calc(8px + env(safe-area-inset-bottom));
     left: 8px;
     padding: 8px 8px 8px 18px;
-  }
-
-  .sizeGrid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .sizeTile {

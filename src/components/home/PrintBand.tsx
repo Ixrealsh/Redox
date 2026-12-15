@@ -1,5 +1,4 @@
 import Image from 'next/image';
-import { WhatsappIcon } from '@/components/ui/Icons';
 import { whatsappLink } from '@/lib/product-display';
 import styles from './Home.module.css';
 
@@ -25,7 +24,6 @@ export function PrintBand({ shots }: { shots: PrintShot[] }) {
             rel="noopener noreferrer"
             target="_blank"
           >
-            <WhatsappIcon size={22} />
             Chat on WhatsApp
           </a>
         </div>

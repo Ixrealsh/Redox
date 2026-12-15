@@ -46,7 +46,7 @@ interface Details {
 }
 
 interface DeliveryForm {
-  /** Accra same-day with a Relay rider, or the shop's own places and stations. */
+  /** Accra delivery with a Relay rider, or the shop's own places and stations. */
   mode: 'relay' | 'standard' | 'outside-accra';
   locationId: string;
   /** The customer's town is not on the merchant's list. */
@@ -98,7 +98,7 @@ function readSaved(): { details: Details; delivery: DeliveryForm } {
       details: { fullName: text(saved.fullName), phone: text(saved.phone), email: text(saved.email) },
       delivery: {
         ...blank.delivery,
-        // Accra same-day comes first, unless this customer chose otherwise last time.
+        // Accra delivery comes first, unless this customer chose otherwise last time.
         mode: saved.mode === 'outside-accra'
           ? 'outside-accra'
           : saved.mode === 'standard' || (!saved.mode && (saved.locationId || saved.unlisted)) ? 'standard' : 'relay',
@@ -420,7 +420,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
         setRelayWentOff(true);
         setDelivery((current) => ({ ...current, mode: 'standard', speed: 'standard' }));
         goTo(1);
-        window.setTimeout(() => setServerError('Accra same-day delivery just went off. Please choose a delivery option below.'), 0);
+        window.setTimeout(() => setServerError('Accra delivery just went off. Please choose a delivery option below.'), 0);
         return;
       }
       setServerError(error instanceof Error ? error.message : 'We could not start your checkout. Please try again.');
@@ -539,7 +539,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       <span className={styles.modeBadge}><LightningIcon size={11} /> Fastest</span>
                     </span>
                     <strong>Accra</strong>
-                    <small>Same-day{relayCatalog.fromPrice ? ` · from ${formatCurrency(relayCatalog.fromPrice).replace(/\.00$/, '')}` : ''}</small>
+                    <small>24–48 hours{relayCatalog.fromPrice ? ` · from ${formatCurrency(relayCatalog.fromPrice).replace(/\.00$/, '')}` : ''}</small>
                   </button>
                 )}
                 {settings.otherDeliveryEnabled && (

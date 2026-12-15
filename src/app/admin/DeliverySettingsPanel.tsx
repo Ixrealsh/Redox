@@ -282,7 +282,7 @@ export function DeliverySettingsPanel() {
           <div className={styles.previewBox}>
             <span className={styles.label}>What customers see on the delivery step</span>
             <ol>
-              {settings.relay.enabled && <li>Accra: same-day with Relay Dispatch (shown first)</li>}
+              {settings.relay.enabled && <li>Accra: 24–48 hours with Relay Dispatch (shown first)</li>}
               {settings.otherDeliveryEnabled && settings.useLocation && live.some(hasCoordinates) && <li>📍 Find the closest place to me</li>}
               {settings.otherDeliveryEnabled && <li>Search or pick from {live.length} {live.length === 1 ? 'place' : 'places'}{settings.locations.some((location) => location.featured && location.active) ? ' (★ popular ones first)' : ''}</li>}
               {settings.otherDeliveryEnabled && settings.allowUnlisted && <li>My town isn’t listed → choose region</li>}

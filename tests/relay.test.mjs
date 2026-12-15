@@ -202,7 +202,8 @@ test('delivery settings turn Relay on by default and keep the merchant choices',
     { enabled: false, autoDispatch: false, urgent: false }
   );
   assert.equal(normalizeDeliveryMethod('relay'), 'relay');
-  assert.equal(describeDelivery('relay', 34).label, 'Relay same-day');
+  assert.equal(describeDelivery('relay', 34).label, 'Relay delivery');
+  assert.match(describeDelivery('relay', 34).detail, /24–48 hours/);
   assert.equal(describeDelivery('relay', 48, { urgent: true }).label, 'Relay express');
 });
 

@@ -1,5 +1,5 @@
 /**
- * Relay Dispatch: same-day rider delivery across Greater Accra.
+ * Relay Dispatch: rider delivery across Greater Accra in 24–48 hours.
  * API guide: https://relay.shabs.dev/developers
  *
  * The parts of the integration that are pure data — no network, no secrets —

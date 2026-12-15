@@ -17,7 +17,7 @@ export interface CustomerReceipt {
   serviceCharge: number;
   deliveryFee: number;
   deliveryMethod: DeliveryMethod;
-  /** Same-day Accra delivery with a Relay Dispatch rider. */
+  /** Accra delivery in 24–48 hours with a Relay Dispatch rider. */
   relay?: { area: string; urgent: boolean };
   /** Printing, customisation and the like — the customer paid for these too. */
   extras: OrderExtra[];

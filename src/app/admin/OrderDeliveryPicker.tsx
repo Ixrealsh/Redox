@@ -88,7 +88,7 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
 export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnType<typeof useOrderDelivery>; paidNow: boolean }) {
   const { form, settings, loading, catalog, relayEnabled, regionMode, location, quote, update, switchMode } = delivery;
   const choices = [
-    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: 'Same-day delivery across Accra' }] : []),
+    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: 'Delivery across Accra in 24–48 hours' }] : []),
     ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Other delivery', detail: 'Listed places and regional options' }] : []),
     { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` },
     { mode: 'pickup' as const, label: 'Customer collection', detail: 'Collected in person · no delivery fee' }

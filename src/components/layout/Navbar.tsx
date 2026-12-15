@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
-import { BagIcon, ChevronRightIcon, HeartIcon, MenuIcon, SearchIcon, WhatsappIcon, XIcon } from '@/components/ui/Icons';
+import { BagIcon, ChevronRightIcon, HeartIcon, MenuIcon, SearchIcon, XIcon } from '@/components/ui/Icons';
 import { whatsappLink } from '@/lib/product-display';
 import { getCartTotals, useCartStore } from '@/store/cart.store';
 import { useWishlistStore } from '@/store/wishlist.store';
@@ -171,7 +171,6 @@ export function Navbar() {
           rel="noopener noreferrer"
           target="_blank"
         >
-          <WhatsappIcon size={22} />
           Chat on WhatsApp
         </a>
       </div>

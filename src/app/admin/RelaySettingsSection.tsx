@@ -119,7 +119,7 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
       ? 'Not connected yet. Customers see it once the Relay key is added.'
       : !connected
         ? 'Relay refused the key. Customers don’t see it until this is fixed.'
-        : 'Accra customers see same-day delivery first.';
+        : 'Accra customers see 24–48 hour delivery first.';
 
   const switchRow = (key: Exclude<keyof RelaySettings, 'enabled'>, title: string, body: string, onText: string, offText: string) => (
     <div className={`${styles.optionCard} ${!on ? relayStyles.dim : ''}`}>
@@ -146,7 +146,7 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
       <div className={relayStyles.head}>
         <div className={relayStyles.brand}>
           <RelayLogo size={24} />
-          <h3 id="relay-settings-title">Same-day delivery across Accra</h3>
+          <h3 id="relay-settings-title">24–48 hour delivery across Accra</h3>
         </div>
         <span className={relayStyles.pill} data-tone={pill.tone}>{pill.text}</span>
       </div>

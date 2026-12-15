@@ -77,7 +77,7 @@ export async function quoteDeliveryForCheckout(
   );
 
   if (!settings.relay.enabled || !isRelayConfigured()) {
-    return fail('Accra same-day delivery is off right now. Please choose another delivery option.', 409, 'relay_unavailable');
+    return fail('Accra delivery is off right now. Please choose another delivery option.', 409, 'relay_unavailable');
   }
   if (!isValidGhanaPhone(formatGhanaPhone(input.customerPhone))) {
     return fail('Accra delivery needs a Ghana phone number for the rider. Please update your phone number.');

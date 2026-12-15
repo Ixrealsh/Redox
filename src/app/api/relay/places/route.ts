@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   try {
     const settings = await getDeliverySettings();
     if (!settings.relay.enabled || !isRelayConfigured()) {
-      return NextResponse.json({ error: 'Accra same-day delivery is not available right now.' }, { status: 404 });
+      return NextResponse.json({ error: 'Accra delivery is not available right now.' }, { status: 404 });
     }
     if (hasPin && !inGreaterAccra(lat, lng)) {
       return NextResponse.json({ outsideAccra: true, city: null, places: [] });

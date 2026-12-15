@@ -160,10 +160,6 @@
   transform: scale(0.97);
 }
 
-.ctaWhatsapp {
-  color: #1faa52;
-}
-
 /* ── Stage ─────────────────────────────────────────── */
 .heroStageWrap {
   grid-area: stage;
@@ -739,7 +735,7 @@
   border-radius: var(--radius-full);
   background: #25d366;
   color: #062b14;
-  padding: 0 24px 0 18px;
+  padding: 0 24px;
   font-weight: 800;
   transition: transform var(--duration-fast) var(--ease-out);
 }

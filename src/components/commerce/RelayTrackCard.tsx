@@ -57,7 +57,7 @@ export function RelayTrackCard({ relay, orderRef, paid }: { relay: TrackedRelay;
     <section aria-label="Rider delivery" className={styles.card}>
       <header className={styles.head}>
         <RelayLogo size={15} />
-        <span className={styles.chip}>{relay.urgent ? 'Express' : 'Same-day'} · {relay.area}</span>
+        <span className={styles.chip}>{relay.urgent ? 'Express' : '24–48 hours'} · {relay.area}</span>
       </header>
 
       {!relay.booked ? (

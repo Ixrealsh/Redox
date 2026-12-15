@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowDownIcon, ArrowUpRightIcon, WhatsappIcon } from '@/components/ui/Icons';
+import { ArrowDownIcon, ArrowUpRightIcon } from '@/components/ui/Icons';
 import { formatCurrency } from '@/lib/format';
 import { whatsappLink } from '@/lib/product-display';
 import styles from './Home.module.css';
@@ -120,7 +120,7 @@ export function Hero({ product, looks }: HeroProps) {
             rel="noopener noreferrer"
             target="_blank"
           >
-            <WhatsappIcon className={styles.ctaWhatsapp} size={20} /> Print your design
+            Print your design
           </a>
         </div>
       </div>
