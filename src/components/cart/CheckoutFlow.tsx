@@ -322,13 +322,13 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
     }
     if (isOutsideAccra) {
       if (!OUTSIDE_ACCRA_REGIONS.includes(delivery.region)) next.region = 'Choose a region outside Greater Accra.';
-      if (delivery.station.trim().length < 2) next.address = 'Enter your town, for example Kumasi.';
+      if (delivery.station.trim().length < 2) next.address = 'Enter your town, for example Nkawkaw.';
       return next;
     }
     if (regionMode && !delivery.region) next.region = 'Choose your region.';
     if (!regionMode && !location) next.location = 'Choose your town or city.';
     // The address box appears once a place is chosen, so only ask for it then.
-    // Station delivery to an unlisted town only needs the town, and "Ho" is a whole town.
+    // Station delivery to an unlisted town only needs the town, and a short name like "Aflao" is a whole town.
     const townOnly = regionMode && Boolean(delivery.region) && isStationRegion(delivery.region, settings);
     if ((regionMode ? delivery.region : location) && delivery.address.trim().length < (townOnly ? 2 : 5)) {
       next.address = townOnly ? 'Enter your town.' : 'Add a little more detail (at least 5 characters).';
@@ -721,7 +721,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       data-field="address"
                       id="checkout-outside-station"
                       onChange={(event) => updateDelivery({ station: event.target.value })}
-                      placeholder="e.g. Kumasi"
+                      placeholder="e.g. Nkawkaw"
                       type="text"
                       value={delivery.station}
                     />

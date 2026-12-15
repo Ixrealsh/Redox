@@ -37,7 +37,7 @@ export const customerSchema = z.object({
   customerName: z.string().trim().min(2).max(255),
   customerPhone: z.string().trim().min(8).max(100),
   customerEmail: z.string().trim().email().max(255),
-  // 2, not 5: outside Accra the customer gives only their town ("Ho").
+  // 2, not 5: outside Accra the customer gives only their town (e.g. "Aflao").
   shippingAddress: z.string().trim().min(2).max(500),
   shippingCity: z.string().trim().min(2).max(255),
   deliveryMethod: z.enum(['standard', 'urgent']).optional(),

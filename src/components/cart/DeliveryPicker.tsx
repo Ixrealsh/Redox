@@ -157,7 +157,7 @@ export function DeliveryPicker({
     ? isStation ? 'Town' : 'Delivery address'
     : 'Address or nearest landmark';
   const addressPlaceholder = regionMode
-    ? isStation ? 'e.g. Ho' : 'House no., street, area'
+    ? isStation ? 'e.g. Nkawkaw' : 'House no., street, area'
     : 'e.g. House 12, near the post office';
 
   return (

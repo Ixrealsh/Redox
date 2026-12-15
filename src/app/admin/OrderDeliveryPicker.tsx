@@ -143,7 +143,7 @@ export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnTyp
           </div>
           <div className={styles.field}>
             <label className={styles.fieldLabel} htmlFor="admin-outside-station">Town</label>
-            <input className={styles.input} id="admin-outside-station" maxLength={500} placeholder="e.g. Kumasi" value={form.station} onChange={(event) => update({ station: event.target.value })} />
+            <input className={styles.input} id="admin-outside-station" maxLength={500} placeholder="e.g. Nkawkaw" value={form.station} onChange={(event) => update({ station: event.target.value })} />
             <p className={styles.fieldHint}>Enter the recipient’s town. Our team will call them to confirm the station.</p>
           </div>
         </>
