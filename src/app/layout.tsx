@@ -3,6 +3,7 @@ import localFont from 'next/font/local';
 import { Footer } from '@/components/layout/Footer';
 import { Navbar } from '@/components/layout/Navbar';
 import { StoreHydration } from '@/components/layout/StoreHydration';
+import { StorefrontOnly } from '@/components/layout/StorefrontOnly';
 import { CartDrawer } from '@/components/cart/CartDrawer';
 import { THEME_BOOT_SCRIPT } from '@/components/theme/theme';
 import { buildMetadata } from '@/lib/metadata';
@@ -59,10 +60,14 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           Skip to main content
         </a>
         <StoreHydration />
-        <Navbar />
+        <StorefrontOnly>
+          <Navbar />
+        </StorefrontOnly>
         <main id="main">{children}</main>
-        <Footer />
-        <CartDrawer />
+        <StorefrontOnly>
+          <Footer />
+          <CartDrawer />
+        </StorefrontOnly>
       </body>
     </html>
   );

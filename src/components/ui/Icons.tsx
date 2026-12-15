@@ -33,12 +33,16 @@ import { NavigationArrow } from '@phosphor-icons/react/dist/ssr/NavigationArrow'
 import { Palette } from '@phosphor-icons/react/dist/ssr/Palette';
 import { Phone } from '@phosphor-icons/react/dist/ssr/Phone';
 import { Plus } from '@phosphor-icons/react/dist/ssr/Plus';
+import { Receipt } from '@phosphor-icons/react/dist/ssr/Receipt';
 import { Ruler } from '@phosphor-icons/react/dist/ssr/Ruler';
 import { ShareNetwork } from '@phosphor-icons/react/dist/ssr/ShareNetwork';
 import { ShieldCheck } from '@phosphor-icons/react/dist/ssr/ShieldCheck';
+import { SignOut } from '@phosphor-icons/react/dist/ssr/SignOut';
 import { SlidersHorizontal } from '@phosphor-icons/react/dist/ssr/SlidersHorizontal';
 import { Sparkle } from '@phosphor-icons/react/dist/ssr/Sparkle';
+import { SquaresFour } from '@phosphor-icons/react/dist/ssr/SquaresFour';
 import { Star } from '@phosphor-icons/react/dist/ssr/Star';
+import { Storefront } from '@phosphor-icons/react/dist/ssr/Storefront';
 import { Sun } from '@phosphor-icons/react/dist/ssr/Sun';
 import { Tag } from '@phosphor-icons/react/dist/ssr/Tag';
 import { TiktokLogo } from '@phosphor-icons/react/dist/ssr/TiktokLogo';
@@ -113,3 +117,7 @@ export const LightningIcon = phosphor(Lightning, 'LightningIcon', { weight: 'fil
 export const LocateIcon = phosphor(NavigationArrow, 'LocateIcon', { weight: 'fill' });
 export const RiderIcon = phosphor(Moped, 'RiderIcon');
 export const RefreshIcon = phosphor(ArrowClockwise, 'RefreshIcon', { weight: 'bold' });
+export const ReceiptIcon = phosphor(Receipt, 'ReceiptIcon');
+export const SignOutIcon = phosphor(SignOut, 'SignOutIcon');
+export const DashboardIcon = phosphor(SquaresFour, 'DashboardIcon');
+export const StorefrontIcon = phosphor(Storefront, 'StorefrontIcon');

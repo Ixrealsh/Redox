@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import Image from 'next/image';
 import type { Product, Drop, Collection, LookbookIssue, Order } from '@/types/product';
 import type { OrderPaymentSummary } from '@/lib/order-receipt';
@@ -19,6 +19,7 @@ import { DeliverySettingsPanel } from './DeliverySettingsPanel';
 import { RelayOrderCell } from './RelayOrderCell';
 import { ProductOrderPanel } from './ProductOrderPanel';
 import { HomepagePicturePanel } from './HomepagePicturePanel';
+import { AdminNavbar, type AdminCommand, type AdminSection } from './AdminNavbar';
 import styles from './Admin.module.css';
 
 interface AdminDashboardProps {
@@ -1538,21 +1539,135 @@ export function AdminDashboard({
     }
   };
 
+  /** A blank product editor with the house defaults filled in. */
+  const openNewProduct = () => {
+    setProductForm({
+      id: '',
+      slug: '',
+      name: '',
+      price: '',
+      category: '',
+      collectionSlug: '',
+      collectionName: '',
+      badge: '',
+      visibility: 'visible',
+      wholesaleEnabled: false,
+      wholesaleMinQuantity: '',
+      wholesalePrice: '',
+      image: '',
+      description: '',
+      story: '',
+      material: '100% compact cotton',
+      fit: 'Boxy fit, true to size',
+      colors: 'Obsidian Black, Oxide Bone',
+      colorImagesStr: '',
+      sizes: 'S, M, L, XL, XXL',
+      details: '240GSM compact cotton jersey\nBoxy shoulder\nTwin needle hem',
+      care: 'Machine wash cold\nHang dry\nIron low'
+    });
+    setColorVariants([
+      { colorName: 'Obsidian Black', imageUrls: [], sizes: createSizeRows() },
+      { colorName: 'Oxide Bone', imageUrls: [], sizes: createSizeRows() }
+    ]);
+    setStandaloneCoverImage('');
+    setShowProductModal(true);
+  };
+
+  // ── Admin navigation & search ─────────────────────────────────
+  // "Overview" is lit until the sections (Products / Orders / Delivery) reach
+  // the upper part of the screen, however tall the banners above them get.
+  const [overviewInView, setOverviewInView] = useState(true);
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const sections = document.getElementById('admin-sections');
+      if (sections) setOverviewInView(sections.getBoundingClientRect().top > window.innerHeight * 0.45);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, []);
+  const activeSection: AdminSection = overviewInView
+    ? 'overview'
+    : activeTab === 'orders' || activeTab === 'delivery' ? activeTab : 'products';
+
+  const scrollToId = (id: string, block: ScrollLogicalPosition = 'start') => {
+    // Wait a frame so a freshly switched tab has rendered.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block }))
+    );
+  };
+
+  const goToSection = (section: AdminSection) => {
+    if (section === 'overview') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setActiveTab(section);
+    if (section === 'orders') void refreshOrders({ silent: true });
+    scrollToId('admin-sections');
+  };
+
+  /** Takes the admin to one order: right tab, filter that shows it, row lit up. */
+  const goToOrder = (order: Order) => {
+    setActiveTab('orders');
+    if (!matchesPaymentFilter(order, paymentFilter)) setPaymentFilter('all');
+    setActiveOrderId(order.id);
+    setHighlightOrderId(order.id);
+    scrollToId(`order-row-${order.id}`, 'center');
+  };
+
+  const goToProducts = (then: () => void) => {
+    setIsArrangingProducts(false);
+    setIsChoosingHomepage(false);
+    setActiveTab('products');
+    then();
+    scrollToId('admin-sections');
+  };
+
+  const isAttentionOrder = useCallback((order: Order) => needsAttention(order), []);
+
+  const adminCommands: AdminCommand[] = [
+    { id: 'new-order', label: 'New order', hint: 'Record an in-person sale', keywords: 'sale create add in-store walk-in', run: () => setShowCreateOrderModal(true) },
+    { id: 'new-product', label: 'Create product', hint: 'Add a new item to the catalog', keywords: 'add new item upload', run: openNewProduct },
+    { id: 'verify', label: 'Verify pending payments', hint: 'Check every unpaid order with Paystack', keywords: 'paystack reconcile confirm unpaid momo card', run: () => { setActiveTab('orders'); void handleReconcilePayments(); } },
+    { id: 'sync', label: 'Sync orders', hint: 'Reload the latest orders', keywords: 'refresh reload', run: () => { setActiveTab('orders'); void refreshOrders(); scrollToId('admin-sections'); } },
+    { id: 'needs-checking', label: 'Show orders needing checking', hint: 'Unpaid card orders over an hour old', keywords: 'attention problem stuck', run: () => { setPaymentFilter('attention'); goToSection('orders'); } },
+    { id: 'unpaid', label: 'Show unpaid orders', keywords: 'outstanding awaiting owed', run: () => { setPaymentFilter('unpaid'); goToSection('orders'); } },
+    { id: 'homepage', label: 'Change homepage picture', hint: 'Pick the hero at the top of the site', keywords: 'hero banner featured', run: () => goToProducts(() => setIsChoosingHomepage(true)) },
+    { id: 'arrange', label: 'Arrange shop order', hint: 'Choose which products show first', keywords: 'sort reorder position first', run: () => goToProducts(() => setIsArrangingProducts(true)) },
+    { id: 'store', label: 'Open the storefront', hint: 'In a new tab', keywords: 'site website shop live view', run: () => window.open('/', '_blank', 'noopener') },
+    { id: 'sign-out', label: 'Sign out', keywords: 'logout log out exit', run: () => void handleLogout() }
+  ];
+
   return (
     <div className={styles.adminContainer}>
+      <AdminNavbar
+        activeSection={activeSection}
+        commands={adminCommands}
+        isAttention={isAttentionOrder}
+        onNewOrder={() => setShowCreateOrderModal(true)}
+        onOpenOrder={goToOrder}
+        onOpenProduct={openEditProduct}
+        onSection={goToSection}
+        onSignOut={handleLogout}
+        orders={orders}
+        products={products}
+      />
+
       <header className={styles.adminHeader}>
         <div>
           <p className={styles.adminSubtitle}>Management Console</p>
           <h1 className={styles.adminTitle}>REDOXDESIGNX Admin</h1>
-        </div>
-        
-        <div className={styles.headerActions}>
-          <button
-            className={styles.signOutButton}
-            onClick={handleLogout}
-          >
-            Sign Out
-          </button>
         </div>
       </header>
 
@@ -1631,7 +1746,7 @@ export function AdminDashboard({
       />
 
       {/* ── Quick-glance Dashboard ─────────────────────────────────── */}
-      <section className={styles.overview} aria-label="Dashboard overview">
+      <section className={styles.overview} aria-label="Dashboard overview" id="admin-overview">
         <p className={styles.overviewHeading}>Overview</p>
         <div className={styles.metricGrid}>
           {/* Revenue confirmed in the selected Ghana-time period. */}
@@ -1702,36 +1817,8 @@ export function AdminDashboard({
         </div>
       </section>
 
-      {/* Tabs Layout */}
-      <nav className={styles.tabs} aria-label="Admin sections">
-        <button 
-          className={`${styles.tab} ${activeTab === 'products' ? styles.activeTab : ''}`}
-          aria-pressed={activeTab === 'products'}
-          onClick={() => setActiveTab('products')}
-          type="button"
-        >
-          Products ({products.length})
-        </button>
-        <button 
-          className={`${styles.tab} ${activeTab === 'orders' ? styles.activeTab : ''}`}
-          aria-pressed={activeTab === 'orders'}
-          onClick={() => {
-            setActiveTab('orders');
-            refreshOrders();
-          }}
-          type="button"
-        >
-          Orders ({orders.length})
-        </button>
-        <button
-          className={`${styles.tab} ${activeTab === 'delivery' ? styles.activeTab : ''}`}
-          aria-pressed={activeTab === 'delivery'}
-          onClick={() => setActiveTab('delivery')}
-          type="button"
-        >
-          Delivery
-        </button>
-      </nav>
+      {/* Sections are switched from the admin navbar; this marks where they start. */}
+      <div aria-hidden="true" className={styles.sectionAnchor} id="admin-sections" />
 
       {activeTab === 'delivery' && <DeliverySettingsPanel />}
 
@@ -1763,38 +1850,7 @@ export function AdminDashboard({
             )}
             <button
               className={styles.saveButton}
-              onClick={() => {
-                setProductForm({
-                  id: '',
-                  slug: '',
-                  name: '',
-                  price: '',
-                  category: '',
-                  collectionSlug: '',
-                  collectionName: '',
-                  badge: '',
-                  visibility: 'visible',
-                  wholesaleEnabled: false,
-                  wholesaleMinQuantity: '',
-                  wholesalePrice: '',
-                  image: '',
-                  description: '',
-                  story: '',
-                  material: '100% compact cotton',
-                  fit: 'Boxy fit, true to size',
-                  colors: 'Obsidian Black, Oxide Bone',
-                  colorImagesStr: '',
-                  sizes: 'S, M, L, XL, XXL',
-                  details: '240GSM compact cotton jersey\nBoxy shoulder\nTwin needle hem',
-                  care: 'Machine wash cold\nHang dry\nIron low'
-                });
-                setColorVariants([
-                  { colorName: 'Obsidian Black', imageUrls: [], sizes: createSizeRows() },
-                  { colorName: 'Oxide Bone', imageUrls: [], sizes: createSizeRows() }
-                ]);
-                setStandaloneCoverImage('');
-                setShowProductModal(true);
-              }}
+              onClick={openNewProduct}
             >
               + Create Product
             </button>
@@ -2097,6 +2153,7 @@ export function AdminDashboard({
                   {orders.filter((o) => matchesPaymentFilter(o, paymentFilter)).map((o) => (
                     <tr
                       key={o.id}
+                      id={`order-row-${o.id}`}
                       data-active={activeOrderId === o.id}
                       data-expanded={expandedOrders.includes(o.id)}
                       onClick={(event) => {

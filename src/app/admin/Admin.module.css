@@ -2213,3 +2213,15 @@
 .autoDeliveredNote {
   color: #10b981;
 }
+
+/* --- Admin navbar companions --- */
+/* Where the navbar's sections land: clear of the floating bar. */
+.sectionAnchor { height: 1px; margin-top: -1px; scroll-margin-top: calc(var(--nav-height) + 16px); }
+.overview { scroll-margin-top: calc(var(--nav-height) + 16px); }
+.orderTable tr { scroll-margin-top: calc(var(--nav-height) + 80px); }
+
+@media (max-width: 900px) {
+  /* Room for the bottom dock, notch included. */
+  .adminContainer { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+  .notification { top: calc(var(--nav-height) + 8px); }
+}

@@ -48,7 +48,7 @@ export default async function AdminPage({ searchParams }: PageProps<'/admin'>) {
 
   return (
     // The console keeps its dark look whatever theme the visitor picked.
-    <div data-admin="" data-theme="dark" style={{ minHeight: '100vh', background: '#050505', color: 'var(--fg)', paddingTop: 'var(--space-8)' }}>
+    <div data-admin="" data-theme="dark" style={{ minHeight: '100vh', background: '#050505', color: 'var(--fg)', paddingTop: 'var(--nav-height)' }}>
       <AdminDashboard
         isDbConnected={isDbConnected}
         isCloudinaryConnected={isCloudinaryConnected}
