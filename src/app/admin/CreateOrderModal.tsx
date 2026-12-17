@@ -16,6 +16,8 @@ import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import { describeDelivery, GHANA_REGIONS } from '@/lib/delivery';
 import { OrderDeliveryPicker, useOrderDelivery } from './OrderDeliveryPicker';
 import styles from './Admin.module.css';
+import { PhonePayment } from './PhonePayment';
+import { isPhonePayment } from '@/lib/in-person-payment';
 
 /**
  * Records an order taken in person.
@@ -43,6 +45,7 @@ export interface CreatedOrderResult {
   smsSent: boolean;
   smsReason?: string;
   duplicate: boolean;
+  paymentMessage?: string;
 }
 
 interface DraftLine {
@@ -140,6 +143,10 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   const deliveryFee = initialOrder ? initialOrder.deliveryFee || 0 : delivery.fee;
 
   const [paidNow, setPaidNow] = useState(initialOrder ? initialOrder.paymentStatus === 'paid' : false);
+  const [requestMomo, setRequestMomo] = useState(false);
+  const [momoProvider, setMomoProvider] = useState<'mtn' | 'atl' | 'vod'>('mtn');
+  const [confirmedPayment, setConfirmedPayment] = useState('');
+  const submitting = useRef(false);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'MOMO' | 'BANK'>('CASH');
   const [note, setNote] = useState(initialOrder?.paymentNote || '');
 
@@ -382,6 +389,8 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   const msisdn = formatGhanaPhone(customerPhone);
   const phoneValid = isValidGhanaPhone(msisdn);
   const phoneTouched = customerPhone.trim().length > 0;
+  const paymentDetails = JSON.stringify([total, msisdn, momoProvider]);
+  const paymentConsented = confirmedPayment === paymentDetails;
 
   const canSubmit =
     lines.length > 0 &&
@@ -390,10 +399,14 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     (!discountValue.trim() || (Number.isFinite(Number(discountValue)) && Number(discountValue) >= 0)) &&
     incompleteExtras === 0 &&
     (Boolean(initialOrder) || !delivery.problem) &&
+    (!requestMomo || (phoneValid && total > 0 && paymentConsented)) &&
     !isCreating;
 
   const nextStep =
     lines.length === 0 ? 'Add at least one item.' :
+    requestMomo && !phoneValid ? 'Enter the customer’s Mobile Money phone number.' :
+    requestMomo && total <= 0 ? 'A Mobile Money payment needs a positive total.' :
+    requestMomo && !paymentConsented ? 'Confirm the customer agrees to the payment total, phone and network.' :
     phoneTouched && !phoneValid ? 'Check the phone number or leave it blank.' :
     customerEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim()) ? 'Check the email address or leave it blank.' :
     discountValue.trim() && (!Number.isFinite(Number(discountValue)) || Number(discountValue) < 0) ? 'Check the discount or leave it blank.' :
@@ -402,7 +415,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
 
   // ── Submit ────────────────────────────────────────────────────
   const handleCreate = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || submitting.current) return;
 
     const additionalDue = initialOrder?.paymentStatus === 'paid'
       ? round2(total - (initialOrder.amountPaid ?? initialOrder.price))
@@ -411,6 +424,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
       `This edit adds ${formatCurrency(additionalDue)} to a paid order. Confirm you have received the additional payment before saving.`
     )) return;
 
+    submitting.current = true;
     setIsCreating(true);
     setError('');
 
@@ -435,7 +449,8 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
             quantity: line.quantity
           })),
           paidNow,
-          paymentMethod: paidNow ? paymentMethod : 'COD',
+          paymentMethod: requestMomo ? 'MOMO' : paidNow ? paymentMethod : 'COD',
+          ...(requestMomo ? { phonePayment: { provider: momoProvider, expectedTotal: total, customerConsented: true } } : {}),
           extras: validExtras,
           discountType,
           discountValue: discountValue.trim() ? Number(discountValue) : undefined,
@@ -456,7 +471,8 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
         order: data.order,
         smsSent: Boolean(data.smsSent),
         smsReason: data.smsReason,
-        duplicate: Boolean(data.duplicate)
+        duplicate: Boolean(data.duplicate),
+        paymentMessage: data.paymentMessage
       };
 
       if (initialOrder) {
@@ -470,6 +486,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
       setError(err?.message || 'That order could not be created. Please try again.');
       modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
+      submitting.current = false;
       setIsCreating(false);
     }
   };
@@ -520,6 +537,8 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     setDiscountType('amount');
     setNote('');
     setPaidNow(false);
+    setRequestMomo(false);
+    setConfirmedPayment('');
     setPaymentMethod('CASH');
     setSearch('');
     setOpenSlug(null);
@@ -568,7 +587,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               {order.customerName} &middot; {order.customerPhone}
               <br />
               {order.totalQuantity} item{order.totalQuantity === 1 ? '' : 's'} &middot;{' '}
-              {order.paymentStatus === 'paid' ? 'Paid' : 'Not paid yet — pay on delivery'}
+              {order.paymentStatus === 'paid' ? 'Paid' : 'Not paid yet'}
               {created.duplicate && (
                 <>
                   <br />
@@ -584,7 +603,9 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 created.smsSent ? styles.smsBannerOk : order.smsDeferred ? styles.smsBannerDeferred : styles.smsBannerWarn
               }`}
             >
-              {created.smsSent ? (
+              {isPhonePayment(order.paymentReference) && order.paymentStatus !== 'paid' ? (
+                <>Confirmation SMS waits for verified payment{order.smsDeferred ? ' and your choice to send it' : ''}.</>
+              ) : created.smsSent ? (
                 <>✓ Confirmation SMS delivered to {order.customerPhone}.</>
               ) : order.smsDeferred ? (
                 <>SMS saved for later. Open this order in Orders to edit the number and send it.</>
@@ -604,6 +625,11 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               )}
             </div>
 
+            {created.paymentMessage && <p role="status">{created.paymentMessage}</p>}
+            {isPhonePayment(order.paymentReference) && <PhonePayment order={order} onUpdated={(updated) => {
+              setCreated({ ...created, order: updated });
+              onSmsUpdated(updated);
+            }} />}
             <div className={styles.successActions}>
               <button className={styles.saveButton} onClick={() => onPrint(order)} type="button">
                 ⎙ Print slip
@@ -611,7 +637,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               <button className={styles.saveButton} onClick={startAnother} type="button">
                 + New order
               </button>
-              {!created.smsSent && !order.smsDeferred && (
+              {!created.smsSent && !order.smsDeferred && (!isPhonePayment(order.paymentReference) || order.paymentStatus === 'paid') && (
                 <button
                   className={styles.cancelButton}
                   disabled={isResending}
@@ -973,7 +999,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 <legend>Confirmation SMS</legend>
                 <label className={styles.smsTimingOption}>
                   <input checked={sendSmsNow} disabled={!phoneValid} name="create-order-sms" onChange={() => setSendSmsNow(true)} type="radio" />
-                  <span><strong>Send now</strong><small>Text the customer after the order is saved.</small></span>
+                  <span><strong>{requestMomo ? 'Send after payment' : 'Send now'}</strong><small>{requestMomo ? 'Text the customer after Paystack confirms payment.' : 'Text the customer after the order is saved.'}</small></span>
                 </label>
                 <label className={styles.smsTimingOption}>
                   <input checked={!sendSmsNow} name="create-order-sms" onChange={() => setSendSmsNow(false)} type="radio" />
@@ -982,7 +1008,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               </fieldset>}
 
               <div className={styles.field}>
-                <label className={styles.fieldLabel}>Email</label>
+                <label className={styles.fieldLabel}>Email (optional)</label>
                 <input
                   className={styles.input}
                   onChange={(event) => setCustomerEmail(event.target.value)}
@@ -1045,29 +1071,44 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               <button
                 className={`${styles.segment} ${paidNow ? styles.segmentActivePaid : ''}`}
                 disabled={Boolean(initialOrder)}
-                onClick={() => setPaidNow(true)}
+                onClick={() => { setPaidNow(true); setRequestMomo(false); setConfirmedPayment(''); }}
                 type="button"
               >
-                ✓ Paid now
+                Already paid
               </button>
               <button
-                className={`${styles.segment} ${!paidNow ? styles.segmentActive : ''}`}
+                className={`${styles.segment} ${!paidNow && !requestMomo ? styles.segmentActive : ''}`}
                 disabled={Boolean(initialOrder)}
-                onClick={() => setPaidNow(false)}
+                onClick={() => { setPaidNow(false); setRequestMomo(false); setConfirmedPayment(''); }}
                 type="button"
               >
-                Not paid yet
+                Pay later
               </button>
+              {!initialOrder && <button className={`${styles.segment} ${requestMomo ? styles.segmentActive : ''}`}
+                onClick={() => { setPaidNow(false); setRequestMomo(true); setConfirmedPayment(''); }} type="button">
+                Request MoMo payment
+              </button>}
             </div>
 
             {initialOrder ? (
               <p className={styles.hint}>Recorded payment method: {initialOrder.paymentMethod}</p>
+            ) : requestMomo ? (
+              <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                <label className={styles.fieldLabel}>Customer network
+                  <select className={styles.input} value={momoProvider} onChange={e => setMomoProvider(e.target.value as 'mtn' | 'atl' | 'vod')}>
+                    <option value="mtn">MTN</option><option value="atl">ATMoney</option><option value="vod">Telecel</option>
+                  </select>
+                </label>
+                <p className={styles.hint}>Submit this order to send {formatCurrency(total)} to {phoneValid ? `+${msisdn}` : 'the customer’s Mobile Money phone'}. The customer approves on their own phone. Never collect their PIN or OTP.</p>
+                <p className={styles.hint}>Email is optional. If left blank, Paystack’s email receipt goes to the store’s admin email.</p>
+                <label className={styles.hint}><input type="checkbox" checked={paymentConsented} onChange={e => setConfirmedPayment(e.target.checked ? paymentDetails : '')} /> Customer agrees to this total, phone number and network.</label>
+              </div>
             ) : paidNow ? (
               <div className={styles.segmented} style={{ marginTop: '8px' }}>
                 {(
                   [
                     ['CASH', 'Cash'],
-                    ['MOMO', 'Mobile money'],
+                    ['MOMO', 'MoMo already received'],
                     ['BANK', 'Bank transfer']
                   ] as const
                 ).map(([value, label]) => (
@@ -1085,8 +1126,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               </div>
             ) : (
               <p className={`${styles.hint} ${styles.hintWarn}`}>
-                Recorded as cash on delivery. Use “✓ Mark paid” in the orders table once the money
-                arrives.
+                Record an unpaid order for payment later or cash on delivery.
               </p>
             )}
 
@@ -1179,7 +1219,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               <span className={styles.totalsGrandValue}>{formatCurrency(total)}</span>
             </div>
             <p className={styles.totalsNote}>
-              No 2% service fee on in-person orders — that fee covers the online payment gateway.
+              No added service fee on in-person orders. Paystack fees are covered by the store.
             </p>
           </div>
         </div>
@@ -1193,7 +1233,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
             style={{ width: '100%', padding: '14px' }}
             type="button"
           >
-            {isCreating ? 'Saving order…' : `${initialOrder ? 'Save changes' : 'Create order'} · ${formatCurrency(total)}`}
+            {isCreating ? (requestMomo ? 'Saving and requesting payment…' : 'Saving order…') : `${initialOrder ? 'Save changes' : requestMomo ? 'Create order & request MoMo' : 'Create order'} · ${formatCurrency(total)}`}
           </button>
           <button className={styles.cancelButton} onClick={requestClose} type="button">
             Cancel

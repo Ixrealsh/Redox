@@ -14,6 +14,8 @@ import { AUTO_DELIVER_AFTER_HOURS, autoDeliveryDueAt, formatTimeLeft, isAutoDeli
 import { resolveHero, type HeroPick } from '@/lib/hero-product';
 import { moveToFront } from '@/lib/product-order';
 import { CreateOrderModal, type CreatedOrderResult } from './CreateOrderModal';
+import { PhonePayment } from './PhonePayment';
+import { isPhonePayment } from '@/lib/in-person-payment';
 import { SmsOrderEditor } from './SmsOrderEditor';
 import { DeliverySettingsPanel } from './DeliverySettingsPanel';
 import { RelayOrderCell } from './RelayOrderCell';
@@ -2337,6 +2339,7 @@ export function AdminDashboard({
                                 )}
                               </div>
 
+                              <PhonePayment order={o} onUpdated={(updated) => patchOrder(updated, o.id)} />
                               <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '2px' }}>
                                 {o.paymentMethod === 'PAYSTACK' && (
                                   <button
@@ -2361,7 +2364,7 @@ export function AdminDashboard({
                                   </button>
                                 )}
 
-                                {o.paymentStatus !== 'paid' ? (
+                                {!isPhonePayment(o.paymentReference) && (o.paymentStatus !== 'paid' ? (
                                   <button
                                     onClick={() => handleMarkPaid(o)}
                                     disabled={busy}
@@ -2402,7 +2405,7 @@ export function AdminDashboard({
                                   >
                                     Undo paid
                                   </button>
-                                )}
+                                ))}
 
                                 {/* An undelivered confirmation is invisible unless
                                     it is surfaced here — the customer simply never
@@ -2515,7 +2518,7 @@ export function AdminDashboard({
                       <td data-label="Placed" style={{ padding: 'var(--space-3)', color: '#777' }}>{formatAdminDateTime(o.createdAt)}</td>
                       <td data-label="Actions" style={{ padding: 'var(--space-3)' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                          {o.source === 'admin' && (
+                          {o.source === 'admin' && !isPhonePayment(o.paymentReference) && (
                             <button className={styles.smsEditButton} onClick={() => setEditOrder(o)} type="button">
                               Edit order
                             </button>

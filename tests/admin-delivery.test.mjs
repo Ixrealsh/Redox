@@ -48,17 +48,28 @@ const state = globalThis[key] = {};
 const mockModule = (exports) => `data:text/javascript,${encodeURIComponent(`const s = globalThis[Symbol.for('redox.adminDeliveryTest')];\n${exports}`)}`;
 const mocks = {
   'next/server': mockModule('export const NextResponse = { json: (data, init) => Response.json(data, init) };'),
-  '@/lib/admin-auth': mockModule('export const requireAdminSession = async () => s.authError;'),
+  '@/lib/admin-auth': mockModule('export const requireAdminSession = async () => s.authError; export const getAdminEmail = () => s.adminEmail;'),
+  '@/lib/paystack-server': mockModule(`
+    export const isPaystackConfigured = () => s.gatewayConfigured;
+    export const chargeMobileMoney = async (input) => {
+      s.charges.push(input); if (s.chargeError) throw s.chargeError; return s.chargeResponse;
+    };
+  `),
   '@/lib/db': mockModule('export const isDbConfigured = true;'),
   '@/lib/catalog-db': mockModule(`
     export const findDbOrderByClientRequestId = async () => s.existing;
-    export const createDbOrderWithStock = async (order) => { s.saved.push(order); return { ...order, id: 42 }; };
+    export const createDbOrderWithStock = async (order) => {
+      if (s.enforceUnique && s.existing) throw Object.assign(new Error('duplicate key'), { code: '23505' });
+      s.saved.push(order); const saved = { ...order, id: 42 };
+      if (s.enforceUnique) s.existing = saved;
+      return saved;
+    };
   `),
   '@/lib/order-pricing': mockModule(`export const priceOrderDraft = async () => ({ ok: true, draft: {
     subtotal: 100, items: [{ productId: 'tee', productSlug: 'tee', productName: 'Tee', color: 'Black', size: 'M', quantity: 1, unitPrice: 100, lineTotal: 100 }],
     totalQuantity: 1, summaryColor: 'Black', summarySize: 'M', lines: []
   }});`),
-  '@/lib/payment-service': mockModule('export const notifyOrderOnce = async () => { s.sms++; return true; };'),
+  '@/lib/payment-service': mockModule('export const notifyOrderOnce = async () => { s.sms++; return true; }; export const settleOrderPayment = async (order) => { s.settlements++; return { order, message: "Payment verification pending" }; };'),
   '@/lib/delivery-settings-db': mockModule('export const getDeliverySettings = async () => s.settings;'),
   '@/lib/relay-dispatch': mockModule('export const queueRelayDispatch = (order) => s.queued.push(order);'),
   '@/lib/relay': mockModule(`
@@ -83,13 +94,112 @@ const { POST } = await import('../src/app/api/admin/orders/create/route.ts');
 hooks.deregister();
 
 function reset() {
-  Object.assign(state, { authError: null, existing: null, saved: [], queued: [], quotes: [], sms: 0, price: 34, quoteError: null, landmarks: [],
+  Object.assign(state, { adminEmail: 'admin@example.com', gatewayConfigured: true, charges: [], chargeError: null,
+    chargeResponse: { ok: true, status: 'pay_offline', message: 'Approve on phone' }, settlements: 0, enforceUnique: false,
+    authError: null, existing: null, saved: [], queued: [], quotes: [], sms: 0, price: 34, quoteError: null, landmarks: [],
     settings: normalizeDeliverySettings({ otherDeliveryEnabled: true, relay: { enabled: true, urgent: true, autoDispatch: true },
       locations: [{ id: 'kumasi', name: 'Kumasi', region: 'Ashanti', fee: 20 }] }) });
 }
 async function create(patch = {}) {
-  return POST(new Request('http://localhost/api/admin/orders/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...base, ...patch }) }));
+  return POST(new Request('http://localhost/api/admin/orders/create', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost' }, body: JSON.stringify({ ...base, ...patch }) }));
 }
+
+const momo = { paidNow: false, paymentMethod: 'MOMO', customerEmail: '',
+  phonePayment: { provider: 'mtn', expectedTotal: 134, customerConsented: true } };
+
+test('creation sends MoMo directly, keeps email optional, and defers receipt and fulfilment until verified', async () => {
+  reset();
+  const response = await create({ ...momo, sendSmsNow: true });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.order.paymentStatus, 'unpaid');
+  assert.equal(body.order.status, 'Awaiting Payment');
+  assert.equal(body.order.paymentMethod, 'PAYSTACK');
+  assert.equal(body.order.customerEmail, '', 'fallback is not presented as the customer email');
+  assert.equal(body.order.smsDeferred, false, 'receipt is eligible after payment');
+  assert.equal(state.sms, 0);
+  assert.equal(state.queued.length, 0);
+  assert.equal(state.charges.length, 1);
+  assert.equal(state.charges[0].amountPesewas, 13400);
+  assert.equal(state.charges[0].email, 'admin@example.com');
+  assert.equal(state.charges[0].reference, state.saved[0].paymentReference);
+  assert.match(body.order.paymentReference, /^RDX-IP-[a-f0-9]{32}$/);
+});
+
+test('customer email wins and all networks map to the server charge', async () => {
+  for (const provider of ['mtn', 'atl', 'vod']) {
+    reset();
+    assert.equal((await create({ ...momo, customerEmail: 'customer@example.com',
+      phonePayment: { ...momo.phonePayment, provider } })).status, 200);
+    assert.equal(state.charges[0].provider, provider);
+    assert.equal(state.charges[0].email, 'customer@example.com');
+  }
+});
+
+test('stale prices, contradictory payment states, missing consent and incomplete phones never charge', async () => {
+  for (const patch of [
+    { phonePayment: { ...momo.phonePayment, expectedTotal: 133 } },
+    { paidNow: true }, { paymentMethod: 'CASH' }, { fulfilmentStatus: 'Delivered' },
+    { customerPhone: '' }, { customerEmail: 'bad' },
+    { phonePayment: { ...momo.phonePayment, customerConsented: false } },
+    { phonePayment: { ...momo.phonePayment, provider: 'evil' } },
+    { phonePayment: { ...momo.phonePayment, email: 'attacker@example.com' } }
+  ]) {
+    reset();
+    assert.ok([400, 409].includes((await create({ ...momo, ...patch })).status));
+    assert.equal(state.saved.length, 0);
+    assert.equal(state.charges.length, 0);
+  }
+});
+
+test('missing gateway or invalid admin email fails before saving; optional email needs no new configuration', async () => {
+  reset(); state.gatewayConfigured = false;
+  assert.equal((await create(momo)).status, 503);
+  assert.equal(state.saved.length, 0);
+  reset(); state.adminEmail = 'invalid';
+  assert.equal((await create(momo)).status, 503);
+  assert.equal(state.saved.length, 0);
+  assert.equal((await create({ ...momo, customerEmail: 'customer@example.com' })).status, 200);
+});
+
+test('concurrent create submissions and lost provider responses cannot send a second payment request', async () => {
+  reset(); state.enforceUnique = true;
+  const responses = await Promise.all([create(momo), create(momo), create(momo)]);
+  assert.deepEqual(responses.map(r => r.status), [200, 200, 200]);
+  assert.equal(state.saved.length, 1);
+  assert.equal(state.charges.length, 1);
+  reset(); state.enforceUnique = true; state.chargeError = new Error('Provider response lost');
+  const first = await (await create(momo)).json();
+  assert.equal(first.success, true, 'saved order remains visible after an uncertain payment');
+  assert.equal(first.paymentRequestAccepted, false);
+  assert.equal(first.order.paymentStatus, 'unpaid');
+  const retry = await (await create(momo)).json();
+  assert.equal(retry.duplicate, true);
+  assert.equal(state.charges.length, 1);
+});
+
+test('manual cash, bank and received MoMo remain available without sending a phone request', async () => {
+  for (const paymentMethod of ['CASH', 'BANK', 'MOMO']) {
+    reset();
+    const body = await (await create({ paidNow: true, paymentMethod })).json();
+    assert.equal(body.order.paymentStatus, 'paid');
+    assert.equal(body.order.paymentMethod, paymentMethod);
+    assert.equal(state.charges.length, 0);
+  }
+});
+
+test('order creation rejects unauthenticated and cross-origin payment requests', async () => {
+  reset(); state.authError = Response.json({}, { status: 401 });
+  assert.equal((await create(momo)).status, 401);
+  reset();
+  const request = new Request('https://shop.example/api/admin/orders/create', {
+    method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...base, ...momo })
+  });
+  assert.equal((await POST(request)).status, 403);
+  assert.equal(state.saved.length, 0);
+  assert.equal(state.charges.length, 0);
+});
 
 test('manual Relay orders persist the live quote and dispatch-ready recipient; discounts include delivery', async () => {
   reset();

@@ -1,6 +1,9 @@
 import type { Order } from '@/types/product';
 import { formatGhanaPhone, isValidGhanaPhone } from './phone';
 import { buildShippedSms } from './shipping-sms';
+import { countSmsSegments, toGsm7 } from './gsm7';
+
+export { countSmsSegments, toGsm7 };
 
 const HUBTEL_ENDPOINT = 'https://smsc.hubtel.com/v1/messages/send';
 const SMS_TIMEOUT_MS = 8_000;
@@ -11,45 +14,6 @@ const MAX_NAME_LENGTH = 28;
 
 /** Hard ceiling on billable segments per recipient, whatever the catalogue contains. */
 const MAX_MESSAGE_LENGTH = 480;
-
-/** GSM-7 fits 160 chars in one segment, or 153 each once a message is concatenated. */
-export function countSmsSegments(message: string): number {
-  return message.length <= 160 ? 1 : Math.ceil(message.length / 153);
-}
-
-/**
- * A single character outside GSM-7 silently downgrades the whole message to
- * UCS-2, halving the segment size from 160 to 70 chars and multiplying the
- * credits charged. `GH₵`, `•` and `—` are all outside GSM-7.
- *
- * Rather than enumerate GSM-7 (which includes accented and Greek letters), we
- * keep only printable ASCII and newline, minus the eight ASCII characters that
- * live in GSM-7's *extended* table and therefore cost two septets each.
- */
-const NON_PRINTABLE_ASCII = /[^\n\x20-\x7E]/g;
-const GSM7_EXTENDED_CHARS = /[\^{}\\\[\]~|`]/g;
-
-const TRANSLITERATIONS: Record<string, string> = {
-  '₵': '',
-  '•': '-',
-  '—': '-',
-  '–': '-',
-  '’': "'",
-  '‘': "'",
-  '“': '"',
-  '”': '"',
-  '…': '...'
-};
-
-/** Force a string into the GSM-7 alphabet so the message bills as 160-char segments. */
-export function toGsm7(input: string): string {
-  return input
-    .replace(/[₵•—–’‘“”…]/g, (char) => TRANSLITERATIONS[char] ?? '')
-    // NFKD splits "é" into "e" + a combining accent; the strip below drops the accent.
-    .normalize('NFKD')
-    .replace(NON_PRINTABLE_ASCII, '')
-    .replace(GSM7_EXTENDED_CHARS, '');
-}
 
 function money(amount: number): string {
   return `GHS ${Number(amount).toFixed(2)}`;
@@ -122,7 +86,7 @@ export function buildOrderSms(order: Order): string {
   return toGsm7(message);
 }
 
-type RecipientRole = 'customer' | 'admin';
+type RecipientRole = 'customer' | 'admin' | 'broadcast';
 
 interface Recipient {
   role: RecipientRole;
@@ -330,4 +294,54 @@ export async function sendShippedSms(order: Order): Promise<SmsResult> {
     deliveries: [delivery],
     reason: delivery.reason
   };
+}
+
+/** Whether Hubtel is set up, and the sender name texts arrive from. */
+export function getSmsStatus(): { configured: boolean; senderId: string | null } {
+  const config = readHubtelConfig();
+  return { configured: Boolean(config), senderId: config?.senderId ?? null };
+}
+
+export interface BroadcastDelivery {
+  ok: boolean;
+  reason?: string;
+}
+
+/** Texts sent to Hubtel at once: quick, without tripping its rate limits. */
+const BROADCAST_CONCURRENCY = 5;
+
+/**
+ * Sends each person their own text (already personalised) from the admin's
+ * Messages screen. Results come back in the same order as `messages`.
+ *
+ * Every number is checked again here: only well-formed Ghana MSISDNs are
+ * dialled, whatever the browser sent.
+ */
+export async function sendBroadcastSms(
+  messages: { msisdn: string; message: string }[]
+): Promise<BroadcastDelivery[]> {
+  const config = readHubtelConfig();
+  if (!config) return messages.map(() => ({ ok: false, reason: 'not_configured' }));
+
+  const results: BroadcastDelivery[] = new Array(messages.length);
+  let next = 0;
+
+  const worker = async () => {
+    while (next < messages.length) {
+      const index = next++;
+      const { msisdn, message } = messages[index];
+      const text = toGsm7(message).slice(0, MAX_MESSAGE_LENGTH).trim();
+      if (!isValidGhanaPhone(msisdn)) {
+        results[index] = { ok: false, reason: 'invalid_number' };
+      } else if (!text) {
+        results[index] = { ok: false, reason: 'empty_message' };
+      } else {
+        const delivery = await sendToRecipient(config, { role: 'broadcast', msisdn }, text);
+        results[index] = { ok: delivery.ok, reason: delivery.reason };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(BROADCAST_CONCURRENCY, messages.length) }, worker));
+  return results;
 }

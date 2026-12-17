@@ -1,5 +1,9 @@
 import { NextResponse } from 'next/server';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { getAdminEmail, requireAdminSession } from '@/lib/admin-auth';
+import { randomBytes } from 'node:crypto';
+import { isPhonePayment, isSameOriginJson, resolvePhonePaymentEmail } from '@/lib/in-person-payment';
+import { isPaystackConfigured } from '@/lib/paystack-server';
+import { sendClaimedPhonePayment } from '@/lib/phone-payment-service';
 import { createDbOrderWithStock, findDbOrderByClientRequestId } from '@/lib/catalog-db';
 import { isDbConfigured } from '@/lib/db';
 import { priceOrderDraft } from '@/lib/order-pricing';
@@ -11,6 +15,7 @@ import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
 
 export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
 /** How the money arrived, in the vocabulary the rest of the panel already uses. */
 const PAYMENT_CHANNELS: Record<string, string> = {
@@ -34,9 +39,9 @@ function isUniqueViolation(error: any): boolean {
 /**
  * Creates an order the merchant took by hand.
  *
- * This is the same pipeline `/api/checkout/initialize` runs — price from the
- * database, reserve the stock, write the row — with the gateway step removed and
- * an optional confirmation SMS sent immediately or held for the admin. The
+ * Prices come from the database and the row is saved before any gateway call.
+ * A Mobile Money request stays unpaid until independently verified; manual
+ * receipts retain their existing payment and confirmation behavior. The
  * resulting order is indistinguishable from a web order everywhere it is read:
  * the orders table, the printed slip, the track-order page.
  *
@@ -49,6 +54,9 @@ export async function POST(request: Request) {
   // queue of customers must never be throttled mid-sale.
   const authError = await requireAdminSession();
   if (authError) return authError;
+  if (!isSameOriginJson(request)) {
+    return NextResponse.json({ error: 'A same-origin JSON request is required.' }, { status: 403 });
+  }
 
   try {
     const body = await request.json().catch(() => null);
@@ -82,13 +90,18 @@ export async function POST(request: Request) {
         success: true,
         duplicate: true,
         smsSent: existing.smsSent,
+        paymentMessage: isPhonePayment(existing.paymentReference) ? 'This payment request is already saved. Check its status; no second prompt was sent.' : undefined,
         message: `Order #RD-${existing.id} was already created.`,
         order: existing
       });
     }
 
-    // 2. AUTHORITATIVE PRICING. No service charge: that 2% covers the payment
-    //    gateway's cut, and there is no gateway in an in-person sale.
+    const paymentEmail = input.phonePayment ? resolvePhonePaymentEmail(input.customerEmail, getAdminEmail()) : null;
+    if (input.phonePayment && (!isPaystackConfigured() || !paymentEmail)) {
+      return NextResponse.json({ error: 'Configure Paystack and a valid admin email before requesting Mobile Money.' }, { status: 503 });
+    }
+
+    // In-person orders have no added surcharge; the store covers gateway fees.
     const pricing = await priceOrderDraft(
       input.items.map((item) => ({
         productSlug: item.productSlug,
@@ -134,6 +147,9 @@ export async function POST(request: Request) {
     const billBeforeDiscount = Math.round((draft.subtotal + extrasTotal + delivery.fee) * 100) / 100;
     const discount = resolveDiscount(billBeforeDiscount, input.discountType, input.discountValue);
     const grandTotal = Math.round((billBeforeDiscount - discount) * 100) / 100;
+    if (input.phonePayment && (grandTotal <= 0 || Math.round(input.phonePayment.expectedTotal * 100) !== Math.round(grandTotal * 100))) {
+      return NextResponse.json({ error: 'The order total changed. Review current prices before requesting payment.', code: 'order_price_changed' }, { status: 409 });
+    }
 
     // 3. Reserve stock and persist the order together.
     const primary = draft.items[0];
@@ -179,7 +195,13 @@ export async function POST(request: Request) {
         smsSent: false,
         smsDeferred: !sendSmsNow,
 
-        ...(paidNow
+        ...(input.phonePayment ? {
+          paymentMethod: 'PAYSTACK', momoNetwork: input.phonePayment.provider,
+          paymentReference: `RDX-IP-${randomBytes(16).toString('hex')}`,
+          status: 'Awaiting Payment', paymentStatus: 'unpaid' as const,
+          gatewayResponse: 'Phone payment request saved; awaiting provider confirmation.',
+          paymentNote: noteParts || 'Customer agreed to the total, phone and network for an admin-initiated Mobile Money request.'
+        } : paidNow
           ? {
               paymentMethod: settledMethod,
               momoNetwork: settledMethod === 'MOMO' ? input.momoNetwork : undefined,
@@ -212,6 +234,7 @@ export async function POST(request: Request) {
             success: true,
             duplicate: true,
             smsSent: winner.smsSent,
+            paymentMessage: isPhonePayment(winner.paymentReference) ? 'This payment request is already saved. Check its status; no second prompt was sent.' : undefined,
             message: `Order #RD-${winner.id} was already created.`,
             order: winner
           });
@@ -227,6 +250,19 @@ export async function POST(request: Request) {
         { error: 'We could not save that order. Nothing was changed — please try again.' },
         { status: 500 }
       );
+    }
+
+    if (input.phonePayment) {
+      // Only the creator of this unique row can send the charge. Retries above
+      // return the saved order, including when the original response was lost.
+      const payment = await sendClaimedPhonePayment(order, input.phonePayment.provider, paymentEmail!);
+      return NextResponse.json({
+        success: true, duplicate: false, order: payment.order,
+        smsSent: payment.order.smsSent, paymentMessage: payment.message,
+        paymentRequestAccepted: payment.requestAccepted,
+        message: `Order #RD-${order.id} saved.`,
+        smsReason: 'Confirmation SMS is sent only after verified payment, if selected.'
+      });
     }
 
     // The sale is committed. Nothing past this point may hand the stock back.

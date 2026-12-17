@@ -15,6 +15,7 @@ import { adjudicatePayment, verifyPaystackTransaction } from '@/lib/paystack-ser
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
 import { sendOrderSms, type SmsResult } from '@/lib/sms';
 import type { Order, PaymentVerificationSource } from '@/types/product';
+import { isPhonePayment } from '@/lib/in-person-payment';
 
 /**
  * The one function that decides whether an order has been paid for.
@@ -208,6 +209,13 @@ export async function settleOrderPayment(
   const verification = await verifyPaystackTransaction(reference);
 
   if (!verification.ok) {
+    if (isPhonePayment(reference)) {
+      await touchDbOrderVerification(order.id);
+      return {
+        outcome: 'unverifiable', transitioned: false, order,
+        message: 'The phone payment cannot yet be verified. Check Paystack before taking another payment.'
+      };
+    }
     // "Paystack has never seen this reference" is a definitive answer: the
     // customer closed checkout before the charge was ever created.
     if (verification.reason === 'transaction_not_found') {
@@ -246,7 +254,16 @@ export async function settleOrderPayment(
     };
   }
 
-  const verdict = adjudicatePayment(verification.transaction, order.price);
+  const transaction = verification.transaction;
+  if (isPhonePayment(reference) && transaction.status === 'success' && (
+    transaction.reference !== reference || transaction.currency !== 'GHS' ||
+    transaction.channel !== 'mobile_money' || !transaction.id ||
+    !Number.isSafeInteger(transaction.amount) || Number(transaction.amount) < Math.round(order.price * 100)
+  )) {
+    await touchDbOrderVerification(order.id, 'Phone payment verification mismatch. Review in Paystack.');
+    return { outcome: 'mismatch', transitioned: false, order, message: 'Payment details did not match this phone request. Review in Paystack.' };
+  }
+  const verdict = adjudicatePayment(transaction, order.price);
 
   if (verdict.outcome === 'paid') {
     const transition = await markDbOrderPaid(order.id, {

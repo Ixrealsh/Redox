@@ -84,6 +84,9 @@ export async function POST(request: Request) {
           `${result.transitioned ? ' (state changed)' : ''}.`
       );
 
+      if (result.outcome === 'unverifiable') {
+        return NextResponse.json({ error: 'Verification unavailable. Retry this notification.' }, { status: 503 });
+      }
       return NextResponse.json({ received: true, outcome: result.outcome });
     }
 

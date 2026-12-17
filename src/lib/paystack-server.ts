@@ -187,6 +187,31 @@ export interface InitializeTransactionInput {
   metadata?: Record<string, any>;
 }
 
+/** One outbound attempt only: a timeout may still have delivered the phone prompt. */
+export async function chargeMobileMoney(input: {
+  email: string; amountPesewas: number; reference: string;
+  phone: string; provider: 'mtn' | 'atl' | 'vod';
+}) {
+  const secret = getPaystackSecret();
+  if (!secret) return { ok: false as const, message: 'Paystack is not configured.' };
+  const result = await paystackFetch('/charge', {
+    method: 'POST', secret,
+    body: JSON.stringify({
+      email: input.email, amount: input.amountPesewas, reference: input.reference,
+      currency: 'GHS', mobile_money: { phone: input.phone, provider: input.provider }
+    })
+  });
+  if (!result.ok || result.body?.status !== true || result.body?.data?.reference !== input.reference) {
+    return { ok: false as const, message: 'The payment request could not be confirmed. Check Paystack before taking another payment.' };
+  }
+  const data = result.body.data;
+  return {
+    ok: true as const,
+    status: String(data.status || 'pending'),
+    message: String(data.display_text || data.message || 'Ask the customer to approve payment on their phone.').slice(0, 600)
+  };
+}
+
 export type PaystackInitializeResult =
   | { ok: true; authorizationUrl: string; accessCode: string; reference: string }
   | { ok: false; reason: string; duplicateReference?: boolean };

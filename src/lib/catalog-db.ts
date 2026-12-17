@@ -1,4 +1,5 @@
 import { isDbConfigured, sql } from './db';
+import { phonePaymentGuardSql } from './phone-payment-sql';
 import { cache } from 'react';
 import { parsePublicOrderId } from './order-reference';
 import { 
@@ -1345,6 +1346,13 @@ async function ensureOrdersSchema(): Promise<void> {
         END;
         $fn$;
       `;
+      const query = sql as ReturnType<typeof import('@neondatabase/serverless').neon>;
+      await query.query(phonePaymentGuardSql);
+      await sql`
+        CREATE OR REPLACE TRIGGER orders_phone_payment_guard
+        BEFORE UPDATE OR DELETE ON orders
+        FOR EACH ROW EXECUTE FUNCTION guard_phone_payment()
+      `;
     })().catch((error) => {
       // Let the next caller retry rather than caching a permanent failure.
       ordersSchemaPromise = null;
@@ -1768,6 +1776,27 @@ export async function createDbOrderWithStock(
   `;
   if (!rows[0]) throw new Error('The order could not be saved. Please try again.');
   return mapOrderRow(rows[0]);
+}
+
+/** Claim before contacting Paystack. Never clear the reference after a timeout. */
+export async function claimDbPhonePayment(input: {
+  orderId: number; reference: string; provider: string; expectedTotal: number;
+  customerPhone: string; expectedEmail: string;
+}): Promise<Order | undefined> {
+  if (!isDbConfigured) throw new Error('A database is required for phone payments.');
+  await ensureOrdersSchema();
+  const rows = await sql`
+    UPDATE orders SET payment_reference = ${input.reference}, momo_number = ${input.reference},
+      payment_method = 'PAYSTACK', momo_network = ${input.provider},
+      status = 'Awaiting Payment', gateway_response = 'Phone payment request started.',
+      last_verified_at = NOW()
+    WHERE id = ${input.orderId} AND source = 'admin' AND payment_status = 'unpaid'
+      AND payment_reference IS NULL AND price = ${input.expectedTotal} AND price > 0
+      AND customer_phone = ${input.customerPhone} AND customer_email = ${input.expectedEmail}
+      AND status = 'Pending'
+    RETURNING *
+  `;
+  return rows[0] ? mapOrderRow(rows[0]) : undefined;
 }
 
 export async function editDbInPersonOrder(

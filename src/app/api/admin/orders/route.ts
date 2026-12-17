@@ -13,6 +13,7 @@ import {
   updateDbOrderSmsDetails
 } from '@/lib/catalog-db';
 import { requireAdminSession } from '@/lib/admin-auth';
+import { isPhonePayment } from '@/lib/in-person-payment';
 import { summariseOrderPayments as summarise } from '@/lib/order-receipt';
 import {
   notifyOrderOnce,
@@ -103,6 +104,13 @@ export async function POST(request: Request) {
     const order = await getDbOrderById(orderId);
     if (!order) {
       return NextResponse.json({ error: 'That order no longer exists.' }, { status: 404 });
+    }
+
+    if (isPhonePayment(order.paymentReference) && (
+      ['editOrder', 'markPaid', 'markUnpaid', 'markRefunded'].includes(action) ||
+      (action === 'updateSms' && String(body?.customerPhone || '').trim() !== order.customerPhone)
+    )) {
+      return NextResponse.json({ error: 'This order has a phone payment request. Use Check Paystack; payment details cannot be changed manually.' }, { status: 409 });
     }
 
     if (action === 'editOrder') {
@@ -250,7 +258,7 @@ export async function POST(request: Request) {
       // The message reads "Order confirmed!". Sending that to someone whose
       // payment failed, or who walked away from checkout, would be false — and
       // it is billable. Guarded here as well as in the UI.
-      const confirmable = order.paymentStatus === 'paid' || order.source === 'admin';
+      const confirmable = order.paymentStatus === 'paid' || (order.source === 'admin' && !isPhonePayment(order.paymentReference));
 
       if (sendNow && !confirmable) {
         return NextResponse.json(
@@ -392,6 +400,9 @@ export async function DELETE(request: Request) {
     // Deleting a paid order destroys the only record of a real payment, so it
     // has to be asked for explicitly.
     const existing = await getDbOrderById(Number(orderId));
+    if (isPhonePayment(existing?.paymentReference)) {
+      return NextResponse.json({ error: 'Phone payment records must be retained for reconciliation.' }, { status: 409 });
+    }
     if (existing?.paymentStatus === 'paid' && searchParams.get('force') !== 'true') {
       return NextResponse.json(
         {

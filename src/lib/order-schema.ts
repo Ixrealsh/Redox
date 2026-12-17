@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPhonePaymentSchema } from './in-person-payment.ts';
 import type { RequestedLine } from '@/lib/order-pricing';
 import { formatGhanaPhone, isValidGhanaPhone } from './phone.ts';
 import { GHANA_REGIONS } from './delivery.ts';
@@ -127,6 +128,8 @@ const adminOrderBaseSchema = z.object({
   paymentMethod: z.enum(['CASH', 'MOMO', 'BANK', 'COD']),
   momoNetwork: z.enum(['MTN', 'Telecel', 'AT']).optional(),
 
+  phonePayment: createPhonePaymentSchema.optional(),
+
   /** Printing, customisation and other work that is not a catalogue piece. */
   extras: z.array(orderExtraSchema).max(20).optional(),
 
@@ -184,10 +187,16 @@ export const adminDeliverySchema = z.object({
   if (input.deliveryMode === 'outside-accra' && input.deliveryMethod === 'urgent') issue('deliveryMethod', 'Outside Accra station delivery uses standard speed.');
 });
 
-export const adminOrderSchema = adminOrderBaseSchema.and(adminDeliverySchema);
+export const adminOrderSchema = adminOrderBaseSchema.and(adminDeliverySchema).superRefine((input, ctx) => {
+  if (!input.phonePayment) return;
+  const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
+  if (input.paidNow || input.paymentMethod !== 'MOMO') issue('paymentMethod', 'A phone request requires unpaid Mobile Money.');
+  if (!isValidGhanaPhone(formatGhanaPhone(input.customerPhone))) issue('customerPhone', 'Enter the customer’s Ghanaian Mobile Money number.');
+  if (input.fulfilmentStatus && input.fulfilmentStatus !== 'Pending') issue('fulfilmentStatus', 'Wait for payment before fulfilment.');
+});
 
 // Editing an existing order retains its saved delivery method and fee.
-export const adminOrderEditSchema = adminOrderBaseSchema.omit({ clientRequestId: true, sendSmsNow: true, paidNow: true, paymentMethod: true, momoNetwork: true });
+export const adminOrderEditSchema = adminOrderBaseSchema.omit({ clientRequestId: true, sendSmsNow: true, paidNow: true, paymentMethod: true, momoNetwork: true, phonePayment: true });
 
 export type CheckoutInitInput = z.infer<typeof checkoutInitSchema>;
 export type DirectOrderInput = z.infer<typeof directOrderSchema>;

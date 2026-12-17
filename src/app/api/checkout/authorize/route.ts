@@ -6,6 +6,7 @@ import { toCustomerReceipt } from '@/lib/order-receipt';
 import { settleOrderPayment } from '@/lib/payment-service';
 import { buildOrderMetadataFromOrder, buildPaymentReference, initializePaystackTransaction } from '@/lib/paystack-server';
 import { resolveSiteUrl } from '@/lib/site-url';
+import { isPhonePayment } from '@/lib/in-person-payment';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,6 +40,10 @@ export async function POST(request: Request) {
     const order = await findDbOrderByPaymentRef(parsed.data.reference);
     if (!order) {
       return NextResponse.json({ error: 'That checkout session could not be found.' }, { status: 404 });
+    }
+
+    if (isPhonePayment(order.paymentReference)) {
+      return NextResponse.json({ error: 'This phone payment is managed by the store. Contact the admin to check its status.' }, { status: 409 });
     }
 
     if (order.paymentStatus === 'paid') {

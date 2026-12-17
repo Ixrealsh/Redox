@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { phonePaymentGuardSql } from '../src/lib/phone-payment-sql.ts';
 
 const source = await readFile(new URL('../src/lib/catalog-db.ts', import.meta.url), 'utf8');
 const functionSql = source.match(/CREATE OR REPLACE FUNCTION create_order_with_reservation\([\s\S]*?\$fn\$;/)?.[0];
@@ -143,6 +144,21 @@ test('stock and order creation commit or roll back together', async () => {
     await db.query('SELECT * FROM undo_order_payment($1, $2)', [unpaid.id, 'Entered in error']);
     assert.equal((await db.query('SELECT stock_reserved FROM orders WHERE id=$1', [unpaid.id])).rows[0].stock_reserved, false);
     assert.equal((await db.query("SELECT variants->0->>'inventory' AS stock FROM products WHERE slug='g'")).rows[0].stock, '1');
+    await db.exec(phonePaymentGuardSql);
+    await db.exec('CREATE TRIGGER orders_phone_payment_guard BEFORE UPDATE OR DELETE ON orders FOR EACH ROW EXECUTE FUNCTION guard_phone_payment()');
+    await create('phone-payment', [line('g')], 'g', {
+      source: 'admin', paymentStatus: 'unpaid', paymentReference: 'RDX-IP-db-test', paymentMethod: 'PAYSTACK', status: 'Awaiting Payment'
+    });
+    const phoneId = (await db.query("SELECT id FROM orders WHERE client_request_id='phone-payment'")).rows[0].id;
+    await assert.rejects(db.query('SELECT * FROM confirm_order_payment($1, NOW(), 100, $2, NULL, NULL, NULL, $3)', [phoneId, 'cash', 'admin']));
+    assert.equal((await db.query("SELECT variants->0->>'inventory' AS stock FROM products WHERE slug='g'")).rows[0].stock, '1', 'rejected manual confirmation rolls back its stock deduction');
+    const confirmPhone = () => db.query('SELECT * FROM confirm_order_payment($1, NOW(), 100, $2, $3, NULL, NULL, $4)', [phoneId, 'mobile_money', '12345', 'webhook']);
+    const settled = await Promise.all([confirmPhone(), confirmPhone(), confirmPhone()]);
+    assert.equal(settled.reduce((sum, result) => sum + result.rows.length, 0), 1, 'only one payment transition wins');
+    assert.equal((await db.query("SELECT variants->0->>'inventory' AS stock FROM products WHERE slug='g'")).rows[0].stock, '0');
+    await assert.rejects(db.query('SELECT * FROM undo_order_payment($1, $2)', [phoneId, 'undo']));
+    assert.equal((await db.query("SELECT variants->0->>'inventory' AS stock FROM products WHERE slug='g'")).rows[0].stock, '0', 'blocked undo cannot return paid stock');
+    await assert.rejects(db.query('SELECT * FROM edit_in_person_order($1, $2::jsonb, FALSE)', [phoneId, JSON.stringify({ ...changes, price: 1 })]));
   } finally {
     await db.close();
   }
