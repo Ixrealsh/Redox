@@ -90,7 +90,9 @@ export function PhonePayment({ order, onUpdated }: { order: Order; onUpdated: (o
 
   return <div data-order-action style={{ display: 'grid', gap: 8, padding: '12px 0', maxWidth: 360 }}>
     {initiated ? <>
-      <p>Phone payment requested. The customer approves on their phone. Status checks run for four minutes; use Check Paystack afterwards. Do not collect another payment until this request is resolved.</p>
+      <p>{order.gatewayResponse?.includes('extra authentication') ? order.gatewayResponse : order.paymentStatus === 'unpaid'
+        ? 'We’ll check automatically for four minutes. Wait for payment confirmation before handing over the order.'
+        : 'Payment was not completed. Check Paystack before collecting another payment.'}</p>
       <button className={styles.saveButton} type="button" disabled={busy} onClick={checkPayment}>{busy ? 'Checking…' : 'Check Paystack'}</button>
     </> : <>
       <strong>Request Mobile Money payment</strong>

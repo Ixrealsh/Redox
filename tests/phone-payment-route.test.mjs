@@ -9,6 +9,7 @@ const mocks = {
   '@/lib/admin-auth': moduleUrl('export const requireAdminSession = async () => s.authError; export const getAdminEmail = () => s.adminEmail;'),
   '@/lib/db': moduleUrl('export const isDbConfigured = true;'),
   '@/lib/catalog-db': moduleUrl(`
+    export const touchDbOrderVerification = async () => {};
     export const getDbOrderById = async () => s.order;
     export const claimDbPhonePayment = async (input) => {
       s.claims++; if (s.claimed) return undefined;

@@ -205,6 +205,14 @@ export async function chargeMobileMoney(input: {
     return { ok: false as const, message: 'The payment request could not be confirmed. Check Paystack before taking another payment.' };
   }
   const data = result.body.data;
+  if (!['success', 'pay_offline', 'pending', 'ongoing'].includes(String(data.status))) {
+    return {
+      ok: false as const,
+      message: String(data.status).startsWith('send_')
+        ? 'Paystack requires extra authentication for this request. This admin flow does not collect OTPs or PINs. Check the transaction in Paystack before arranging another payment.'
+        : 'Paystack did not accept a phone approval request. Check the transaction before arranging another payment.'
+    };
+  }
   return {
     ok: true as const,
     status: String(data.status || 'pending'),

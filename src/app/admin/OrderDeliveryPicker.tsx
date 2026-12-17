@@ -147,7 +147,6 @@ export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnTyp
           </div>
         </>
       )}
-      {form.mode === 'pickup' && <p className={styles.infoNote}>The customer takes it with them. No rider, no delivery fee.</p>}
     </div>
   );
 }

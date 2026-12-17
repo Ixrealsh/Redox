@@ -4,7 +4,16 @@
   gap: 10px;
 }
 
-@media (max-width: 380px) {
+.options button {
+  min-height: 76px;
+  align-content: center;
+  cursor: pointer;
+}
+
+.options button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.options button strong { font-size: .92rem; }
+
+@media (max-width: 355px) {
   .options {
     grid-template-columns: 1fr;
   }

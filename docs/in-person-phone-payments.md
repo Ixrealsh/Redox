@@ -1,8 +1,12 @@
 # In-person phone payments
 
-While creating an in-person order, choose **Request MoMo payment** in the Payment section. Choose MTN, ATMoney or Telecel and confirm the customer agrees to the total, phone number and network. Press **Create order & request MoMo** to save and send the request in one submission. The customer authorizes on their own phone. Changing the amount, phone or network clears consent. Never collect a PIN or OTP in the admin panel.
+The form has three steps. Add items, enter customer and delivery details, then review payment. Collection is selected by default. Extras, discounts and notes are available on Items. Email is optional on Customer.
 
-**Already paid** retains cash, bank transfer and MoMo already received. **Pay later** retains unpaid / cash-on-delivery orders. Existing unpaid orders can also request a phone payment from Orders.
+Choose **Ask for MoMo** on Payment. Choose MTN, ATMoney or Telecel and confirm the total, phone number and network. Press **Create & request MoMo** to save and send the request. The customer authorizes on their own phone. Changing payment details clears consent.
+
+Responses requiring OTP, PIN or other additional input are reported as unsupported and leave the order unpaid. The provider may already have sent an authentication SMS. This integration cannot disable provider authentication. Reconcile that reference before arranging another payment.
+
+**Paid already** retains cash, bank transfer and MoMo already received. **Pay later** retains unpaid / cash-on-delivery orders. Existing unpaid orders can also request a phone payment from Orders.
 
 Customer email is optional. When blank, the server uses `getAdminEmail()`: `ADMIN_EMAIL` if configured, otherwise the existing store-owner email. This fallback is used only for Paystack and is not saved as the customer's address. Paystack email receipts may therefore go to the admin. Invalid nonblank customer or admin email addresses are rejected before starting a request.
 

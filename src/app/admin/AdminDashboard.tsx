@@ -658,6 +658,11 @@ export function AdminDashboard({
     await refreshOrders({ silent: true });
     await refreshProductInventory();
 
+    if (isPhonePayment(result.order.paymentReference) && result.order.paymentStatus !== 'paid') {
+      triggerNotification(`Order #RD-${result.order.id} saved. Payment hasn’t been confirmed yet.`, 'success');
+      return;
+    }
+
     triggerNotification(
       result.duplicate
         ? `Order #RD-${result.order.id} already existed — it was not created twice.`

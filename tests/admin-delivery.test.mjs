@@ -57,6 +57,7 @@ const mocks = {
   `),
   '@/lib/db': mockModule('export const isDbConfigured = true;'),
   '@/lib/catalog-db': mockModule(`
+    export const touchDbOrderVerification = async () => {};
     export const findDbOrderByClientRequestId = async () => s.existing;
     export const createDbOrderWithStock = async (order) => {
       if (s.enforceUnique && s.existing) throw Object.assign(new Error('duplicate key'), { code: '23505' });

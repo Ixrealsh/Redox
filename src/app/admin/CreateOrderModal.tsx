@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, MobilePayIcon, ReceiptIcon, SearchIcon, TagIcon, XIcon } from '@/components/ui/Icons';
+import flow from './OrderSteps.module.css';
 import Image from 'next/image';
 import type { Order, Product, Variant, WholesaleRule } from '@/types/product';
 import { formatCurrency } from '@/lib/format';
@@ -39,6 +41,18 @@ const MAX_LINE_QUANTITY = 99;
 const EXTRA_PRESETS = ['Printing', 'Customisation', 'Embroidery'];
 
 const MAX_EXTRAS = 20;
+
+const paymentOptions = [
+  { id: 'paid', label: 'Paid already', description: 'Record money received', Icon: CheckIcon },
+  { id: 'request', label: 'Ask for MoMo', description: 'Send a phone prompt', Icon: MobilePayIcon },
+  { id: 'later', label: 'Pay later', description: 'Save as unpaid', Icon: ReceiptIcon }
+] as const;
+type PaymentChoice = typeof paymentOptions[number]['id'];
+
+const deliveryNames = {
+  pickup: 'Collect in person', relay: 'Relay Dispatch', standard: 'Accra delivery',
+  'outside-accra': 'Outside Accra', '': 'Choose delivery'
+};
 
 export interface CreatedOrderResult {
   order: Order;
@@ -142,8 +156,11 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   const delivery = useOrderDelivery(customerName.trim(), customerPhone.trim());
   const deliveryFee = initialOrder ? initialOrder.deliveryFee || 0 : delivery.fee;
 
-  const [paidNow, setPaidNow] = useState(initialOrder ? initialOrder.paymentStatus === 'paid' : false);
-  const [requestMomo, setRequestMomo] = useState(false);
+  const [step, setStep] = useState(0);
+  const [visited, setVisited] = useState(initialOrder ? 2 : 0);
+  const [payment, setPayment] = useState<PaymentChoice>(initialOrder?.paymentStatus === 'paid' ? 'paid' : 'later');
+  const paidNow = payment === 'paid';
+  const requestMomo = payment === 'request';
   const [momoProvider, setMomoProvider] = useState<'mtn' | 'atl' | 'vod'>('mtn');
   const [confirmedPayment, setConfirmedPayment] = useState('');
   const submitting = useRef(false);
@@ -165,29 +182,41 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
 
   const searchRef = useRef<HTMLInputElement>(null);
   const modalBodyRef = useRef<HTMLDivElement>(null);
+  const paymentRef = useRef<HTMLElement>(null);
+  const variantRef = useRef<HTMLDivElement>(null);
+
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const showingReceipt = Boolean(created);
 
   useEffect(() => {
-    searchRef.current?.focus();
-  }, []);
-
-  // Escape closes, but never mid-save. Deliberately re-bound each render so the
-  // handler sees the current basket — closing is guarded by a confirm that has
-  // to know whether anything would be lost.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isCreating) requestClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
-  useEffect(() => {
+    const dialog = dialogRef.current!;
     const previous = document.body.style.overflow;
+    dialog.showModal();
     document.body.style.overflow = 'hidden';
     return () => {
+      dialog.close();
       document.body.style.overflow = previous;
     };
   }, []);
+
+  useEffect(() => {
+    modalBodyRef.current?.scrollTo({ top: 0 });
+    // Avoid opening the soft keyboard over the catalogue on touch screens.
+    if (!showingReceipt && step === 0 && window.matchMedia('(pointer: fine)').matches) {
+      searchRef.current?.focus();
+    } else {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+  }, [step, showingReceipt]);
+
+  useEffect(() => {
+    variantRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [openSlug, openColor]);
+
+  useEffect(() => {
+    if (payment !== 'later') paymentRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [payment]);
 
   // ── Picker ────────────────────────────────────────────────────
   const results = useMemo(() => {
@@ -303,6 +332,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
       return;
     }
 
+    setError('');
     if (next < 1) {
       removeLine(key);
       return;
@@ -330,6 +360,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   };
 
   const removeLine = (key: string) => {
+    setError('');
     setLines((previous) => previous.filter((line) => line.key !== key));
   };
 
@@ -392,26 +423,43 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   const paymentDetails = JSON.stringify([total, msisdn, momoProvider]);
   const paymentConsented = confirmedPayment === paymentDetails;
 
-  const canSubmit =
-    lines.length > 0 &&
-    (!phoneTouched || phoneValid) &&
-    (!customerEmail.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())) &&
-    (!discountValue.trim() || (Number.isFinite(Number(discountValue)) && Number(discountValue) >= 0)) &&
-    incompleteExtras === 0 &&
-    (Boolean(initialOrder) || !delivery.problem) &&
-    (!requestMomo || (phoneValid && total > 0 && paymentConsented)) &&
-    !isCreating;
+  const steps = ['Items', 'Customer', initialOrder ? 'Review' : 'Payment'];
+  const deliveryRequired = !initialOrder && delivery.form.mode !== 'pickup';
+  const itemProblem = !lines.length ? 'Choose a product and size to continue.'
+    : incompleteExtras ? 'Complete or remove the unfinished extra charge.'
+    : discountValue.trim() && (!Number.isFinite(Number(discountValue)) || Number(discountValue) < 0)
+      ? 'Enter a valid discount or leave it blank.' : '';
+  const customerProblem = phoneTouched && !phoneValid ? 'Check the Ghanaian phone number.'
+    : customerEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+      ? 'Check the email address or leave it blank.'
+    : initialOrder ? '' : delivery.problem;
+  const paymentProblem = !requestMomo ? ''
+    : total <= 0 ? 'A MoMo request needs a positive total.'
+    : !phoneValid ? 'Enter the customer’s MoMo number.'
+    : !paymentConsented ? 'Confirm the details with the customer to continue.' : '';
+  const problem = itemProblem || (step >= 1 && customerProblem) || (step === 2 && paymentProblem) || '';
+  const canSubmit = step === 2 && !problem && !isCreating;
+  const itemCount = `${totalQuantity} item${totalQuantity === 1 ? '' : 's'}`;
+  const deliveryLabel = initialOrder
+    ? describeDelivery(initialOrder.deliveryMethod || 'none', deliveryFee, { urgent: initialOrder.relay?.urgent }).label
+    : deliveryNames[delivery.form.mode];
+  const destination = initialOrder ? [shippingAddress, shippingCity] : [delivery.payload.shippingAddress, delivery.payload.shippingCity];
+  const nextLabel = step === 0 ? 'Customer' : steps[2];
+  const submitLabel = initialOrder ? 'Save changes' : requestMomo ? 'Create & request MoMo' : paidNow ? 'Save paid order' : 'Save unpaid order';
 
-  const nextStep =
-    lines.length === 0 ? 'Add at least one item.' :
-    requestMomo && !phoneValid ? 'Enter the customer’s Mobile Money phone number.' :
-    requestMomo && total <= 0 ? 'A Mobile Money payment needs a positive total.' :
-    requestMomo && !paymentConsented ? 'Confirm the customer agrees to the payment total, phone and network.' :
-    phoneTouched && !phoneValid ? 'Check the phone number or leave it blank.' :
-    customerEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim()) ? 'Check the email address or leave it blank.' :
-    discountValue.trim() && (!Number.isFinite(Number(discountValue)) || Number(discountValue) < 0) ? 'Check the discount or leave it blank.' :
-    incompleteExtras > 0 ? 'Complete or remove the unfinished extra charge.' :
-    !initialOrder && delivery.problem ? delivery.problem : null;
+  function goTo(target: number) {
+    if (submitting.current || (target > step && problem)) return;
+    setError('');
+    setConfirmedPayment('');
+    setVisited(Math.max(visited, target));
+    setStep(target);
+  }
+
+  function changePhone(value: string) {
+    setCustomerPhone(value);
+    setConfirmedPayment('');
+    if (!isValidGhanaPhone(formatGhanaPhone(value))) setSendSmsNow(false);
+  }
 
   // ── Submit ────────────────────────────────────────────────────
   const handleCreate = async () => {
@@ -463,7 +511,13 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
       const data = await response.json().catch(() => null);
 
       if (!response.ok || !data?.success) {
-        if (!initialOrder && data) delivery.handleServerError(data);
+        if (!initialOrder && data) {
+          delivery.handleServerError(data);
+          if (data.code === 'delivery_price_changed' || data.code === 'relay_unavailable') {
+            setConfirmedPayment('');
+            setStep(1);
+          }
+        }
         throw new Error(data?.error || 'That order could not be created. Please try again.');
       }
 
@@ -536,8 +590,10 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     setDiscountValue('');
     setDiscountType('amount');
     setNote('');
-    setPaidNow(false);
-    setRequestMomo(false);
+    setStep(0);
+    setVisited(0);
+    setPayment('later');
+    setMomoProvider('mtn');
     setConfirmedPayment('');
     setPaymentMethod('CASH');
     setSearch('');
@@ -546,709 +602,588 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     setError('');
     setResendMessage('');
     setCreated(null);
-    window.setTimeout(() => {
-      modalBodyRef.current?.scrollTo({ top: 0 });
-      searchRef.current?.focus();
-    }, 0);
   };
 
   function requestClose() {
-    if (!created && (lines.length > 0 || extras.length > 0)) {
+    if (submitting.current) return;
+    if (!created && (lines.length > 0 || extras.length > 0 || customerName || customerPhone || customerEmail || note || discountValue || deliveryRequired)) {
       if (!window.confirm('Discard this order? Nothing has been saved yet.')) return;
     }
     onClose();
   }
 
-  // ══════════════════════════════════════════════════════════════
-  // Success
-  // ══════════════════════════════════════════════════════════════
-  if (created) {
-    const order = created.order;
-    const awaitingPhonePayment = isPhonePayment(order.paymentReference) && order.paymentStatus !== 'paid';
-    const phonePaid = isPhonePayment(order.paymentReference) && order.paymentStatus === 'paid';
+  // The receipt stays in the same dialog so focus returns to the launcher on close.
+  const order = created?.order;
+  const phoneOrder = isPhonePayment(order?.paymentReference);
+  const awaitingPhonePayment = phoneOrder && order?.paymentStatus === 'unpaid';
+  const phonePaid = phoneOrder && order?.paymentStatus === 'paid';
+  const receiptTitle = awaitingPhonePayment ? 'Waiting for MoMo' : phonePaid ? 'Payment received'
+    : phoneOrder ? 'Check payment' : 'Order saved';
 
-    return (
-      <div className={styles.modalOverlay}>
-        <div className={`${styles.modalContent} ${styles.orderModal}`}>
-          <div className={styles.modalHeader}>
-            <h3 className={styles.modalTitle}>{awaitingPhonePayment ? 'Order Saved · Awaiting Payment' : phonePaid ? 'Payment Received · Order Saved' : 'Order Created'}</h3>
-            <button className={styles.closeButton} onClick={onClose} type="button">
-              &times;
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="order-heading"
+      className={flow.dialog}
+      onCancel={(event) => { event.preventDefault(); requestClose(); }}
+    >
+      <header className={flow.header}>
+        <h2 id="order-heading" ref={headingRef} tabIndex={-1}>
+          {created ? receiptTitle : initialOrder ? `Edit order #RD-${initialOrder.id}` : 'New order'}
+        </h2>
+        <button className={flow.close} aria-label="Close order" disabled={isCreating} onClick={requestClose} type="button">
+          <XIcon size={20} />
+        </button>
+      </header>
+
+      {created && order ? (
+        <div className={flow.receipt} aria-live="polite">
+          <div className={flow.stamp} data-paid={order.paymentStatus === 'paid'}>
+            {order.paymentStatus === 'paid' ? <CheckIcon size={28} /> : phoneOrder ? <MobilePayIcon size={28} /> : <ReceiptIcon size={28} />}
+          </div>
+          <h3>#RD-{order.id}</h3>
+          <strong>{formatCurrency(order.price)} · {order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</strong>
+          <p>{[order.customerName, order.customerPhone, `${order.totalQuantity} item${order.totalQuantity === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
+          {created.duplicate && <p>This order was already saved. No duplicate was created.</p>}
+          {phoneOrder && !phonePaid && (
+            <>
+              {created.paymentMessage && <p role="status">{created.paymentMessage}</p>}
+              <PhonePayment order={order} onUpdated={(updated) => {
+                setCreated({ ...created, order: updated, smsSent: updated.smsSent, paymentMessage: undefined });
+                onSmsUpdated(updated);
+              }} />
+            </>
+          )}
+          {order.customerPhone && (
+            <p className={flow.smsStatus}>
+              {resendMessage || (created.smsSent ? 'Confirmation sent by SMS.'
+                : awaitingPhonePayment ? (order.smsDeferred ? '' : 'We’ll text the customer once payment is confirmed.')
+                : order.smsDeferred ? 'You can send a confirmation from Orders.'
+                : 'Confirmation SMS was not sent.')}
+            </p>
+          )}
+          <div className={styles.successActions}>
+            <button className={styles.cancelButton} onClick={() => onPrint(order)} type="button">
+              Print slip
+            </button>
+            <button className={styles.cancelButton} disabled={isResending} onClick={startAnother} type="button">
+              + New order
+            </button>
+            {!created.smsSent && !order.smsDeferred && (!isPhonePayment(order.paymentReference) || order.paymentStatus === 'paid') && (
+              <button
+                className={styles.cancelButton}
+                disabled={isResending}
+                onClick={handleResendSms}
+                type="button"
+              >
+                {isResending ? 'Sending…' : 'Resend SMS'}
+              </button>
+            )}
+            <button className={styles.saveButton} onClick={onClose} type="button">
+              Done
             </button>
           </div>
-
-          <div className={styles.successPanel}>
-            <svg fill="none" height="46" stroke="#10b981" strokeWidth="2.5" viewBox="0 0 24 24" width="46">
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-
-            <p className={styles.successRef}>#RD-{order.id}</p>
-            <p className={styles.successTotal}>{formatCurrency(order.price)}</p>
-
-            <p className={styles.successMeta}>
-              {order.customerName} &middot; {order.customerPhone}
-              <br />
-              {order.totalQuantity} item{order.totalQuantity === 1 ? '' : 's'} &middot;{' '}
-              {order.paymentStatus === 'paid' ? 'Paid' : awaitingPhonePayment ? 'Waiting for the customer to approve' : 'Not paid yet'}
-              {created.duplicate && (
-                <>
-                  <br />
-                  <span style={{ color: '#f59e0b' }}>
-                    This order already existed — nothing was created twice.
-                  </span>
-                </>
-              )}
-            </p>
-
-            <div
-              className={`${styles.smsBanner} ${
-                created.smsSent ? styles.smsBannerOk : order.smsDeferred ? styles.smsBannerDeferred : styles.smsBannerWarn
-              }`}
-            >
-              {isPhonePayment(order.paymentReference) && order.paymentStatus !== 'paid' ? (
-                <>Confirmation SMS waits for verified payment{order.smsDeferred ? ' and your choice to send it' : ''}.</>
-              ) : created.smsSent ? (
-                <>✓ Confirmation SMS delivered to {order.customerPhone}.</>
-              ) : order.smsDeferred ? (
-                <>SMS saved for later. Open this order in Orders to edit the number and send it.</>
-              ) : (
-                <>
-                  ⚠ The confirmation SMS was not delivered.
-                  {created.smsReason ? ` ${created.smsReason}` : ''}
-                  <br />
-                  The order itself is saved and safe.
-                </>
-              )}
-              {resendMessage && (
-                <>
-                  <br />
-                  {resendMessage}
-                </>
-              )}
-            </div>
-
-            {awaitingPhonePayment && <p role="status">The order is already saved. When the customer approves, it is marked paid automatically — there is nothing to create or request again.</p>}
-            {phonePaid && <p role="status">✓ Payment confirmed. The order is complete; no further action is needed.</p>}
-            {created.paymentMessage && !phonePaid && <p role="status">{created.paymentMessage}</p>}
-            {isPhonePayment(order.paymentReference) && <PhonePayment order={order} onUpdated={(updated) => {
-              setCreated({ ...created, order: updated });
-              onSmsUpdated(updated);
-            }} />}
-            <div className={styles.successActions}>
-              <button className={styles.saveButton} onClick={() => onPrint(order)} type="button">
-                ⎙ Print slip
-              </button>
-              <button className={styles.saveButton} onClick={startAnother} type="button">
-                + New order
-              </button>
-              {!created.smsSent && !order.smsDeferred && (!isPhonePayment(order.paymentReference) || order.paymentStatus === 'paid') && (
-                <button
-                  className={styles.cancelButton}
-                  disabled={isResending}
-                  onClick={handleResendSms}
-                  type="button"
-                >
-                  {isResending ? 'Sending…' : 'Resend SMS'}
-                </button>
-              )}
-              <button className={styles.cancelButton} onClick={onClose} type="button">
-                Done
-              </button>
-            </div>
-          </div>
         </div>
-      </div>
-    );
-  }
+      ) : (
+        <>
+          <nav className={flow.steps} aria-label="Order steps">
+            {steps.map((label, index) => (
+              <button key={label} type="button" aria-current={step === index ? 'step' : undefined}
+                disabled={isCreating || index > visited || (index > step && Boolean(problem))}
+                onClick={() => goTo(index)}>
+                <span>{index < step ? <CheckIcon size={14} /> : index + 1}</span>
+                {label}
+              </button>
+            ))}
+          </nav>
 
-  // ══════════════════════════════════════════════════════════════
-  // Form
-  // ══════════════════════════════════════════════════════════════
-  return (
-    <div className={styles.modalOverlay}>
-      <div className={`${styles.modalContent} ${styles.orderModal}`}>
-        <div className={styles.modalHeader}>
-            <h3 className={styles.modalTitle}>{initialOrder ? `Edit Order #RD-${initialOrder.id}` : 'New order'}</h3>
-          <button className={styles.closeButton} onClick={requestClose} type="button">
-            &times;
-          </button>
-        </div>
+          <div className={`${styles.orderModalBody} ${flow.body}`} ref={modalBodyRef} inert={isCreating}>
+            {error && <p className={flow.error} role="alert">{error}</p>}
+            {step === 0 && <>
+              <section>
+                <h3>Choose items</h3>
+                <div className={flow.search}>
+                  <SearchIcon size={19} />
+                  <input
+                    aria-label="Search products"
+                    className={styles.input}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && results[0]) {
+                        event.preventDefault();
+                        if (openSlug !== results[0].slug) toggleProduct(results[0]);
+                      }
+                    }}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Search name, SKU, collection…"
+                    ref={searchRef}
+                    type="search"
+                    value={search}
+                  />
+                </div>
+                <div className={styles.pickerList}>
+                  {results.length === 0 ? (
+                    <p className={styles.pickerEmpty}>
+                      {products.length === 0
+                        ? 'No products in the catalogue yet.'
+                        : `Nothing matches “${search}”.`}
+                    </p>
+                  ) : (
+                    results.map((product) => {
+                      const isOpen = openSlug === product.slug;
+                      const colors = colorsOf(product);
+                      const hidden = !isProductVisible(product);
+                      const available = product.variants.filter(isVariantInStock).length;
 
-        <div className={styles.orderModalBody} ref={modalBodyRef}>
-          {error && (
-            <div className={`${styles.notification} ${styles.notificationError}`} role="alert" style={{ margin: 0 }}>
-              <span>✕</span>
-              <span>{error}</span>
-            </div>
-          )}
+                      return (
+                        <div key={product.slug}>
+                          <button
+                            className={`${styles.pickerRow} ${isOpen ? styles.pickerRowActive : ''}`}
+                            aria-expanded={isOpen}
+                            onClick={() => toggleProduct(product)}
+                            type="button"
+                          >
+                            <span className={styles.pickerThumb}>
+                              {product.image && (
+                                <Image
+                                  alt=""
+                                  fill
+                                  sizes="42px"
+                                  src={product.image}
+                                  style={{ objectFit: 'cover' }}
+                                />
+                              )}
+                            </span>
+                            <span className={styles.pickerInfo}>
+                              <span className={styles.pickerName}>{product.name}</span>
+                              <span className={styles.pickerMeta}>
+                                {hidden && <span style={{ color: '#a78bfa' }}>HIDDEN · </span>}
+                                {colors.length} colour{colors.length === 1 ? '' : 's'} ·{' '}
+                                {available > 0 ? `${available} variant${available === 1 ? '' : 's'} in stock` : 'SOLD OUT'}
+                              </span>
+                            </span>
+                            <span className={styles.pickerPrice}>{formatCurrency(product.price)}</span>
+                            <ChevronDownIcon size={16} />
+                          </button>
 
-          {/* ── 1. Products ───────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>1 · Add items{lines.length > 0 && <span className={styles.stepDone}> ✓</span>}</p>
+                          {isOpen && (
+                            <div className={styles.variantPanel} ref={variantRef}>
+                              {colors.length === 0 ? (
+                                <p className={styles.pickerEmpty} style={{ padding: 'var(--space-3)' }}>
+                                  This product has no colour/size variants yet.
+                                </p>
+                              ) : (
+                                <>
+                                  <div className={styles.chipRow}>
+                                    {colors.map((color) => (
+                                      <button
+                                        className={`${styles.chip} ${
+                                          openColor === color ? styles.chipActive : ''
+                                        }`}
+                                        key={color}
+                                        aria-pressed={openColor === color}
+                                        onClick={() => setOpenColor(color)}
+                                        type="button"
+                                      >
+                                        <span
+                                          className={styles.chipSwatch}
+                                          style={{ background: product.colorHex?.[color] || '#666' }}
+                                        />
+                                        {color}
+                                      </button>
+                                    ))}
+                                  </div>
 
-            <input
-              aria-label="Search products"
-              className={styles.input}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && results[0]) {
-                  event.preventDefault();
-                  if (openSlug !== results[0].slug) toggleProduct(results[0]);
-                }
-              }}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search name, SKU, collection…"
-              ref={searchRef}
-              style={{ width: '100%', marginBottom: 'var(--space-3)' }}
-              type="search"
-              value={search}
-            />
+                                  <div className={styles.chipRow}>
+                                    {openVariants.length === 0 ? (
+                                      <span className={styles.pickerMeta}>Pick a colour above.</span>
+                                    ) : (
+                                      openVariants.map((variant) => {
+                                        const soldOut = !isVariantInStock(variant);
+                                        const key = lineKey(product.slug, variant.color, variant.size);
+                                        const selectedQuantity = lines.find(
+                                          (line) => line.key === key
+                                        )?.quantity ?? 0;
 
-            <div className={styles.pickerList}>
-              {results.length === 0 ? (
-                <p className={styles.pickerEmpty}>
-                  {products.length === 0
-                    ? 'No products in the catalogue yet.'
-                    : `Nothing matches “${search}”.`}
-                </p>
-              ) : (
-                results.map((product) => {
-                  const isOpen = openSlug === product.slug;
-                  const colors = colorsOf(product);
-                  const hidden = !isProductVisible(product);
-                  const available = product.variants.filter(isVariantInStock).length;
-
-                  return (
-                    <div key={product.slug}>
-                      <button
-                        className={`${styles.pickerRow} ${isOpen ? styles.pickerRowActive : ''}`}
-                        onClick={() => toggleProduct(product)}
-                        type="button"
-                      >
-                        <span className={styles.pickerThumb}>
-                          {product.image && (
-                            <Image
-                              alt={product.name}
-                              fill
-                              sizes="42px"
-                              src={product.image}
-                              style={{ objectFit: 'cover' }}
-                            />
-                          )}
-                        </span>
-                        <span className={styles.pickerInfo}>
-                          <span className={styles.pickerName}>{product.name}</span>
-                          <span className={styles.pickerMeta}>
-                            {hidden && <span style={{ color: '#a78bfa' }}>HIDDEN · </span>}
-                            {colors.length} colour{colors.length === 1 ? '' : 's'} ·{' '}
-                            {available > 0 ? `${available} variants in stock` : 'SOLD OUT'}
-                          </span>
-                        </span>
-                        <span className={styles.pickerPrice}>{formatCurrency(product.price)}</span>
-                      </button>
-
-                      {isOpen && (
-                        <div className={styles.variantPanel}>
-                          {colors.length === 0 ? (
-                            <p className={styles.pickerEmpty} style={{ padding: 'var(--space-3)' }}>
-                              This product has no colour/size variants yet.
-                            </p>
-                          ) : (
-                            <>
-                              <div className={styles.chipRow}>
-                                {colors.map((color) => (
-                                  <button
-                                    className={`${styles.chip} ${
-                                      openColor === color ? styles.chipActive : ''
-                                    }`}
-                                    key={color}
-                                    onClick={() => setOpenColor(color)}
-                                    type="button"
-                                  >
-                                    <span
-                                      className={styles.chipSwatch}
-                                      style={{ background: product.colorHex?.[color] || '#666' }}
-                                    />
-                                    {color}
-                                  </button>
-                                ))}
-                              </div>
-
-                              <div className={styles.chipRow}>
-                                {openVariants.length === 0 ? (
-                                  <span className={styles.pickerMeta}>Pick a colour above.</span>
-                                ) : (
-                                  openVariants.map((variant) => {
-                                    const soldOut = !isVariantInStock(variant);
-                                    const key = lineKey(product.slug, variant.color, variant.size);
-                                    const selectedQuantity = lines.find(
-                                      (line) => line.key === key
-                                    )?.quantity ?? 0;
-
-                                    return (
-                                      <div className={styles.sizePickerItem} key={variant.id || key}>
-                                        <button
-                                          aria-label={`Add size ${variant.size}, ${selectedQuantity} selected, ${getVariantStockLabel(variant)}`}
-                                          className={`${styles.chip} ${styles.sizeChip} ${
-                                            soldOut ? styles.chipSoldOut : ''
-                                          }`}
-                                          onClick={() => addVariant(product, variant)}
-                                          title={getVariantStockLabel(variant)}
-                                          type="button"
-                                        >
-                                          <span className={styles.sizeChipTop}>
-                                            <span>+ {variant.size}</span>
-                                            <span className={`${styles.sizeChipQuantity} ${selectedQuantity > 0 ? styles.sizeChipQuantityActive : ''}`}>
-                                              Qty {selectedQuantity}
-                                            </span>
-                                          </span>
-                                          <span className={styles.chipHint}>
-                                            {getVariantStockLabel(variant)}
-                                          </span>
-                                        </button>
-                                        <button
-                                          aria-label={`Remove one size ${variant.size}, ${selectedQuantity} selected`}
-                                          className={styles.sizePickerMinus}
-                                          disabled={selectedQuantity === 0}
-                                          onClick={() => changeQuantity(key, -1)}
-                                          title={`Remove one ${variant.size}`}
-                                          type="button"
-                                        >
-                                          −
-                                        </button>
-                                      </div>
-                                    );
-                                  })
-                                )}
-                              </div>
-                              <p className={styles.pickerHelp}>Tap + to add a size, or − to remove one. Quantities update below.</p>
-                            </>
+                                        return (
+                                          <div className={styles.sizePickerItem} key={variant.id || key}>
+                                            <button
+                                              aria-label={`Add size ${variant.size}, ${selectedQuantity} selected, ${getVariantStockLabel(variant)}`}
+                                              className={`${styles.chip} ${styles.sizeChip} ${
+                                                soldOut ? styles.chipSoldOut : ''
+                                              }`}
+                                              onClick={() => addVariant(product, variant)}
+                                              title={getVariantStockLabel(variant)}
+                                              type="button"
+                                            >
+                                              <span className={styles.sizeChipTop}>
+                                                <span>+ {variant.size}</span>
+                                                <span className={`${styles.sizeChipQuantity} ${selectedQuantity > 0 ? styles.sizeChipQuantityActive : ''}`}>
+                                                  Qty {selectedQuantity}
+                                                </span>
+                                              </span>
+                                              <span className={styles.chipHint}>
+                                                {getVariantStockLabel(variant)}
+                                              </span>
+                                            </button>
+                                            <button
+                                              aria-label={`Remove one size ${variant.size}, ${selectedQuantity} selected`}
+                                              className={styles.sizePickerMinus}
+                                              disabled={selectedQuantity === 0}
+                                              onClick={() => changeQuantity(key, -1)}
+                                              title={`Remove one ${variant.size}`}
+                                              type="button"
+                                            >
+                                              −
+                                            </button>
+                                          </div>
+                                        );
+                                      })
+                                    )}
+                                  </div>
+                                  <p className={styles.pickerHelp}>Tap + to add a size, or − to remove one. Quantities update below.</p>
+                                </>
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
 
-          {/* ── 2. Basket ─────────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>
-              Order{totalQuantity > 0 ? ` · ${totalQuantity} item${totalQuantity === 1 ? '' : 's'}` : ''}
-            </p>
+              {lines.length > 0 && <section>
+                <h3>Basket · {itemCount}</h3>
+                <div className={styles.basket}>
+                  {pricedLines.map((line) => (
+                    <div className={styles.basketRow} key={line.key}>
+                      <div className={styles.basketInfo}>
+                        <p className={styles.basketName}>{line.productName}</p>
+                        <p className={styles.basketVariant}>
+                          {line.color} / {line.size} @ {formatCurrency(line.effectiveUnitPrice)}
+                          {line.bulkApplied && <span className={styles.bulkTag}>WHOLESALE</span>}
+                          {line.override && <span className={styles.overrideTag}>OVER STOCK</span>}
+                        </p>
+                      </div>
 
-            <div className={styles.basket}>
-              {lines.length === 0 ? (
-                <p className={styles.basketEmpty}>
-                  Nothing added yet. Search above, tap a colour, then tap a size.
-                </p>
-              ) : (
-                pricedLines.map((line) => (
-                  <div className={styles.basketRow} key={line.key}>
-                    <div className={styles.basketInfo}>
-                      <p className={styles.basketName}>{line.productName}</p>
-                      <p className={styles.basketVariant}>
-                        {line.color} / {line.size} @ {formatCurrency(line.effectiveUnitPrice)}
-                        {line.bulkApplied && <span className={styles.bulkTag}>WHOLESALE</span>}
-                        {line.override && <span className={styles.overrideTag}>OVER STOCK</span>}
-                      </p>
-                    </div>
+                      <div className={styles.qtyStepper}>
+                        <button
+                          aria-label="Decrease quantity"
+                          className={styles.qtyButton}
+                          onClick={() => changeQuantity(line.key, -1)}
+                          type="button"
+                        >
+                          −
+                        </button>
+                        <span className={styles.qtyValue}>{line.quantity}</span>
+                        <button
+                          aria-label="Increase quantity"
+                          className={styles.qtyButton}
+                          onClick={() => changeQuantity(line.key, 1)}
+                          type="button"
+                        >
+                          +
+                        </button>
+                      </div>
 
-                    <div className={styles.qtyStepper}>
+                      <span className={styles.basketLineTotal}>
+                        {formatCurrency(round2(line.effectiveUnitPrice * line.quantity))}
+                      </span>
+
                       <button
-                        aria-label="Decrease quantity"
-                        className={styles.qtyButton}
-                        onClick={() => changeQuantity(line.key, -1)}
+                        aria-label={`Remove ${line.productName}`}
+                        className={styles.basketRemove}
+                        onClick={() => removeLine(line.key)}
                         type="button"
                       >
-                        −
-                      </button>
-                      <span className={styles.qtyValue}>{line.quantity}</span>
-                      <button
-                        aria-label="Increase quantity"
-                        className={styles.qtyButton}
-                        onClick={() => changeQuantity(line.key, 1)}
-                        type="button"
-                      >
-                        +
+                        &times;
                       </button>
                     </div>
+                  ))}
+                </div>
+              </section>}
 
-                    <span className={styles.basketLineTotal}>
-                      {formatCurrency(round2(line.effectiveUnitPrice * line.quantity))}
-                    </span>
+              <details className={flow.options} open={Boolean(extras.length || discountValue || note)}>
+                <summary><TagIcon size={18} /> Extras, discount &amp; note <ChevronDownIcon size={16} /></summary>
+                <div className={styles.moreBody}>
+                  <p className={styles.orderBlockTitle}>Extra charges{extrasTotal > 0 ? ` · ${formatCurrency(extrasTotal)}` : ''}</p>
+                  <div className={styles.basket}>
+                    {extras.map((extra) => (
+                        <div className={styles.extraRow} key={extra.id}>
+                          <input
+                            aria-label="What the charge is for"
+                            className={styles.input}
+                            onChange={(event) => updateExtra(extra.id, { label: event.target.value })}
+                            placeholder="e.g. Front print"
+                            style={{ flex: 1, minWidth: 0 }}
+                            type="text"
+                            value={extra.label}
+                          />
+                          <input
+                            aria-label="Amount"
+                            className={styles.input}
+                            inputMode="decimal"
+                            min="0"
+                            onChange={(event) => updateExtra(extra.id, { amount: event.target.value })}
+                            placeholder="0.00"
+                            step="0.01"
+                            style={{ width: '104px', flex: '0 0 auto' }}
+                            type="number"
+                            value={extra.amount}
+                          />
+                          <button
+                            aria-label={`Remove ${extra.label || 'charge'}`}
+                            className={styles.basketRemove}
+                            onClick={() => removeExtra(extra.id)}
+                            type="button"
+                          >
+                            &times;
+                          </button>
+                        </div>
+                    ))}
+                  </div>
 
-                    <button
-                      aria-label={`Remove ${line.productName}`}
-                      className={styles.basketRemove}
-                      onClick={() => removeLine(line.key)}
-                      type="button"
-                    >
-                      &times;
+                  <div className={styles.chipRow} style={{ marginTop: '8px' }}>
+                    {EXTRA_PRESETS.map((preset) => (
+                      <button
+                        className={styles.chip}
+                        key={preset}
+                        onClick={() => addExtra(preset)}
+                        type="button"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
+                    <button className={styles.chip} onClick={() => addExtra()} type="button">
+                      + Something else
                     </button>
                   </div>
-                ))
-              )}
-            </div>
-          </div>
 
-          {/* ── 3. Customer ───────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>2 · Customer{phoneValid && <span className={styles.stepDone}> ✓</span>}</p>
+                  <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
+                    <label className={styles.fieldLabel} htmlFor="order-discount">Discount</label>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <input
+                        className={styles.input}
+                        inputMode="decimal"
+                        min="0"
+                        onChange={(event) => setDiscountValue(event.target.value)}
+                        id="order-discount"
+                        placeholder="0"
+                        step="0.01"
+                        style={{ flex: 1, minWidth: 0 }}
+                        type="number"
+                        value={discountValue}
+                      />
+                      <button
+                        className={`${styles.segment} ${
+                          discountType === 'amount' ? styles.segmentActive : ''
+                        }`}
+                        onClick={() => setDiscountType('amount')}
+                        style={{ flex: '0 0 auto', minWidth: '64px' }}
+                        type="button"
+                      >
+                        GH₵
+                      </button>
+                      <button
+                        className={`${styles.segment} ${
+                          discountType === 'percent' ? styles.segmentActive : ''
+                        }`}
+                        onClick={() => setDiscountType('percent')}
+                        style={{ flex: '0 0 auto', minWidth: '64px' }}
+                        type="button"
+                      >
+                        %
+                      </button>
+                    </div>
+                  </div>
 
-            <div className={styles.formGrid}>
-              <div className={styles.field}>
-                <label className={styles.fieldLabel}>Name <span className={styles.optionalTag}>optional</span></label>
-                <input
-                  className={styles.input}
-                  onChange={(event) => setCustomerName(event.target.value)}
-                  placeholder="e.g. Musli Sabur"
-                  type="text"
-                  value={customerName}
-                />
-              </div>
+                  <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
+                    <label className={styles.fieldLabel} htmlFor="order-note">Order note</label>
+                    <input
+                      className={styles.input}
+                      onChange={(event) => setNote(event.target.value)}
+                      placeholder="e.g. Collected at the shop, paid in cash"
+                      type="text"
+                      id="order-note" maxLength={400} value={note}
+                    />
+                  </div>
+                </div>
+              </details>
+            </>}
 
-              <div className={styles.field}>
-                <label className={styles.fieldLabel}>Phone</label>
-                <input
-                  className={styles.input}
-                  inputMode="tel"
-                  onChange={(event) => {
-                    setCustomerPhone(event.target.value);
-                    if (!isValidGhanaPhone(formatGhanaPhone(event.target.value))) setSendSmsNow(false);
-                  }}
-                  placeholder="024 XXX XXXX"
-                  type="tel"
-                  value={customerPhone}
-                />
-                {phoneTouched && (
-                  <p className={`${styles.hint} ${phoneValid ? styles.hintOk : styles.hintWarn}`}>
-                    {phoneValid
-                      ? initialOrder ? `Valid number: ${msisdn}. Use Edit phone / SMS in Orders to send a text.` : sendSmsNow ? `✓ SMS will be sent to ${msisdn}` : `Number saved for SMS later: ${msisdn}`
-                      : 'Check the Ghanaian number or leave it blank.'}
-                  </p>
-                )}
-              </div>
+            {step === 1 && <>
+              <section>
+                <h3>How will they get it?</h3>
+                {initialOrder ? (
+                  <p className={flow.help}>{deliveryLabel} · {formatCurrency(deliveryFee)}. The delivery method and fee stay the same.</p>
+                ) : <OrderDeliveryPicker delivery={delivery} paidNow={paidNow} />}
+              </section>
+              <section>
+                <h3>Customer details</h3>
+                {!deliveryRequired && !initialOrder && <p className={flow.help}>For a walk-in sale, you can skip these fields.</p>}
+                <div className={styles.formGrid}>
+                  <label className={styles.field}>
+                    <span className={styles.fieldLabel}>Name{!deliveryRequired && ' (optional)'}</span>
+                    <input className={styles.input} autoComplete="off" maxLength={255} placeholder="Full name"
+                      onChange={event => setCustomerName(event.target.value)} value={customerName} />
+                  </label>
+                  <label className={styles.field}>
+                    <span className={styles.fieldLabel}>Phone{!deliveryRequired && ' (optional)'}</span>
+                    <input className={styles.input} type="tel" autoComplete="off" placeholder="024 XXX XXXX"
+                      aria-invalid={phoneTouched && !phoneValid} value={customerPhone} onChange={event => changePhone(event.target.value)} />
+                  </label>
+                  {initialOrder && (
+                    <>
+                      <div className={styles.field}>
+                        <label className={styles.fieldLabel}>Region / delivery place</label>
+                        <select
+                          className={styles.select}
+                          onChange={(event) => setShippingCity(event.target.value)}
+                          value={shippingCity}
+                        >
+                          <option value="">Select a region</option>
+                          {shippingCity && !(GHANA_REGIONS as readonly string[]).includes(shippingCity) && <option value={shippingCity}>{shippingCity}</option>}
+                          {GHANA_REGIONS.map((region) => (
+                            <option key={region} value={region}>
+                              {region} Region
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-              {!initialOrder && phoneValid && (
-                <label className={`${styles.smsCheck} ${styles.formGridFull}`}>
-                  <input checked={sendSmsNow} onChange={(event) => setSendSmsNow(event.target.checked)} type="checkbox" />
-                  <span>{requestMomo ? 'Text a confirmation after payment' : 'Text the customer a confirmation now'}</span>
-                </label>
-              )}
+                      <div className={`${styles.field} ${styles.formGridFull}`}>
+                        <label className={styles.fieldLabel}>Delivery or collection address</label>
+                        <input
+                          className={styles.input}
+                          onChange={(event) => setShippingAddress(event.target.value)}
+                          placeholder="House No., Street, Area or collection location"
+                          type="text"
+                          value={shippingAddress}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+                <details className={flow.optionalEmail} open={Boolean(customerEmail.trim())}>
+                  <summary>Email (optional) <ChevronDownIcon size={15} /></summary>
+                  <input className={styles.input} aria-label="Customer email" autoComplete="off"
+                    value={customerEmail} type="email" maxLength={255} placeholder="customer@example.com"
+                    onChange={event => setCustomerEmail(event.target.value)} />
+                </details>
+              </section>
+            </>}
 
-              {initialOrder && (
-                <>
-                  <div className={styles.field}>
-                    <label className={styles.fieldLabel}>Region / delivery place</label>
-                    <select
-                      className={styles.select}
-                      onChange={(event) => setShippingCity(event.target.value)}
-                      value={shippingCity}
-                    >
-                      <option value="">Select a region</option>
-                      {shippingCity && !(GHANA_REGIONS as readonly string[]).includes(shippingCity) && <option value={shippingCity}>{shippingCity}</option>}
-                      {GHANA_REGIONS.map((region) => (
-                        <option key={region} value={region}>
-                          {region} Region
-                        </option>
+            {step === 2 && <>
+              <section className={flow.review}>
+                <div>
+                  <button type="button" onClick={() => goTo(0)}>Edit items</button>
+                  <h3>{itemCount}</h3>
+                  {pricedLines.map(line => (
+                    <p key={line.key}>{line.quantity} × {line.productName} · {line.color} / {line.size}
+                      {line.override && ' · Stock override'}</p>
+                  ))}
+                  {note.trim() && <p>Note · {note.trim()}</p>}
+                </div>
+                <div>
+                  <button type="button" onClick={() => goTo(1)}>Edit customer</button>
+                  <h3>{deliveryLabel}</h3>
+                  <p>{[customerName.trim() || 'Walk-in customer', customerPhone.trim(), customerEmail.trim()].filter(Boolean).join(' · ')}</p>
+                  {destination.some(Boolean) && <p>{destination.filter(Boolean).join(', ')}</p>}
+                </div>
+                <div className={flow.amounts}>
+                  <p><span>Items{bulkSaving > 0 && ' · wholesale'}</span><span>{formatCurrency(subtotal)}</span></p>
+                  {validExtras.map((extra, index) => <p key={index}><span>{extra.label}</span><span>{formatCurrency(extra.amount)}</span></p>)}
+                  <p><span>Delivery</span><span>{deliveryFee ? formatCurrency(deliveryFee) : 'Free'}</span></p>
+                  {discount > 0 && <p><span>Discount</span><span>−{formatCurrency(discount)}</span></p>}
+                </div>
+              </section>
+
+              {initialOrder ? (
+                <p className={flow.help}>Payment stays {initialOrder.paymentStatus}. Manage payments in Orders.</p>
+              ) : (
+                <section ref={paymentRef}>
+                  <h3>Payment</h3>
+                  <div className={flow.choices} role="group" aria-label="Payment options">
+                    {paymentOptions.map(({ id, label, description, Icon }) => (
+                      <button key={id} type="button" aria-pressed={payment === id} onClick={() => {
+                        setPayment(id);
+                        setConfirmedPayment('');
+                      }}>
+                        <Icon size={21} />
+                        <span>{label}<small>{description}</small></span>
+                      </button>
+                    ))}
+                  </div>
+                  {paidNow && (
+                    <div className={flow.methods} role="group" aria-label="Payment already received">
+                      {([['CASH', 'Cash'], ['MOMO', 'MoMo received'], ['BANK', 'Bank transfer']] as const).map(([value, label]) => (
+                        <button key={value} type="button" aria-pressed={paymentMethod === value}
+                          onClick={() => setPaymentMethod(value)}>{label}</button>
                       ))}
-                    </select>
-                  </div>
-
-                  <div className={`${styles.field} ${styles.formGridFull}`}>
-                    <label className={styles.fieldLabel}>Delivery or collection address</label>
-                    <input
-                      className={styles.input}
-                      onChange={(event) => setShippingAddress(event.target.value)}
-                      placeholder="House No., Street, Area or collection location"
-                      type="text"
-                      value={shippingAddress}
-                    />
-                  </div>
-                </>
+                    </div>
+                  )}
+                  {requestMomo && (
+                    <div className={flow.request}>
+                      <div className={styles.formGrid}>
+                        <label className={styles.field}>
+                          <span className={styles.fieldLabel}>Customer phone</span>
+                          <input className={styles.input} type="tel" placeholder="024 XXX XXXX"
+                            value={customerPhone} onChange={event => changePhone(event.target.value)} />
+                        </label>
+                        <label className={styles.field}>
+                          <span className={styles.fieldLabel}>Customer network</span>
+                          <select className={styles.input} value={momoProvider} onChange={event => {
+                            setMomoProvider(event.target.value as typeof momoProvider);
+                            setConfirmedPayment('');
+                          }}>
+                            <option value="mtn">MTN</option><option value="atl">ATMoney</option><option value="vod">Telecel</option>
+                          </select>
+                        </label>
+                      </div>
+                      <label className={flow.check}>
+                        <input type="checkbox" checked={paymentConsented} disabled={!phoneValid || total <= 0}
+                          onChange={event => setConfirmedPayment(event.target.checked ? paymentDetails : '')} />
+                        <span>Customer agrees to pay <strong>{formatCurrency(total)}</strong>{phoneValid && <> on <strong>+{msisdn}</strong></>} using the selected network.</span>
+                      </label>
+                      <p className={flow.help}>The customer approves on their phone. Never ask for a PIN.
+                        {!customerEmail.trim() && ' The email receipt goes to the store.'}</p>
+                    </div>
+                  )}
+                  {phoneValid && (
+                    <label className={flow.check}>
+                      <input checked={sendSmsNow} onChange={event => setSendSmsNow(event.target.checked)} type="checkbox" />
+                      {requestMomo ? 'Text a confirmation after payment' : 'Text the customer a confirmation now'}
+                    </label>
+                  )}
+                </section>
               )}
+            </>}
+          </div>
+          <footer className={flow.footer}>
+            <div className={flow.total} aria-live="polite">
+              <span>{itemCount} · {deliveryRequired && delivery.problem ? 'Subtotal' : 'Total'}</span>
+              <strong>{formatCurrency(total)}</strong>
             </div>
-          </div>
-
-          <div>
-            <p className={styles.orderBlockTitle}>3 · How they get it{!initialOrder && !delivery.problem && <span className={styles.stepDone}> ✓</span>}</p>
-            {initialOrder ? (
-              <p className={styles.hint}>
-                {describeDelivery(initialOrder.deliveryMethod || 'none', deliveryFee, { urgent: initialOrder.relay?.urgent }).label}
-                {' · '}{formatCurrency(deliveryFee)}. The saved delivery option and charge are retained.
-              </p>
-            ) : <OrderDeliveryPicker delivery={delivery} paidNow={paidNow} />}
-          </div>
-
-          {/* ── Payment ────────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>4 · Payment</p>
-
-            {initialOrder && <p className={styles.hint}>Payment status is managed with Mark paid / Mark unpaid in the Orders table.</p>}
-            <div className={styles.segmented}>
-              <button
-                className={`${styles.segment} ${paidNow ? styles.segmentActivePaid : ''}`}
-                disabled={Boolean(initialOrder)}
-                onClick={() => { setPaidNow(true); setRequestMomo(false); setConfirmedPayment(''); }}
-                type="button"
-              >
-                Paid already
+            {problem && <p role="status">{problem}</p>}
+            <div className={flow.actions}>
+              <button type="button" className={styles.cancelButton} disabled={isCreating}
+                onClick={() => step ? goTo(step - 1) : requestClose()}>
+                {step ? <><ChevronLeftIcon size={15} /> Back</> : 'Cancel'}
               </button>
-              <button
-                className={`${styles.segment} ${!paidNow && !requestMomo ? styles.segmentActive : ''}`}
-                disabled={Boolean(initialOrder)}
-                onClick={() => { setPaidNow(false); setRequestMomo(false); setConfirmedPayment(''); }}
-                type="button"
-              >
-                Pay later
-              </button>
-              {!initialOrder && <button className={`${styles.segment} ${requestMomo ? styles.segmentActive : ''}`}
-                onClick={() => { setPaidNow(false); setRequestMomo(true); setConfirmedPayment(''); }} type="button">
-                Ask for MoMo
-              </button>}
-            </div>
-
-            {initialOrder ? (
-              <p className={styles.hint}>Recorded payment method: {initialOrder.paymentMethod}</p>
-            ) : requestMomo ? (
-              <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
-                <label className={styles.fieldLabel}>Customer network
-                  <select className={styles.input} value={momoProvider} onChange={e => setMomoProvider(e.target.value as 'mtn' | 'atl' | 'vod')}>
-                    <option value="mtn">MTN</option><option value="atl">ATMoney</option><option value="vod">Telecel</option>
-                  </select>
-                </label>
-                <p className={styles.hint}>We’ll send {formatCurrency(total)} to {phoneValid ? `+${msisdn}` : 'the phone number above'}. The customer approves on their own phone — never ask for their PIN.</p>
-                <label className={styles.hint}><input type="checkbox" checked={paymentConsented} onChange={e => setConfirmedPayment(e.target.checked ? paymentDetails : '')} /> Customer agrees to this total, phone number and network.</label>
-              </div>
-            ) : paidNow ? (
-              <div className={styles.segmented} style={{ marginTop: '8px' }}>
-                {(
-                  [
-                    ['CASH', 'Cash'],
-                    ['MOMO', 'MoMo'],
-                    ['BANK', 'Bank']
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    className={`${styles.segment} ${
-                      paymentMethod === value ? styles.segmentActive : ''
-                    }`}
-                    key={value}
-                    onClick={() => setPaymentMethod(value)}
-                    type="button"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className={`${styles.hint} ${styles.hintWarn}`}>
-                Saved as unpaid — they pay later or on delivery.
-              </p>
-            )}
-          </div>
-
-          {/* ── Optional extras ───────────────────────────── */}
-          <details className={styles.moreOptions} open={validExtras.length > 0 || Boolean(discountValue.trim()) || Boolean(note.trim()) || Boolean(customerEmail.trim())}>
-            <summary>
-              More options
-              <span>Printing &amp; extras · discount · note · email</span>
-            </summary>
-            <div className={styles.moreBody}>
-            {/* ── Extra charges ───────────────────────────── */}
-            <p className={styles.orderBlockTitle}>Extra charges{extrasTotal > 0 ? ` · ${formatCurrency(extrasTotal)}` : ''}</p>
-            <div className={styles.basket}>
-              {extras.length === 0 ? (
-                <p className={styles.basketEmpty}>
-                  Printing, customisation or embroidery. Add only what applies.
-                </p>
+              {step < 2 ? (
+                <button key="next" type="button" className={styles.saveButton} disabled={Boolean(problem)}
+                  onClick={() => goTo(step + 1)}>
+                  Next · {nextLabel} <ArrowRightIcon size={17} />
+                </button>
               ) : (
-                extras.map((extra) => (
-                  <div className={styles.extraRow} key={extra.id}>
-                    <input
-                      aria-label="What the charge is for"
-                      className={styles.input}
-                      onChange={(event) => updateExtra(extra.id, { label: event.target.value })}
-                      placeholder="e.g. Front print"
-                      style={{ flex: 1, minWidth: 0 }}
-                      type="text"
-                      value={extra.label}
-                    />
-                    <input
-                      aria-label="Amount"
-                      className={styles.input}
-                      inputMode="decimal"
-                      min="0"
-                      onChange={(event) => updateExtra(extra.id, { amount: event.target.value })}
-                      placeholder="0.00"
-                      step="0.01"
-                      style={{ width: '104px', flex: '0 0 auto' }}
-                      type="number"
-                      value={extra.amount}
-                    />
-                    <button
-                      aria-label={`Remove ${extra.label || 'charge'}`}
-                      className={styles.basketRemove}
-                      onClick={() => removeExtra(extra.id)}
-                      type="button"
-                    >
-                      &times;
-                    </button>
-                  </div>
-                ))
+                <button key="save" type="button" className={styles.saveButton} disabled={!canSubmit} onClick={handleCreate}>
+                  {isCreating ? (requestMomo ? 'Requesting MoMo…' : 'Saving…') : submitLabel}
+                </button>
               )}
             </div>
-
-            <div className={styles.chipRow} style={{ marginTop: '8px' }}>
-              {EXTRA_PRESETS.map((preset) => (
-                <button
-                  className={styles.chip}
-                  key={preset}
-                  onClick={() => addExtra(preset)}
-                  type="button"
-                >
-                  + {preset}
-                </button>
-              ))}
-              <button className={styles.chip} onClick={() => addExtra()} type="button">
-                + Something else
-              </button>
-            </div>
-
-            {incompleteExtras > 0 && (
-              <p className={`${styles.hint} ${styles.hintWarn}`}>
-                ⚠ {incompleteExtras} charge{incompleteExtras === 1 ? '' : 's'} need
-                {incompleteExtras === 1 ? 's' : ''} both a name and an amount — until then{' '}
-                {incompleteExtras === 1 ? 'it is' : 'they are'} not counted in the total.
-              </p>
-            )}
-
-              <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
-                <label className={styles.fieldLabel}>Email (optional)</label>
-                <input
-                  className={styles.input}
-                  onChange={(event) => setCustomerEmail(event.target.value)}
-                  placeholder="customer@example.com"
-                  type="email"
-                  value={customerEmail}
-                />
-              </div>
-
-
-            <p className={styles.orderBlockTitle}>Discount and note</p>
-            <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
-              <label className={styles.fieldLabel}>Discount</label>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                <input
-                  className={styles.input}
-                  inputMode="decimal"
-                  min="0"
-                  onChange={(event) => setDiscountValue(event.target.value)}
-                  placeholder="0"
-                  step="0.01"
-                  style={{ flex: 1, minWidth: 0 }}
-                  type="number"
-                  value={discountValue}
-                />
-                <button
-                  className={`${styles.segment} ${
-                    discountType === 'amount' ? styles.segmentActive : ''
-                  }`}
-                  onClick={() => setDiscountType('amount')}
-                  style={{ flex: '0 0 auto', minWidth: '64px' }}
-                  type="button"
-                >
-                  GH₵
-                </button>
-                <button
-                  className={`${styles.segment} ${
-                    discountType === 'percent' ? styles.segmentActive : ''
-                  }`}
-                  onClick={() => setDiscountType('percent')}
-                  style={{ flex: '0 0 auto', minWidth: '64px' }}
-                  type="button"
-                >
-                  %
-                </button>
-              </div>
-            </div>
-
-            <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
-              <label className={styles.fieldLabel}>Order note</label>
-              <input
-                className={styles.input}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder="e.g. Collected at the shop, paid in cash"
-                type="text"
-                value={note}
-              />
-            </div>
-
-            </div>
-          </details>
-
-          {/* ── Totals ────────────────────────────────────── */}
-          <div className={styles.totalsBox}>
-            <div className={styles.totalsRow}>
-              <span>Items</span>
-              <span className={styles.totalsValue}>{formatCurrency(subtotal)}</span>
-            </div>
-            <div className={styles.totalsRow}>
-              <span>Delivery</span>
-              <span className={styles.totalsValue}>{!initialOrder && !delivery.form.mode ? 'Choose an option' : formatCurrency(deliveryFee)}</span>
-            </div>
-            {bulkSaving > 0 && (
-              <div className={styles.totalsRow}>
-                <span style={{ color: '#f6c667' }}>Wholesale price applied</span>
-                <span className={styles.totalsValue} style={{ color: '#f6c667' }}>
-                  −{formatCurrency(bulkSaving)}
-                </span>
-              </div>
-            )}
-            {validExtras.map((extra, index) => (
-              <div className={styles.totalsRow} key={`${extra.label}-${index}`}>
-                <span style={{ color: '#60a5fa' }}>{extra.label}</span>
-                <span className={styles.totalsValue} style={{ color: '#60a5fa' }}>
-                  {formatCurrency(extra.amount)}
-                </span>
-              </div>
-            ))}
-            {discount > 0 && (
-              <div className={styles.totalsRow}>
-                <span>Discount{discountType === 'percent' ? ` (${Number(discountValue)}%)` : ''}</span>
-                <span className={styles.totalsValue} style={{ color: '#10b981' }}>
-                  −{formatCurrency(discount)}
-                </span>
-              </div>
-            )}
-            <div className={styles.totalsGrand}>
-              <span className={styles.totalsGrandLabel}>Total</span>
-              <span className={styles.totalsGrandValue}>{formatCurrency(total)}</span>
-            </div>
-            <p className={styles.totalsNote}>
-              No added service fee on in-person orders. Paystack fees are covered by the store.
-            </p>
-          </div>
-        </div>
-
-        <div className={styles.orderModalFooter}>
-          {nextStep && <p className={styles.orderFooterHint}>{nextStep}</p>}
-          <button
-            className={styles.saveButton}
-            disabled={!canSubmit}
-            onClick={handleCreate}
-            style={{ width: '100%', padding: '14px' }}
-            type="button"
-          >
-            {isCreating ? (requestMomo ? 'Saving and requesting payment…' : 'Saving order…') : `${initialOrder ? 'Save changes' : requestMomo ? 'Create order & request MoMo' : 'Create order'} · ${formatCurrency(total)}`}
-          </button>
-          <button className={styles.cancelButton} onClick={requestClose} type="button">
-            Cancel
-          </button>
-        </div>
-      </div>
-    </div>
+          </footer>
+        </>
+      )}
+    </dialog>
   );
 }

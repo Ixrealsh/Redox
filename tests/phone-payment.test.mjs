@@ -37,6 +37,10 @@ test('mobile charge uses server authentication, pesewas, GHS, and never retries 
     globalThis.fetch = async () => { calls++; throw new DOMException('Timeout', 'AbortError'); };
     assert.equal((await chargeMobileMoney(input)).ok, false);
     assert.equal(calls, 2);
+    for (const status of ['send_otp', 'send_pin', 'send_phone', 'send_birthday', 'send_address', 'failed', 'unknown']) {
+      globalThis.fetch = async () => Response.json({ status: true, data: { reference: input.reference, status } });
+      assert.equal((await chargeMobileMoney(input)).ok, false, status);
+    }
     globalThis.fetch = async () => Response.json({ status: true, data: { reference: 'different', status: 'success' } });
     assert.equal((await chargeMobileMoney(input)).ok, false);
   } finally {
