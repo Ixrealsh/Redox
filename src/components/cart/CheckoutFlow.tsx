@@ -294,7 +294,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
   const relayPhoneProblem = (isRelay || isPickup) && !isValidGhanaPhone(formatGhanaPhone(details.phone))
     ? isPickup
       ? 'Pickup needs a Ghana phone number for your pickup code. Tap Back and update your phone.'
-      : 'Accra delivery needs a Ghana phone number for the rider. Tap Back and update your phone.'
+      : 'Relay delivery needs a Ghana phone number for the rider. Tap Back and update your phone.'
     : '';
 
   const validateDetails = (): Errors => {
@@ -619,8 +619,8 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       <RelayBadge size={36} />
                       <span className={styles.modeBadge}><LightningIcon size={11} /> Fastest</span>
                     </span>
-                    <strong>Accra</strong>
-                    <small>{RELAY_STANDARD_TIME}{relayCatalog.fromPrice ? ` · from ${formatCurrency(relayCatalog.fromPrice).replace(/\.00$/, '')}` : ''}</small>
+                    <strong>Relay</strong>
+                    <small>Accra only · {RELAY_STANDARD_TIME}{relayCatalog.fromPrice ? ` · from ${formatCurrency(relayCatalog.fromPrice).replace(/\.00$/, '')}` : ''}</small>
                   </button>
                 )}
                 {pickupEnabled && (
@@ -651,8 +651,8 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                     <span className={styles.modeTop}>
                       <span aria-hidden="true" className={styles.modeIcon}><MapPinIcon size={18} /></span>
                     </span>
-                    <strong>Other delivery</strong>
-                    <small>Our listed places and regional options</small>
+                    <strong>Accra delivery</strong>
+                    <small>Our listed places in Accra</small>
                   </button>
                 )}
                 <button

@@ -564,12 +564,14 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
   // ══════════════════════════════════════════════════════════════
   if (created) {
     const order = created.order;
+    const awaitingPhonePayment = isPhonePayment(order.paymentReference) && order.paymentStatus !== 'paid';
+    const phonePaid = isPhonePayment(order.paymentReference) && order.paymentStatus === 'paid';
 
     return (
       <div className={styles.modalOverlay}>
         <div className={`${styles.modalContent} ${styles.orderModal}`}>
           <div className={styles.modalHeader}>
-            <h3 className={styles.modalTitle}>Order Created</h3>
+            <h3 className={styles.modalTitle}>{awaitingPhonePayment ? 'Order Saved · Awaiting Payment' : phonePaid ? 'Payment Received · Order Saved' : 'Order Created'}</h3>
             <button className={styles.closeButton} onClick={onClose} type="button">
               &times;
             </button>
@@ -587,7 +589,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               {order.customerName} &middot; {order.customerPhone}
               <br />
               {order.totalQuantity} item{order.totalQuantity === 1 ? '' : 's'} &middot;{' '}
-              {order.paymentStatus === 'paid' ? 'Paid' : 'Not paid yet'}
+              {order.paymentStatus === 'paid' ? 'Paid' : awaitingPhonePayment ? 'Waiting for the customer to approve' : 'Not paid yet'}
               {created.duplicate && (
                 <>
                   <br />
@@ -625,7 +627,9 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
               )}
             </div>
 
-            {created.paymentMessage && <p role="status">{created.paymentMessage}</p>}
+            {awaitingPhonePayment && <p role="status">The order is already saved. When the customer approves, it is marked paid automatically — there is nothing to create or request again.</p>}
+            {phonePaid && <p role="status">✓ Payment confirmed. The order is complete; no further action is needed.</p>}
+            {created.paymentMessage && !phonePaid && <p role="status">{created.paymentMessage}</p>}
             {isPhonePayment(order.paymentReference) && <PhonePayment order={order} onUpdated={(updated) => {
               setCreated({ ...created, order: updated });
               onSmsUpdated(updated);

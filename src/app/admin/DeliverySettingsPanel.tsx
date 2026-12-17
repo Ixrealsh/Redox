@@ -213,9 +213,9 @@ export function DeliverySettingsPanel() {
 
           <div className={styles.optionCard}>
             <div>
-              <strong>Other delivery</strong>
+              <strong>Accra delivery</strong>
               <p>
-                Show the shop&apos;s listed places and regional delivery options at checkout. Turn this on when you are ready to accept them.
+                Show the shop&apos;s listed Accra places at checkout. Turn this on when you are ready to accept them.
                 When it is off, customers see Relay Dispatch and the GH₵10 Outside Accra station option only.
               </p>
             </div>
@@ -225,7 +225,7 @@ export function DeliverySettingsPanel() {
               disabled={busyId === 'other-delivery'}
               onClick={() => persist(
                 { ...settings, otherDeliveryEnabled: !settings.otherDeliveryEnabled },
-                settings.otherDeliveryEnabled ? 'Other delivery is now hidden from checkout.' : 'Other delivery is now available at checkout.',
+                settings.otherDeliveryEnabled ? 'Accra delivery is now hidden from checkout.' : 'Accra delivery is now available at checkout.',
                 'other-delivery'
               )}
               type="button"

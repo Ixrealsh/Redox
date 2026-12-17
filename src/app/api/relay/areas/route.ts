@@ -38,6 +38,6 @@ export async function GET(request: Request) {
     });
   } catch (error) {
     console.error('[relay] Could not load Accra areas:', error);
-    return NextResponse.json({ error: 'Accra delivery is busy right now. Try again in a moment.' }, { status: 503 });
+    return NextResponse.json({ error: 'Relay delivery is busy right now. Try again in a moment.' }, { status: 503 });
   }
 }

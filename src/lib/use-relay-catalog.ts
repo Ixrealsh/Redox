@@ -47,7 +47,7 @@ function load(force = false): Promise<CatalogData> {
       const data = await response.json().catch(() => null);
       if (!response.ok || !Array.isArray(data?.areas)) {
         if (response.status === 404) cached = null;
-        throw new CatalogError(data?.error || 'Accra delivery is busy right now.', response.status);
+        throw new CatalogError(data?.error || 'Relay delivery is busy right now.', response.status);
       }
       const clean: CatalogData = {
         areas: data.areas,
@@ -84,7 +84,7 @@ export function useRelayCatalog(enabled: boolean): RelayCatalogState {
           setUnavailable(true);
           return;
         }
-        setError(caught instanceof Error ? caught.message : 'Accra delivery is busy right now.');
+        setError(caught instanceof Error ? caught.message : 'Relay delivery is busy right now.');
       });
     return () => { cancelled = true; };
   }, [enabled, attempt]);

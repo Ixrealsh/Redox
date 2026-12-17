@@ -79,7 +79,7 @@ export async function quoteDeliveryForCheckout(
       method: 'none',
       fee: 0,
       shippingCity: input.shippingCity,
-      error: 'Other delivery is turned off. Choose Relay Dispatch or outside Accra station delivery.'
+      error: 'Accra delivery is turned off. Choose Relay Dispatch or outside Accra station delivery.'
     };
   }
 
@@ -101,7 +101,7 @@ export async function quoteDeliveryForCheckout(
     return fail('Accra rider delivery is off right now. Please choose another delivery option.', 409, 'relay_unavailable');
   }
   if (!isValidGhanaPhone(formatGhanaPhone(input.customerPhone))) {
-    return fail('Accra delivery needs a Ghana phone number for the rider. Please update your phone number.');
+    return fail('Relay delivery needs a Ghana phone number for the rider. Please update your phone number.');
   }
   const urgent = input.deliveryMethod === 'urgent';
   if (urgent && !settings.relay.urgent) {
@@ -144,7 +144,7 @@ export async function quoteDeliveryForCheckout(
       return fail(error.message);
     }
     console.error('[relay] Checkout quote failed:', error);
-    return fail('Accra delivery is busy right now. Try again in a moment, or choose another delivery option.', 503);
+    return fail('Relay delivery is busy right now. Try again in a moment, or choose another delivery option.', 503);
   }
 }
 

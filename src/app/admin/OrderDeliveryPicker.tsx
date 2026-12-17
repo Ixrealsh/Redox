@@ -73,7 +73,7 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
       : form.mode === 'relay' && !relayEnabled ? 'Relay is unavailable. Choose another delivery option.'
         : form.mode === 'relay' && catalog.loading ? 'Loading Relay areas…'
           : form.mode === 'relay' && catalog.error ? catalog.error
-            : form.mode === 'standard' && !settings.otherDeliveryEnabled ? 'Other delivery is turned off. Choose another option.'
+            : form.mode === 'standard' && !settings.otherDeliveryEnabled ? 'Accra delivery is turned off. Choose another option.'
               : form.mode === 'standard' && !regionMode && !location ? 'Choose a delivery place.'
                 : form.mode === 'standard' && quote.error ? quote.error
                   : !validation.success ? validation.error.issues[0].message : '';
@@ -96,8 +96,8 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
 export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnType<typeof useOrderDelivery>; paidNow: boolean }) {
   const { form, settings, loading, catalog, relayEnabled, regionMode, location, quote, update, switchMode } = delivery;
   const choices = [
-    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: `Rider across Accra, ${RELAY_STANDARD_TIME.toLowerCase()}` }] : []),
-    ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Other delivery', detail: 'Listed places and regional options' }] : []),
+    ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: `Accra only · rider, ${RELAY_STANDARD_TIME.toLowerCase()}` }] : []),
+    ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Accra delivery', detail: 'Listed places across Accra' }] : []),
     { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` },
     { mode: 'pickup' as const, label: 'Customer collection', detail: 'Collected in person · no delivery fee' }
   ];
