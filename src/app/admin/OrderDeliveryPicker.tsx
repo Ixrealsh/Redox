@@ -27,7 +27,7 @@ interface DeliveryForm {
 }
 
 const emptyDelivery: DeliveryForm = {
-  mode: '', locationId: '', unlisted: false, region: '', address: '', station: '',
+  mode: 'pickup', locationId: '', unlisted: false, region: '', address: '', station: '',
   speed: 'standard', relayOption: null, relayLandmark: null, relayDigital: ''
 };
 
@@ -96,15 +96,14 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
 export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnType<typeof useOrderDelivery>; paidNow: boolean }) {
   const { form, settings, loading, catalog, relayEnabled, regionMode, location, quote, update, switchMode } = delivery;
   const choices = [
+    { mode: 'pickup' as const, label: 'Collect in person', detail: 'No delivery fee' },
     ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: `Accra only · rider, ${RELAY_STANDARD_TIME.toLowerCase()}` }] : []),
     ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Accra delivery', detail: 'Listed places across Accra' }] : []),
-    { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` },
-    { mode: 'pickup' as const, label: 'Customer collection', detail: 'Collected in person · no delivery fee' }
+    { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` }
   ];
 
   return (
     <div className={styles.picker}>
-      <p className={styles.infoNote}>Choose how this customer will receive the order. For delivery, enter the recipient’s name, phone number and destination.</p>
       {loading && <p role="status">Loading delivery options…</p>}
       <div aria-label="Order delivery method" className={adminStyles.options} role="radiogroup">
         {choices.map((choice) => (
@@ -148,7 +147,7 @@ export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnTyp
           </div>
         </>
       )}
-      {form.mode === 'pickup' && <p className={styles.infoNote}>The customer collects the order in person. No rider will be booked.</p>}
+      {form.mode === 'pickup' && <p className={styles.infoNote}>The customer takes it with them. No rider, no delivery fee.</p>}
     </div>
   );
 }

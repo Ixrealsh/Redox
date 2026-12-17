@@ -668,7 +668,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     <div className={styles.modalOverlay}>
       <div className={`${styles.modalContent} ${styles.orderModal}`}>
         <div className={styles.modalHeader}>
-            <h3 className={styles.modalTitle}>{initialOrder ? `Edit Order #RD-${initialOrder.id}` : 'New Order · In Person'}</h3>
+            <h3 className={styles.modalTitle}>{initialOrder ? `Edit Order #RD-${initialOrder.id}` : 'New order'}</h3>
           <button className={styles.closeButton} onClick={requestClose} type="button">
             &times;
           </button>
@@ -684,7 +684,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
 
           {/* ── 1. Products ───────────────────────────────── */}
           <div>
-            <p className={styles.orderBlockTitle}>1 · Add items</p>
+            <p className={styles.orderBlockTitle}>1 · Add items{lines.length > 0 && <span className={styles.stepDone}> ✓</span>}</p>
 
             <input
               aria-label="Search products"
@@ -835,7 +835,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
           {/* ── 2. Basket ─────────────────────────────────── */}
           <div>
             <p className={styles.orderBlockTitle}>
-              2 · Order{totalQuantity > 0 ? ` · ${totalQuantity} item${totalQuantity === 1 ? '' : 's'}` : ''}
+              Order{totalQuantity > 0 ? ` · ${totalQuantity} item${totalQuantity === 1 ? '' : 's'}` : ''}
             </p>
 
             <div className={styles.basket}>
@@ -891,13 +891,178 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 ))
               )}
             </div>
+          </div>
 
+          {/* ── 3. Customer ───────────────────────────────── */}
+          <div>
+            <p className={styles.orderBlockTitle}>2 · Customer{phoneValid && <span className={styles.stepDone}> ✓</span>}</p>
+
+            <div className={styles.formGrid}>
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>Name <span className={styles.optionalTag}>optional</span></label>
+                <input
+                  className={styles.input}
+                  onChange={(event) => setCustomerName(event.target.value)}
+                  placeholder="e.g. Musli Sabur"
+                  type="text"
+                  value={customerName}
+                />
+              </div>
+
+              <div className={styles.field}>
+                <label className={styles.fieldLabel}>Phone</label>
+                <input
+                  className={styles.input}
+                  inputMode="tel"
+                  onChange={(event) => {
+                    setCustomerPhone(event.target.value);
+                    if (!isValidGhanaPhone(formatGhanaPhone(event.target.value))) setSendSmsNow(false);
+                  }}
+                  placeholder="024 XXX XXXX"
+                  type="tel"
+                  value={customerPhone}
+                />
+                {phoneTouched && (
+                  <p className={`${styles.hint} ${phoneValid ? styles.hintOk : styles.hintWarn}`}>
+                    {phoneValid
+                      ? initialOrder ? `Valid number: ${msisdn}. Use Edit phone / SMS in Orders to send a text.` : sendSmsNow ? `✓ SMS will be sent to ${msisdn}` : `Number saved for SMS later: ${msisdn}`
+                      : 'Check the Ghanaian number or leave it blank.'}
+                  </p>
+                )}
+              </div>
+
+              {!initialOrder && phoneValid && (
+                <label className={`${styles.smsCheck} ${styles.formGridFull}`}>
+                  <input checked={sendSmsNow} onChange={(event) => setSendSmsNow(event.target.checked)} type="checkbox" />
+                  <span>{requestMomo ? 'Text a confirmation after payment' : 'Text the customer a confirmation now'}</span>
+                </label>
+              )}
+
+              {initialOrder && (
+                <>
+                  <div className={styles.field}>
+                    <label className={styles.fieldLabel}>Region / delivery place</label>
+                    <select
+                      className={styles.select}
+                      onChange={(event) => setShippingCity(event.target.value)}
+                      value={shippingCity}
+                    >
+                      <option value="">Select a region</option>
+                      {shippingCity && !(GHANA_REGIONS as readonly string[]).includes(shippingCity) && <option value={shippingCity}>{shippingCity}</option>}
+                      {GHANA_REGIONS.map((region) => (
+                        <option key={region} value={region}>
+                          {region} Region
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className={`${styles.field} ${styles.formGridFull}`}>
+                    <label className={styles.fieldLabel}>Delivery or collection address</label>
+                    <input
+                      className={styles.input}
+                      onChange={(event) => setShippingAddress(event.target.value)}
+                      placeholder="House No., Street, Area or collection location"
+                      type="text"
+                      value={shippingAddress}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <p className={styles.orderBlockTitle}>3 · How they get it{!initialOrder && !delivery.problem && <span className={styles.stepDone}> ✓</span>}</p>
+            {initialOrder ? (
+              <p className={styles.hint}>
+                {describeDelivery(initialOrder.deliveryMethod || 'none', deliveryFee, { urgent: initialOrder.relay?.urgent }).label}
+                {' · '}{formatCurrency(deliveryFee)}. The saved delivery option and charge are retained.
+              </p>
+            ) : <OrderDeliveryPicker delivery={delivery} paidNow={paidNow} />}
+          </div>
+
+          {/* ── Payment ────────────────────────────────── */}
+          <div>
+            <p className={styles.orderBlockTitle}>4 · Payment</p>
+
+            {initialOrder && <p className={styles.hint}>Payment status is managed with Mark paid / Mark unpaid in the Orders table.</p>}
+            <div className={styles.segmented}>
+              <button
+                className={`${styles.segment} ${paidNow ? styles.segmentActivePaid : ''}`}
+                disabled={Boolean(initialOrder)}
+                onClick={() => { setPaidNow(true); setRequestMomo(false); setConfirmedPayment(''); }}
+                type="button"
+              >
+                Paid already
+              </button>
+              <button
+                className={`${styles.segment} ${!paidNow && !requestMomo ? styles.segmentActive : ''}`}
+                disabled={Boolean(initialOrder)}
+                onClick={() => { setPaidNow(false); setRequestMomo(false); setConfirmedPayment(''); }}
+                type="button"
+              >
+                Pay later
+              </button>
+              {!initialOrder && <button className={`${styles.segment} ${requestMomo ? styles.segmentActive : ''}`}
+                onClick={() => { setPaidNow(false); setRequestMomo(true); setConfirmedPayment(''); }} type="button">
+                Ask for MoMo
+              </button>}
+            </div>
+
+            {initialOrder ? (
+              <p className={styles.hint}>Recorded payment method: {initialOrder.paymentMethod}</p>
+            ) : requestMomo ? (
+              <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                <label className={styles.fieldLabel}>Customer network
+                  <select className={styles.input} value={momoProvider} onChange={e => setMomoProvider(e.target.value as 'mtn' | 'atl' | 'vod')}>
+                    <option value="mtn">MTN</option><option value="atl">ATMoney</option><option value="vod">Telecel</option>
+                  </select>
+                </label>
+                <p className={styles.hint}>We’ll send {formatCurrency(total)} to {phoneValid ? `+${msisdn}` : 'the phone number above'}. The customer approves on their own phone — never ask for their PIN.</p>
+                <label className={styles.hint}><input type="checkbox" checked={paymentConsented} onChange={e => setConfirmedPayment(e.target.checked ? paymentDetails : '')} /> Customer agrees to this total, phone number and network.</label>
+              </div>
+            ) : paidNow ? (
+              <div className={styles.segmented} style={{ marginTop: '8px' }}>
+                {(
+                  [
+                    ['CASH', 'Cash'],
+                    ['MOMO', 'MoMo'],
+                    ['BANK', 'Bank']
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    className={`${styles.segment} ${
+                      paymentMethod === value ? styles.segmentActive : ''
+                    }`}
+                    key={value}
+                    onClick={() => setPaymentMethod(value)}
+                    type="button"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className={`${styles.hint} ${styles.hintWarn}`}>
+                Saved as unpaid — they pay later or on delivery.
+              </p>
+            )}
+          </div>
+
+          {/* ── Optional extras ───────────────────────────── */}
+          <details className={styles.moreOptions} open={validExtras.length > 0 || Boolean(discountValue.trim()) || Boolean(note.trim()) || Boolean(customerEmail.trim())}>
+            <summary>
+              More options
+              <span>Printing &amp; extras · discount · note · email</span>
+            </summary>
+            <div className={styles.moreBody}>
             {/* ── Extra charges ───────────────────────────── */}
             <p className={styles.orderBlockTitle}>Extra charges{extrasTotal > 0 ? ` · ${formatCurrency(extrasTotal)}` : ''}</p>
             <div className={styles.basket}>
               {extras.length === 0 ? (
                 <p className={styles.basketEmpty}>
-                  Printing, customisation or embroidery. Delivery is selected separately below.
+                  Printing, customisation or embroidery. Add only what applies.
                 </p>
               ) : (
                 extras.map((extra) => (
@@ -959,59 +1124,8 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 {incompleteExtras === 1 ? 'it is' : 'they are'} not counted in the total.
               </p>
             )}
-          </div>
 
-          {/* ── 3. Customer ───────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>3 · Customer</p>
-
-            <div className={styles.formGrid}>
-              <div className={styles.field}>
-                <label className={styles.fieldLabel}>Full Name</label>
-                <input
-                  className={styles.input}
-                  onChange={(event) => setCustomerName(event.target.value)}
-                  placeholder="e.g. Musli Sabur"
-                  type="text"
-                  value={customerName}
-                />
-              </div>
-
-              <div className={styles.field}>
-                <label className={styles.fieldLabel}>Phone (delivery and SMS)</label>
-                <input
-                  className={styles.input}
-                  inputMode="tel"
-                  onChange={(event) => {
-                    setCustomerPhone(event.target.value);
-                    if (!isValidGhanaPhone(formatGhanaPhone(event.target.value))) setSendSmsNow(false);
-                  }}
-                  placeholder="024 XXX XXXX"
-                  type="tel"
-                  value={customerPhone}
-                />
-                {phoneTouched && (
-                  <p className={`${styles.hint} ${phoneValid ? styles.hintOk : styles.hintWarn}`}>
-                    {phoneValid
-                      ? initialOrder ? `Valid number: ${msisdn}. Use Edit phone / SMS in Orders to send a text.` : sendSmsNow ? `✓ SMS will be sent to ${msisdn}` : `Number saved for SMS later: ${msisdn}`
-                      : 'Check the Ghanaian number or leave it blank.'}
-                  </p>
-                )}
-              </div>
-
-              {!initialOrder && <fieldset className={`${styles.smsTiming} ${styles.formGridFull}`}>
-                <legend>Confirmation SMS</legend>
-                <label className={styles.smsTimingOption}>
-                  <input checked={sendSmsNow} disabled={!phoneValid} name="create-order-sms" onChange={() => setSendSmsNow(true)} type="radio" />
-                  <span><strong>{requestMomo ? 'Send after payment' : 'Send now'}</strong><small>{requestMomo ? 'Text the customer after Paystack confirms payment.' : 'Text the customer after the order is saved.'}</small></span>
-                </label>
-                <label className={styles.smsTimingOption}>
-                  <input checked={!sendSmsNow} name="create-order-sms" onChange={() => setSendSmsNow(false)} type="radio" />
-                  <span><strong>Send later</strong><small>Save the order now. Edit the number and send from Orders when ready.</small></span>
-                </label>
-              </fieldset>}
-
-              <div className={styles.field}>
+              <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
                 <label className={styles.fieldLabel}>Email (optional)</label>
                 <input
                   className={styles.input}
@@ -1022,117 +1136,6 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 />
               </div>
 
-              {initialOrder && (
-                <>
-                  <div className={styles.field}>
-                    <label className={styles.fieldLabel}>Region / delivery place</label>
-                    <select
-                      className={styles.select}
-                      onChange={(event) => setShippingCity(event.target.value)}
-                      value={shippingCity}
-                    >
-                      <option value="">Select a region</option>
-                      {shippingCity && !(GHANA_REGIONS as readonly string[]).includes(shippingCity) && <option value={shippingCity}>{shippingCity}</option>}
-                      {GHANA_REGIONS.map((region) => (
-                        <option key={region} value={region}>
-                          {region} Region
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className={`${styles.field} ${styles.formGridFull}`}>
-                    <label className={styles.fieldLabel}>Delivery or collection address</label>
-                    <input
-                      className={styles.input}
-                      onChange={(event) => setShippingAddress(event.target.value)}
-                      placeholder="House No., Street, Area or collection location"
-                      type="text"
-                      value={shippingAddress}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <p className={styles.orderBlockTitle}>4 · Delivery</p>
-            {initialOrder ? (
-              <p className={styles.hint}>
-                {describeDelivery(initialOrder.deliveryMethod || 'none', deliveryFee, { urgent: initialOrder.relay?.urgent }).label}
-                {' · '}{formatCurrency(deliveryFee)}. The saved delivery option and charge are retained.
-              </p>
-            ) : <OrderDeliveryPicker delivery={delivery} paidNow={paidNow} />}
-          </div>
-
-          {/* ── 4. Payment ────────────────────────────────── */}
-          <div>
-            <p className={styles.orderBlockTitle}>5 · Payment</p>
-
-            {initialOrder && <p className={styles.hint}>Payment status is managed with Mark paid / Mark unpaid in the Orders table.</p>}
-            <div className={styles.segmented}>
-              <button
-                className={`${styles.segment} ${paidNow ? styles.segmentActivePaid : ''}`}
-                disabled={Boolean(initialOrder)}
-                onClick={() => { setPaidNow(true); setRequestMomo(false); setConfirmedPayment(''); }}
-                type="button"
-              >
-                Already paid
-              </button>
-              <button
-                className={`${styles.segment} ${!paidNow && !requestMomo ? styles.segmentActive : ''}`}
-                disabled={Boolean(initialOrder)}
-                onClick={() => { setPaidNow(false); setRequestMomo(false); setConfirmedPayment(''); }}
-                type="button"
-              >
-                Pay later
-              </button>
-              {!initialOrder && <button className={`${styles.segment} ${requestMomo ? styles.segmentActive : ''}`}
-                onClick={() => { setPaidNow(false); setRequestMomo(true); setConfirmedPayment(''); }} type="button">
-                Request MoMo payment
-              </button>}
-            </div>
-
-            {initialOrder ? (
-              <p className={styles.hint}>Recorded payment method: {initialOrder.paymentMethod}</p>
-            ) : requestMomo ? (
-              <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
-                <label className={styles.fieldLabel}>Customer network
-                  <select className={styles.input} value={momoProvider} onChange={e => setMomoProvider(e.target.value as 'mtn' | 'atl' | 'vod')}>
-                    <option value="mtn">MTN</option><option value="atl">ATMoney</option><option value="vod">Telecel</option>
-                  </select>
-                </label>
-                <p className={styles.hint}>Submit this order to send {formatCurrency(total)} to {phoneValid ? `+${msisdn}` : 'the customer’s Mobile Money phone'}. The customer approves on their own phone. Never collect their PIN or OTP.</p>
-                <p className={styles.hint}>Email is optional. If left blank, Paystack’s email receipt goes to the store’s admin email.</p>
-                <label className={styles.hint}><input type="checkbox" checked={paymentConsented} onChange={e => setConfirmedPayment(e.target.checked ? paymentDetails : '')} /> Customer agrees to this total, phone number and network.</label>
-              </div>
-            ) : paidNow ? (
-              <div className={styles.segmented} style={{ marginTop: '8px' }}>
-                {(
-                  [
-                    ['CASH', 'Cash'],
-                    ['MOMO', 'MoMo already received'],
-                    ['BANK', 'Bank transfer']
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    className={`${styles.segment} ${
-                      paymentMethod === value ? styles.segmentActive : ''
-                    }`}
-                    key={value}
-                    onClick={() => setPaymentMethod(value)}
-                    type="button"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className={`${styles.hint} ${styles.hintWarn}`}>
-                Record an unpaid order for payment later or cash on delivery.
-              </p>
-            )}
 
             <p className={styles.orderBlockTitle}>Discount and note</p>
             <div className={styles.field} style={{ marginTop: 'var(--space-4)' }}>
@@ -1182,7 +1185,9 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
                 value={note}
               />
             </div>
-          </div>
+
+            </div>
+          </details>
 
           {/* ── Totals ────────────────────────────────────── */}
           <div className={styles.totalsBox}>
