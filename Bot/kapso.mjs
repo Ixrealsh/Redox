@@ -1,0 +1,504 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { customerReply } from './whatsapp.mjs';
+import { KapsoError, markRead as kapsoMarkRead, phoneNumberIds, plainText, sendMessage, splitText } from './kapso-api.mjs';
+import { describeError } from './errors.mjs';
+import { humanize, DEFAULT_AWAY } from './voice.mjs';
+import { summarizeChat } from './assistant.mjs';
+
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+const RECEIVED = 'whatsapp.message.received';
+const SENT = 'whatsapp.message.sent';
+const FAILED = 'whatsapp.message.failed';
+const digits = /^\d{7,15}$/;
+const RESUME = /^\/?(?:resume|bot|start bot)[.!]?$/i;
+const onlyDigits = value => String(value ?? '').replace(/\D/g, '');
+export const maskPhone = phone => String(phone || '').replace(/\d(?=\d{4})/g, '•');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Back-compatible helper: one text from the first configured number.
+export async function sendText(env, to, text, fetcher = fetch) {
+  return sendMessage(env, phoneNumberIds(env)[0], to, text, fetcher);
+}
+
+const MEDIA_WORD = { image: 'photo', video: 'video', document: 'document', audio: 'voice note', voice: 'voice note' };
+
+// What the shopper sent, as text the assistant understands, plus useful extras.
+export function inboundContent(m) {
+  const type = m?.type;
+  if (type === 'text') return { text: m.text?.body?.trim() };
+  if (type === 'interactive') {
+    const r = m.interactive?.button_reply || m.interactive?.list_reply;
+    return { text: r?.title?.trim(), buttonId: r?.id };
+  }
+  if (type === 'button') return { text: m.button?.text?.trim(), buttonId: m.button?.payload };
+  if (type === 'audio' || type === 'voice') {
+    const t = m.kapso?.transcript;
+    const said = typeof t === 'string' ? t : t?.text;
+    // Kapso marks transcripts under 0.4 confidence as unreliable.
+    if (said?.trim() && !(Number(t?.confidence) < 0.4)) return { text: said.trim(), voice: true };
+    return { media: 'voice note' };
+  }
+  if (['image', 'video', 'document'].includes(type)) {
+    const caption = String(m[type]?.caption || m.kapso?.message_type_data?.caption || '').trim();
+    return caption ? { text: caption, media: MEDIA_WORD[type] } : { media: MEDIA_WORD[type] };
+  }
+  if (type === 'location') {
+    const l = m.location || {};
+    const place = [l.name, l.address].filter(Boolean).join(', ');
+    return { text: place ? `My location: ${place}` : 'My location pin', location: { latitude: l.latitude, longitude: l.longitude, name: l.name, address: l.address } };
+  }
+  if (type === 'contacts') return { media: 'contact card' };
+  if (['reaction', 'sticker', 'unsupported', 'system', 'ephemeral', 'order'].includes(type)) return {};
+  const content = m.kapso?.content;
+  return typeof content === 'string' && content.trim() ? { text: content.trim() } : {};
+}
+
+const ALERT_HEAD = {
+  human: '🔔 ADMIN NEEDED: a customer asked for a person',
+  attention: '🔔 ADMIN NEEDED: the bot is asking you to attend to a customer',
+  order: '🛒 ADMIN NEEDED: an order is ready for you to finish',
+  unsupported: '🔔 ADMIN NEEDED: the bot is asking you to attend to a customer',
+  reminder: '⏰ STILL WAITING: no admin has answered this customer yet',
+  message: '💬 New WhatsApp message (you are handling this chat)',
+  off: '💬 New WhatsApp message (the WhatsApp bot is OFF)',
+  failed: '⚠️ A WhatsApp reply was not delivered',
+  ai: '⚠️ AI unavailable, the customer got a fallback answer',
+};
+const ATTENTION_KINDS = new Set(['human', 'attention', 'order', 'unsupported']);
+
+export function alertText(kind, phone, s = {}, detail = '') {
+  const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
+  const recent = ['message', 'off'].includes(kind) ? [] : (s.history || []).slice(-6).map(m => `${m.role === 'user' ? 'Customer' : 'Shop'}: ${String(m.content).slice(0, 300)}`);
+  return [
+    `${ALERT_HEAD[kind] || ALERT_HEAD.human}\nWhatsApp ${who}`,
+    detail,
+    recent.length ? 'Recent:\n' + recent.join('\n') : '',
+    kind === 'order' ? `Open it with /wa ${phone}, then /draft to prepare the order.` : '',
+    s.questionId && ATTENTION_KINDS.has(kind) ? `Training question #${s.questionId}: your reply can be saved so the bot answers it next time.` : '',
+    `Reply to this message to answer on WhatsApp. /wabot ${phone} hands the chat back to the bot.`,
+  ].filter(Boolean).join('\n\n');
+}
+
+export function openKapso(config, env = process.env, {
+  answer = customerReply,
+  send = (vars, to, message, phoneNumberId) => sendMessage(vars, phoneNumberId, to, message),
+  markRead = (vars, phoneNumberId, messageId) => kapsoMarkRead(vars, phoneNumberId, messageId),
+  notify = async () => {},
+  now = Date.now,
+  debounceMs = Number(env.KAPSO_DEBOUNCE_MS ?? 1500),
+  brain,
+  summarize = summarizeChat,
+  reminders = true,
+} = {}) {
+  const ids = phoneNumberIds(env);
+  const secret = env.KAPSO_WEBHOOK_SECRET;
+  if (!env.KAPSO_API_KEY || !ids.length || !ids.every(id => /^\d+$/.test(id)) || !(secret?.length >= 32) || !(config.botSecret?.length >= 32))
+    throw Error('Check KAPSO_API_KEY, KAPSO_PHONE_NUMBER_ID (digits, comma separated for several), KAPSO_WEBHOOK_SECRET (32+ characters) and STORE_BOT_SECRET.');
+  const memory = Math.max(1, Number(env.KAPSO_MEMORY_DAYS || 7)) * DAY;
+  const handback = Math.max(1, Number(env.KAPSO_HANDOFF_HOURS || 12)) * HOUR;
+  const allow = String(env.KAPSO_TEST_FROM || '').split(',').map(onlyDigits).filter(Boolean);
+  if (allow.some(n => !digits.test(n))) throw Error('KAPSO_TEST_FROM must use country code and digits only.');
+  const allowed = from => !allow.length || allow.includes(from);
+
+  const file = env.KAPSO_STATE_FILE || './data/whatsapp.sqlite';
+  if (env.RENDER && file !== ':memory:' && !resolve(file).startsWith('/var/data/')) throw Error('Set KAPSO_STATE_FILE=/var/data/whatsapp.sqlite on a persistent disk.');
+  if (file !== ':memory:') mkdirSync(dirname(resolve(file)), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, sender TEXT, stamp INTEGER, text TEXT, state TEXT);
+    CREATE TABLE IF NOT EXISTS chats (sender TEXT PRIMARY KEY, updated INTEGER, data TEXT);
+    CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, sender TEXT, stamp INTEGER);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);`);
+  for (const column of ['wamid TEXT', 'extra TEXT', 'arrived INTEGER']) {
+    try { db.exec(`ALTER TABLE inbox ADD COLUMN ${column}`); } catch { /* already added */ }
+  }
+
+  const key = (pid, from) => pid + ':' + from;
+  const parts = k => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; };
+  const load = k => {
+    const row = db.prepare('SELECT data, updated FROM chats WHERE sender=? AND updated>?').get(k, now() - memory);
+    const s = JSON.parse(row?.data || '{}');
+    // After a quiet day, keep the memory (name, history) but drop half-finished questions.
+    if (row && row.updated <= now() - DAY) for (const f of ['choices', 'choice', 'extra', 'askTown', 'tracking', 'review']) delete s[f];
+    return s;
+  };
+  const save = (k, s) => db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(k, now(), JSON.stringify(s));
+  const setState = (id, state) => db.prepare("UPDATE inbox SET state=?, text='' WHERE id=?").run(state, id);
+  const setMeta = (k, v) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(k, JSON.stringify(v));
+  const getMeta = k => { const v = db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value; return v ? JSON.parse(v) : undefined; };
+  const ours = id => !!db.prepare('SELECT 1 FROM outbox WHERE id=?').get(String(id));
+  const remember = (id, k) => { if (id) db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?,?)').run(String(id), k, now()); };
+  const find = phone => {
+    const row = db.prepare(`SELECT sender FROM chats WHERE sender IN (${ids.map(() => '?').join(',')}) AND updated>? ORDER BY updated DESC LIMIT 1`)
+      .get(...ids.map(id => key(id, phone)), now() - memory);
+    return row && { k: row.sender, pid: parts(row.sender)[0] };
+  };
+  const running = new Map();
+  let stopped = false;
+
+  async function alert(kind, phone, s, detail) {
+    try { await notify({ kind, phone, questionId: ATTENTION_KINDS.has(kind) || kind === 'reminder' ? s.questionId : undefined, text: alertText(kind, phone, s, detail) }); }
+    catch (error) { console.warn('[whatsapp] admin alert failed:', describeError(error)); }
+  }
+
+  async function sendOne(pid, to, message) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await send(env, to, message, pid); }
+      catch (error) {
+        // Only errors that prove nothing was sent are retried; a timeout could duplicate.
+        if (attempt < 2 && error instanceof KapsoError && error.retryable) { await sleep(1500 * (attempt + 1)); continue; }
+        throw error;
+      }
+    }
+  }
+
+  async function deliver(pid, to, message) {
+    const raw = typeof message === 'string' ? { text: message } : message;
+    // Every customer message sounds like a person typed it: no dashes, no markdown, smart bold.
+    const msg = { ...raw, text: humanize(raw.text) || raw.text };
+    const chunks = splitText(msg.text);
+    for (let i = 0; i < chunks.length; i++) {
+      const last = i === chunks.length - 1;
+      const part = last && (msg.buttons?.length || msg.list?.rows?.length) ? { ...msg, text: chunks[i] } : chunks[i];
+      let id;
+      try { id = await sendOne(pid, to, part); }
+      catch (error) {
+        // Interactive messages can be refused by a client or number: fall back to plain text.
+        if (typeof part === 'string' || !(error instanceof KapsoError) || error.code !== 'REQUEST') throw error;
+        id = await sendOne(pid, to, plainText(part));
+      }
+      remember(id, key(pid, to));
+    }
+  }
+
+  const mediaReply = media => `Thanks for the ${media}! I can’t open ${media === 'voice note' ? 'voice notes' : media + 's'} here. Tell me what you’re looking for (item, colour and size) and I’ll check for you, or type human and a person will take a look.`;
+
+  async function work(k) {
+    const [pid, from] = parts(k);
+    while (!stopped) {
+      const jobs = db.prepare("SELECT * FROM inbox WHERE sender=? AND state='queued' ORDER BY rowid LIMIT 20").all(k);
+      if (!jobs.length) return;
+      // People often send a burst of short messages. Wait until they pause, then answer once.
+      if (debounceMs > 0) {
+        const newest = Math.max(...jobs.map(j => j.arrived || 0));
+        const oldest = Math.min(...jobs.map(j => j.arrived || Date.now()));
+        const wait = Math.min(debounceMs - (Date.now() - newest), debounceMs * 4 - (Date.now() - oldest));
+        if (wait > 0) { await sleep(wait); continue; }
+      }
+      const live = [];
+      for (const job of jobs) {
+        if (job.stamp <= now() - DAY || !allowed(from)) setState(job.id, 'expired');
+        else live.push({ ...job, extra: JSON.parse(job.extra || '{}') });
+      }
+      if (!live.length) continue;
+      const s = load(k);
+      s.phoneNumberId = pid;
+      const name = live.findLast(j => j.extra.name)?.extra.name;
+      if (name) s.name = String(name).slice(0, 60);
+      s.lastInboundAt = Math.max(...live.map(j => j.stamp), s.lastInboundAt || 0);
+      const turns = live.map(j => ({ role: 'user', content: j.text || `[sent a ${j.extra.media || 'message'}]` }));
+      const text = live.map(j => j.text).filter(Boolean).join('\n');
+      const media = live.findLast(j => j.extra.media && !j.text)?.extra.media;
+      const resume = live.some(j => RESUME.test(j.text || ''));
+      const settings = brain ? brain.settings() : {};
+      if (s.paused && s.pausedAt && now() - s.pausedAt > handback) { s.paused = false; delete s.pauseReason; delete s.staffReplied; delete s.reminded; delete s.attentionNote; delete s.questionId; }
+      // The team switched WhatsApp off: every message goes to them; the customer hears from us once.
+      if (settings.whatsapp === 'off' && !s.paused) {
+        s.history = [...(s.history || []), ...turns].slice(-30);
+        const away = !s.awayAt || now() - s.awayAt > 6 * HOUR;
+        if (away) s.awayAt = now();
+        save(k, s);
+        for (const j of live) setState(j.id, 'paused');
+        await alert('off', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
+        if (away && !stopped) {
+          try { await deliver(pid, from, settings.away || DEFAULT_AWAY); } catch (error) { console.warn('[whatsapp] away message to', maskPhone(from), 'failed:', describeError(error)); }
+        }
+        continue;
+      }
+      if (s.paused && !resume) {
+        s.history = [...(s.history || []), ...turns].slice(-30);
+        save(k, s);
+        for (const j of live) setState(j.id, 'paused');
+        await alert('message', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
+        continue;
+      }
+      const lastWamid = live.findLast(j => j.wamid)?.wamid;
+      if (lastWamid) Promise.resolve().then(() => markRead(env, pid, lastWamid)).catch(() => {});
+      const started = Date.now();
+      const wasPaused = !!s.paused;
+      let reply;
+      let degraded;
+      if (resume) {
+        Object.assign(s, { paused: false });
+        for (const f of ['pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f];
+        reply = 'I’m back. How can I help?';
+      } else if (!text && media) {
+        reply = mediaReply(media);
+      } else if (text) {
+        // Long-term memory for this customer. A database hiccup never blocks the reply.
+        let memory;
+        if (brain) { try { memory = await brain.customer(from); } catch (error) { console.warn('[brain] memory unavailable:', describeError(error)); } }
+        try {
+          const extra = live.at(-1).extra;
+          reply = await answer({ session: s, from, text, config, buttonId: extra.buttonId, location: live.findLast(j => j.extra.location)?.extra.location, voice: extra.voice, brain, memory, settings });
+          if (memory) {
+            if (s.name && !memory.name) memory.name = s.name;
+            brain.learnFrom(memory, text, { town: s.selectedLocation?.town, items: s.draft?.items, name: s.name });
+            memory.messages += live.length;
+            memory.lastSeen = now();
+            brain.touch(from);
+          }
+          if (reply && typeof reply === 'object' && reply.degraded) degraded = reply.error || true;
+        } catch (error) {
+          console.warn('[whatsapp] answer failed for', maskPhone(from), describeError(error));
+          degraded = error;
+          reply = 'Sorry, I couldn’t check that just now. Please send it again in a moment, or type human to chat with our team.';
+        }
+      }
+      if (stopped) return;
+      // A person replying (Business app or inbox) during a slow lookup wins.
+      const current = load(k);
+      if (!resume && (current.takeoverAt || 0) >= started) {
+        current.history = [...(current.history || []), ...turns].slice(-30);
+        save(k, current);
+        for (const j of live) setState(j.id, 'paused');
+        continue;
+      }
+      if (live.some(j => j.stamp <= now() - DAY)) { for (const j of live) setState(j.id, 'expired'); continue; }
+      const message = typeof reply === 'string' ? { text: reply } : reply?.text ? reply : { text: String(reply?.reply || '') };
+      if (!message.text?.trim()) { save(k, { ...s, history: [...(s.history || []), ...turns].slice(-30) }); for (const j of live) setState(j.id, 'done'); continue; }
+      s.history = [...(s.history || []), ...turns, { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message) }].slice(-30);
+      const handoff = !!s.paused && !wasPaused;
+      if (handoff) { s.pausedAt = now(); delete s.staffReplied; delete s.reminded; }
+      save(k, s);
+      // Older turns fold into a short summary in long-term memory; recent turns stay word for word.
+      if (brain && s.history.length > 24) compact(k, from);
+      for (const j of live) setState(j.id, 'sending');
+      try {
+        await deliver(pid, from, message);
+        for (const j of live) setState(j.id, 'done');
+        if (s.needsReview) { const c = load(k); delete c.needsReview; save(k, c); }
+      } catch (error) {
+        for (const j of live) setState(j.id, 'failed');
+        const c = load(k);
+        c.needsReview = true;
+        c.lastError = error.message;
+        save(k, c);
+        setMeta('lastSendError', { at: now(), to: maskPhone(from), error: describeError(error) });
+        console.warn('[whatsapp] reply to', maskPhone(from), 'failed:', describeError(error));
+        await alert('failed', from, c, error.message);
+      }
+      if (handoff) await alert(s.pauseReason || 'human', from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+      if (degraded) {
+        const last = getMeta('lastAiAlert') || 0;
+        if (now() - last > 30 * 60000) { setMeta('lastAiAlert', now()); await alert('ai', from, s, typeof degraded === 'object' ? describeError(degraded) : ''); }
+      }
+    }
+  }
+
+  // Summarize the oldest turns into the customer's memory (one small AI call per
+  // dozen messages). If the AI is down, a plain summary of the facts is kept.
+  const compacting = new Map();
+  function compact(k, phone) {
+    if (compacting.has(k)) return;
+    const task = compactNow(k, phone).finally(() => compacting.delete(k));
+    compacting.set(k, task);
+  }
+  async function compactNow(k, phone) {
+    try {
+      const s = load(k);
+      const old = (s.history || []).slice(0, -12);
+      if (old.length < 6) return;
+      const memory = await brain.customer(phone);
+      let summary;
+      try { summary = await summarize(old, memory.summary); } catch { summary = ''; }
+      if (!summary) summary = [memory.summary, 'Asked about: ' + old.filter(m => m.role === 'user').map(m => m.content).join(' | ').slice(0, 300)].filter(Boolean).join(' ');
+      memory.summary = summary.slice(-900);
+      brain.touch(phone);
+      // Drop exactly the turns that were summarized, even if new ones arrived meanwhile.
+      const fresh = load(k);
+      let n = 0;
+      while (n < old.length && fresh.history?.[n]?.content === old[n].content) n++;
+      fresh.history = (fresh.history || []).slice(n);
+      save(k, fresh);
+    } catch (error) { console.warn('[brain] could not summarize chat:', describeError(error)); }
+  }
+
+  // A customer handed to the team and still unanswered after the reminder time: tell the admins again, once.
+  async function remind() {
+    const minutes = Number(brain?.settings().reminder ?? 10);
+    if (!(minutes > 0) || stopped) return;
+    const rows = db.prepare('SELECT sender, data FROM chats WHERE updated > ?').all(now() - DAY);
+    for (const row of rows) {
+      const s = JSON.parse(row.data);
+      if (!s.paused || s.staffReplied || s.reminded || !ATTENTION_KINDS.has(s.pauseReason) || !(now() - (s.pausedAt || now()) > minutes * 60000)) continue;
+      const [, phone] = parts(row.sender);
+      const c = load(row.sender);
+      c.reminded = true;
+      save(row.sender, c);
+      await alert('reminder', phone, c, `Waiting about ${Math.round((now() - c.pausedAt) / 60000)} minutes.${c.attentionNote ? '\n' + c.attentionNote : ''}`);
+    }
+  }
+  const reminderTimer = reminders ? setInterval(() => { remind().catch(e => console.warn('[whatsapp] reminder failed', describeError(e))); }, 60000) : undefined;
+  reminderTimer?.unref?.();
+
+  function schedule(k) {
+    if (running.has(k) || stopped) return;
+    const task = Promise.resolve().then(() => work(k)).catch(e => console.error('[whatsapp] queue error', describeError(e)))
+      .finally(() => running.delete(k));
+    running.set(k, task);
+  }
+
+  function verify(raw, header) {
+    const sig = String(header || '').trim().replace(/^sha256=/i, '');
+    if (!/^[a-f0-9]{64}$/i.test(sig)) return false;
+    return timingSafeEqual(Buffer.from(sig, 'hex'), createHmac('sha256', secret).update(raw).digest());
+  }
+
+  function handleSent(pid, m, item) {
+    if (m.kapso?.direction && m.kapso.direction !== 'outbound') return;
+    if (ours(m.id)) return;
+    const origin = String(m.kapso?.origin || '');
+    // Only a clearly human origin pauses the bot; API sends (this bot, scripts) never do.
+    const human = origin === 'business_app' || (/inbox|dashboard|manual|human|agent|app/i.test(origin) && !/cloud_api|^api$/i.test(origin));
+    if (!human) return;
+    const to = onlyDigits(m.to || item.conversation?.phone_number);
+    if (!digits.test(to) || !allowed(to)) return;
+    const k = key(pid, to);
+    if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo').changes) return;
+    const s = load(k);
+    const content = m.text?.body || m.kapso?.content;
+    if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content) }].slice(-30);
+    Object.assign(s, { paused: true, pausedAt: s.paused ? s.pausedAt : now(), pauseReason: s.paused ? s.pauseReason : 'staff', takeoverAt: Date.now(), staffReplied: true });
+    save(k, s);
+  }
+
+  function handleFailed(pid, m, item) {
+    const to = onlyDigits(m.to || m.recipient_id || item.conversation?.phone_number);
+    if (!digits.test(to)) return;
+    const k = key(pid, to);
+    if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':failed:' + m.id, k, now(), '', 'failure').changes) return;
+    const e = m.errors?.[0] || m.kapso?.error || m.kapso?.errors?.[0] || m.error || {};
+    const reason = [e.message || e.title || m.kapso?.status_reason || 'Unknown reason', e.code && `code ${e.code}`].filter(Boolean).join(', ');
+    const s = load(k);
+    Object.assign(s, { needsReview: true, lastError: reason });
+    save(k, s);
+    setMeta('lastSendError', { at: now(), to: maskPhone(to), error: reason });
+    console.warn('[whatsapp] delivery failed to', maskPhone(to), reason);
+    void alert('failed', to, s, /131047|24.?hour/i.test(reason) ? `${reason}\nThe customer has to message first (24-hour rule).` : reason);
+  }
+
+  function handleReceived(pid, m, item, stamp) {
+    if (m.kapso?.direction === 'outbound') return;
+    const from = onlyDigits(m.from || item.conversation?.phone_number);
+    if (!digits.test(from) || !allowed(from)) return;
+    const content = inboundContent(m);
+    if (!content.text && !content.media) return;
+    const extra = { ...content, name: item.conversation?.contact_name || m.profile?.name || undefined };
+    delete extra.text;
+    const k = key(pid, from);
+    const inserted = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state,wamid,extra,arrived) VALUES (?,?,?,?,?,?,?,?)')
+      .run(k + ':' + m.id, k, stamp, (content.text || '').slice(0, 4096), 'queued', String(m.id), JSON.stringify(extra), Date.now());
+    if (inserted.changes) schedule(k);
+  }
+
+  function accept(raw, headers) {
+    if (!verify(raw, headers['x-webhook-signature'])) return 401;
+    let payload;
+    try { payload = JSON.parse(raw.toString('utf8')); } catch { return 400; }
+    const event = headers['x-webhook-event'] || payload?.type || payload?.event;
+    setMeta('lastWebhook', { at: now(), event });
+    if (![RECEIVED, SENT, FAILED].includes(event)) return 200;
+    const list = payload?.batch === true ? payload.data : [payload];
+    if (!Array.isArray(list)) return 400;
+    for (const item of list) {
+      const m = item?.message;
+      const pid = String(item?.phone_number_id ?? item?.conversation?.phone_number_id ?? '');
+      if (!ids.includes(pid) || !m?.id || m.kapso?.passive) continue;
+      if (event === FAILED) { handleFailed(pid, m, item); continue; }
+      const stamp = Number(m.timestamp) * 1000;
+      if (!Number.isSafeInteger(stamp) || stamp <= now() - DAY || stamp > now() + 300000) continue;
+      if (event === SENT) handleSent(pid, m, item);
+      else handleReceived(pid, m, item, stamp);
+    }
+    db.prepare('DELETE FROM inbox WHERE stamp <= ?').run(now() - 2 * DAY);
+    db.prepare('DELETE FROM outbox WHERE stamp <= ?').run(now() - 2 * DAY);
+    db.prepare('DELETE FROM chats WHERE updated <= ?').run(now() - memory);
+    return 200;
+  }
+
+  async function webhook(req, res) {
+    try {
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of req) {
+        if ((length += chunk.length) > 1048576) { res.writeHead(413).end(); return; }
+        chunks.push(chunk);
+      }
+      const code = accept(Buffer.concat(chunks), req.headers);
+      // The setup probe sends one unsigned request on purpose; only warn for real deliveries.
+      if (code === 401 && req.headers['x-webhook-event'] !== 'kapso.probe') console.warn('[whatsapp] webhook signature rejected. KAPSO_WEBHOOK_SECRET must match the secret on the Kapso webhook.');
+      res.writeHead(code, { 'content-type': 'text/plain' }).end(code === 200 ? 'ok' : '');
+    } catch (error) {
+      console.error('[whatsapp] webhook error', describeError(error));
+      if (!res.headersSent) res.writeHead(503).end();
+    }
+  }
+
+  // Staff replies from Telegram. The bot stays quiet in this chat until handed back.
+  async function sendTo(phone, text, { pause = true } = {}) {
+    phone = onlyDigits(phone);
+    const found = find(phone);
+    if (!found) throw new Error('No recent WhatsApp chat with that number. They need to message the shop first.');
+    const s = load(found.k);
+    if (s.lastInboundAt && now() - s.lastInboundAt > DAY) {
+      throw new KapsoError('Their last message was over 24 hours ago, so WhatsApp blocks free replies until they message again.', { kind: 'WINDOW_CLOSED' });
+    }
+    await deliver(found.pid, phone, String(text));
+    const c = load(found.k);
+    c.history = [...(c.history || []), { role: 'assistant', content: String(text) }].slice(-30);
+    if (pause) Object.assign(c, { paused: true, pausedAt: c.pausedAt || now(), pauseReason: c.pauseReason || 'staff' });
+    c.staffReplied = true;
+    delete c.needsReview;
+    save(found.k, c);
+    return found.pid;
+  }
+
+  function setPaused(phone, paused) {
+    phone = onlyDigits(phone);
+    const found = find(phone);
+    if (!found) return false;
+    const s = load(found.k);
+    if (paused) Object.assign(s, { paused: true, pausedAt: now(), pauseReason: 'staff', staffReplied: true });
+    else { s.paused = false; for (const f of ['pausedAt', 'pauseReason', 'review', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f]; }
+    save(found.k, s);
+    return true;
+  }
+
+  for (const row of db.prepare("SELECT DISTINCT sender FROM inbox WHERE state='queued'").all()) {
+    if (ids.includes(parts(row.sender)[0])) schedule(row.sender);
+  }
+
+  return {
+    webhook, accept, ids,
+    chat: phone => { const f = find(onlyDigits(phone)); return f ? load(f.k) : {}; },
+    list: () => db.prepare(`SELECT sender, data FROM chats WHERE updated>? ORDER BY updated DESC LIMIT 30`).all(now() - memory)
+      .filter(r => ids.includes(parts(r.sender)[0])).map(r => ({ phone: parts(r.sender)[1], phoneNumberId: parts(r.sender)[0], session: JSON.parse(r.data) })),
+    sendTo,
+    remind,
+    resume: phone => setPaused(phone, false),
+    pause: phone => setPaused(phone, true),
+    status: () => ({
+      numbers: ids, testSenders: allow.map(maskPhone),
+      lastWebhook: getMeta('lastWebhook'), lastSendError: getMeta('lastSendError'),
+      queued: db.prepare("SELECT COUNT(*) n FROM inbox WHERE state='queued'").get().n,
+      chats: db.prepare('SELECT COUNT(*) n FROM chats WHERE updated>?').get(now() - memory).n,
+    }),
+    idle: async () => { while (running.size || compacting.size) await Promise.all([...running.values(), ...compacting.values()]); },
+    close: async () => { stopped = true; clearInterval(reminderTimer); await Promise.all(running.values()); await Promise.all(compacting.values()); db.close(); },
+  };
+}

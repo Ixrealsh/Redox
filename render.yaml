@@ -1,0 +1,66 @@
+services:
+  - type: web
+    name: redox-telegram-bot
+    runtime: node
+    plan: starter
+    rootDir: Bot
+    buildCommand: npm ci && npm test
+    startCommand: npm start
+    healthCheckPath: /health
+    numInstances: 1
+    disk:
+      name: telegram-state
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.16.0
+      - key: HOST
+        value: 0.0.0.0
+      - key: BOT_ENABLED
+        value: "true"
+      - key: BOT_STATE_FILE
+        value: /var/data/telegram-state.json
+      # Set KAPSO_ENABLED to true in the Render dashboard after adding the three
+      # Kapso secrets below. The webhook then registers itself (Bot/KAPSO.md).
+      - key: KAPSO_ENABLED
+        value: "false"
+      - key: KAPSO_STATE_FILE
+        value: /var/data/whatsapp.sqlite
+      # Neon Postgres for the bot's memory, knowledge and training (Bot/KAPSO.md, "The brain").
+      - key: DATABASE_URL
+        sync: false
+      - key: BRAIN_STATE_FILE
+        value: /var/data/brain.sqlite
+      - key: KAPSO_API_KEY
+        sync: false
+      - key: KAPSO_PHONE_NUMBER_ID
+        sync: false
+      - key: KAPSO_WEBHOOK_SECRET
+        sync: false
+      - key: STORE_URL
+        sync: false
+      - key: STORE_INTEGRATION_SECRET
+        sync: false
+      - key: STORE_BOT_SECRET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ADMIN_IDS
+        sync: false
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL
+        value: gemini-3.8-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_BACKUP_API_KEY
+        sync: false
+      - key: MODELFLARE_MODEL
+        value: deepseek-v4.1-flash
+      - key: MODELFLARE_API_KEY
+        sync: false
+      - key: AI_PREFERRED
+        value: modelflare
+      - key: AI_BACKUP_MODEL
+        value: gemini-4-hydrogen

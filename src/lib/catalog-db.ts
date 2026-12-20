@@ -1542,6 +1542,21 @@ export async function deliverDueDbOrders(): Promise<number[]> {
   }
 }
 
+/** Bounded, literal name search for the authenticated merchant assistant. */
+export async function findDbOrdersByCustomerName(name: string): Promise<Order[]> {
+  if (!isDbConfigured) throw new Error('Order lookup is unavailable.');
+  await ensureOrdersSchema();
+  await deliverDueDbOrders();
+  const query = name.trim();
+  const rows = await sql`
+    SELECT * FROM orders
+    WHERE position(lower(${query}) in lower(customer_name)) > 0
+    ORDER BY (lower(customer_name) = lower(${query})) DESC, created_at DESC, id DESC
+    LIMIT 6
+  `;
+  return rows.map(mapOrderRow);
+}
+
 export async function getDbOrders(): Promise<Order[]> {
   if (!isDbConfigured) {
     await deliverDueDbOrders();
@@ -2450,4 +2465,64 @@ export async function deleteDbOrder(id: number): Promise<boolean> {
     console.error('Failed to delete order from Neon Postgres:', error);
     throw error;
   }
+}
+
+// ── Bot admin views ────────────────────────────────────────────────
+// Small, targeted reads for the Telegram admin bot: the newest orders only, and
+// sales as one aggregate, instead of loading every order.
+
+export async function getDbRecentOrders(options: { limit?: number; status?: string; since?: number } = {}): Promise<Order[]> {
+  const limit = Math.min(Math.max(Math.trunc(options.limit || 10), 1), 50);
+  const since = new Date(Number.isFinite(options.since) ? Number(options.since) : 0).toISOString();
+  if (!isDbConfigured) {
+    return sandboxOrders
+      .filter((o) => (!options.status || o.status === options.status) && o.createdAt >= since)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit);
+  }
+  await ensureOrdersSchema();
+  const rows = options.status
+    ? await sql`SELECT * FROM orders WHERE status = ${options.status} AND created_at >= ${since}::timestamptz ORDER BY created_at DESC LIMIT ${limit}`
+    : await sql`SELECT * FROM orders WHERE created_at >= ${since}::timestamptz ORDER BY created_at DESC LIMIT ${limit}`;
+  return rows.map(mapOrderRow);
+}
+
+export interface OrderStats { orders: number; paidOrders: number; revenue: number; byStatus: Record<string, number> }
+
+export async function getDbOrderStats(since: number): Promise<OrderStats> {
+  const sinceIso = new Date(Number.isFinite(since) ? since : 0).toISOString();
+  if (!isDbConfigured) {
+    const created = sandboxOrders.filter((o) => o.createdAt >= sinceIso);
+    const paid = sandboxOrders.filter((o) => o.paymentStatus === 'paid' && (o.paidAt || o.createdAt) >= sinceIso);
+    const byStatus: Record<string, number> = {};
+    for (const o of created) byStatus[o.status] = (byStatus[o.status] || 0) + 1;
+    return { orders: created.length, paidOrders: paid.length, revenue: Math.round(paid.reduce((s, o) => s + Number(o.amountPaid ?? o.price), 0) * 100) / 100, byStatus };
+  }
+  await ensureOrdersSchema();
+  const [paid] = await sql`SELECT COUNT(*)::INT AS n, COALESCE(SUM(COALESCE(amount_paid, price)), 0)::FLOAT AS amount
+    FROM orders WHERE payment_status = 'paid' AND COALESCE(paid_at, created_at) >= ${sinceIso}::timestamptz`;
+  const statuses = await sql`SELECT status, COUNT(*)::INT AS n FROM orders WHERE created_at >= ${sinceIso}::timestamptz GROUP BY status`;
+  const byStatus: Record<string, number> = {};
+  let orders = 0;
+  for (const row of statuses) { byStatus[row.status] = Number(row.n); orders += Number(row.n); }
+  return { orders, paidOrders: Number(paid?.n || 0), revenue: Math.round(Number(paid?.amount || 0) * 100) / 100, byStatus };
+}
+
+/** Set one variant's stock count. Returns false when the product or variant does not exist. */
+export async function setDbVariantInventory(slug: string, color: string, size: string, inventory: number): Promise<boolean> {
+  const count = Math.max(0, Math.trunc(inventory));
+  if (!isDbConfigured) return false;
+  const rows = await sql`
+    UPDATE products AS p SET variants = (
+      SELECT jsonb_agg(
+        CASE WHEN lower(v.value->>'color') = lower(${color}) AND upper(v.value->>'size') = upper(${size}) THEN
+          jsonb_set(jsonb_set(v.value, '{inventory}', to_jsonb(${count}::INTEGER)), '{stockStatus}',
+            to_jsonb(CASE WHEN ${count}::INTEGER > 0 THEN 'in_stock' ELSE 'out_of_stock' END))
+        ELSE v.value END ORDER BY v.position)
+      FROM jsonb_array_elements(p.variants) WITH ORDINALITY AS v(value, position))
+    WHERE p.slug = ${slug} AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p.variants) AS v(value)
+      WHERE lower(v.value->>'color') = lower(${color}) AND upper(v.value->>'size') = upper(${size}))
+    RETURNING p.slug`;
+  return rows.length > 0;
 }

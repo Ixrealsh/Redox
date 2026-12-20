@@ -1,0 +1,110 @@
+import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import { searchStore } from './store-client.mjs';
+import { startTelegram } from './telegram.mjs';
+import { configuredModels } from './ai-provider.mjs';
+import { describeError, logError } from './errors.mjs';
+import { ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
+import { openBrain } from './brain.mjs';
+
+const config = { storeUrl: process.env.STORE_URL, storeSecret: process.env.STORE_INTEGRATION_SECRET, botSecret: process.env.STORE_BOT_SECRET };
+const accessSecret = process.env.BOT_ACCESS_SECRET;
+if (!config.storeUrl || !config.storeSecret || config.storeSecret.length < 32) throw new Error('Set STORE_URL and STORE_INTEGRATION_SECRET (at least 32 characters).');
+const target = new URL(config.storeUrl);
+if (process.env.RENDER && (target.protocol !== 'https:' || ['localhost', '127.0.0.1'].includes(target.hostname))) throw new Error('Render STORE_URL must be your public HTTPS website, not localhost.');
+if (process.env.RENDER && !process.env.BOT_STATE_FILE?.startsWith('/var/data/')) throw new Error('Mount a persistent disk at /var/data and set BOT_STATE_FILE=/var/data/telegram-state.json.');
+if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) throw new Error('STORE_URL must use HTTPS except on localhost');
+if (process.env.BOT_ENABLED === 'true') {
+  const provider = (process.env.AI_PROVIDER || '').toLowerCase();
+  if (!['claude', 'gemini'].includes(provider)) throw new Error('Set AI_PROVIDER=claude or AI_PROVIDER=gemini.');
+  if (provider === 'claude' && !process.env.ANTHROPIC_API_KEY) throw new Error('Set ANTHROPIC_API_KEY for Claude.');
+  if (provider === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('Set GEMINI_API_KEY for Gemini.');
+  for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_ADMIN_IDS', 'STORE_BOT_SECRET', 'AI_MODEL']) if (!process.env[name]) throw new Error(`Set ${name} to enable Telegram.`);
+  if (!/^\d+(,\s*\d+)*$/.test(process.env.TELEGRAM_ADMIN_IDS)) throw new Error('TELEGRAM_ADMIN_IDS must contain numeric user IDs.');
+  if (config.botSecret.length < 32) throw new Error('STORE_BOT_SECRET must be at least 32 characters.');
+}
+if (process.env.KAPSO_ENABLED === 'true' && !configuredModels().length) {
+  throw new Error('WhatsApp needs an AI model. Set AI_MODEL with GEMINI_API_KEY or ANTHROPIC_API_KEY, or MODELFLARE_API_KEY.');
+}
+process.on('unhandledRejection', error => logError('unhandled', error));
+// Long-term memory, knowledge, training questions and switches (Neon Postgres or a local file).
+// If the database cannot be reached, customers are still answered, just without memory.
+let brain;
+if (process.env.BOT_ENABLED === 'true' || process.env.KAPSO_ENABLED === 'true') {
+  try {
+    brain = await openBrain(process.env);
+  } catch (error) { console.error('[brain] NOT AVAILABLE, the bot runs without memory and knowledge:', describeError(error)); }
+}
+// WhatsApp alerts go to the Telegram admins once Telegram is running.
+let notifyAdmins = async () => {};
+const whatsapp = process.env.KAPSO_ENABLED === 'true'
+  ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event.text, event.phone, event.questionId) }) : undefined;
+let stopTelegram = () => {};
+// A Telegram outage at boot must not take WhatsApp down with it: retry in the background.
+async function bootTelegram() {
+  try {
+    stopTelegram = await startTelegram(config, process.env, whatsapp, brain);
+    if (stopTelegram.notify) notifyAdmins = stopTelegram.notify;
+  } catch (error) {
+    logError('telegram startup', error);
+    if (!/webhook/i.test(error.message)) setTimeout(bootTelegram, 60000).unref();
+  }
+}
+if (process.env.BOT_ENABLED === 'true') await bootTelegram();
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://localhost').pathname.replace(/\/+$/, '') || '/';
+  if (path === WEBHOOK_PATH) {
+    if (req.method === 'POST' && whatsapp) return whatsapp.webhook(req, res);
+    // GET lets you check from a browser that the public URL reaches this bot.
+    res.writeHead(whatsapp ? (req.method === 'POST' ? 405 : 200) : 503, { 'content-type': 'text/plain' });
+    res.end(whatsapp ? 'REDOX WhatsApp webhook is ready.' : 'WhatsApp is switched off (KAPSO_ENABLED is not true).');
+    return;
+  }
+  if (path === '/health' && req.method === 'GET') { res.writeHead(200); res.end('ok'); return; }
+  if (path !== '/mcp' || req.method !== 'POST') { res.writeHead(404); res.end(); return; }
+  if (!accessSecret || accessSecret.length < 32) { res.writeHead(503); res.end('MCP access is not configured'); return; }
+  const actual = Buffer.from(req.headers.authorization || '');
+  const expected = Buffer.from(`Bearer ${accessSecret}`);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) { res.writeHead(401); res.end(); return; }
+  if (process.env.BOT_ENABLED !== 'true') { res.writeHead(503); res.end('Bot paused'); return; }
+  const mcp = new McpServer({ name: 'redox-telegram-bot', version: '1.0.0' });
+  const result = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+  mcp.registerTool('search_products', { description: 'Fetch current products, stock by size and colour, prices in GHS, care and wholesale from the live website. No reservation is made.', inputSchema: { query: z.string().max(150).default(''), offset: z.number().int().min(0).max(10000).default(0) } }, async ({ query, offset }) => result(await searchStore(config, query, offset)));
+  mcp.registerTool('store_policies', { description: 'Read approved store policies. Missing information must be referred to a human.', inputSchema: {} }, async () => result({ policies: await readFile(new URL('./policies.md', import.meta.url), 'utf8'), supportContact: process.env.SUPPORT_CONTACT || 'Not configured', checkout: new URL('/shop', config.storeUrl).href }));
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on('close', () => { void mcp.close(); });
+  try { await mcp.connect(transport); await transport.handleRequest(req, res); }
+  catch { if (!res.headersSent) res.writeHead(500); res.end(); }
+});
+server.requestTimeout = 30000;
+server.listen(Number(process.env.PORT || 3200), process.env.RENDER ? '0.0.0.0' : (process.env.HOST || '127.0.0.1'), () => {
+  console.log('REDOX bot service listening on', server.address().port);
+  if (brain) console.log('[brain] memory and knowledge:', brain.label);
+  if (whatsapp) void registerWebhook();
+});
+
+// Keeps the Kapso receiver pointed at this service, so a new deploy or tunnel URL just works.
+async function registerWebhook() {
+  const st = whatsapp.status();
+  console.log(`[whatsapp] answering on ${st.numbers.length} number(s)${st.testSenders.length ? '; test mode, only ' + st.testSenders.join(', ') : ''}`);
+  const url = webhookUrl(process.env);
+  if (!url) { console.log('[whatsapp] No public URL yet: set KAPSO_WEBHOOK_URL, then run npm run kapso:register. Replies cannot arrive until then.'); return; }
+  if (process.env.KAPSO_AUTO_WEBHOOK === 'false') return;
+  for (const id of whatsapp.ids) {
+    try {
+      const result = await ensureWebhook(process.env, id, url);
+      console.log(`[whatsapp] webhook ${result.action} for number ending ${id.slice(-4)} -> ${new URL(result.url).host}${result.otherActiveReceivers.length ? ` (other active receivers: ${result.otherActiveReceivers.join(', ')})` : ''}`);
+    } catch (error) { console.warn(`[whatsapp] could not register the webhook for number ending ${id.slice(-4)}: ${describeError(error)}`); }
+  }
+}
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => {
+  stopTelegram();
+  server.close();
+  await whatsapp?.close();
+  await brain?.close().catch(() => {});
+  process.exit(0);
+});

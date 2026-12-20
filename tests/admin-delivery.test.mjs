@@ -57,6 +57,9 @@ const mocks = {
   `),
   '@/lib/db': mockModule('export const isDbConfigured = true;'),
   '@/lib/catalog-db': mockModule(`
+    export const findDbOrdersByCustomerName = async (name) => { s.nameSearch = name; return s.nameMatches || []; };
+    export const getDbOrderById = async () => s.existing;
+    export const getDbOrderByPublicReference = async (reference) => { s.referenceSearch = reference; return s.existing; };
     export const touchDbOrderVerification = async () => {};
     export const findDbOrderByClientRequestId = async () => s.existing;
     export const createDbOrderWithStock = async (order) => {
@@ -92,6 +95,8 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 } });
 const { POST } = await import('../src/app/api/admin/orders/create/route.ts');
+const { POST: botOrder, GET: botLookup } = await import('../src/app/api/integrations/orders/route.ts');
+const { signBotQuote } = await import('../src/lib/bot-integration.ts');
 hooks.deregister();
 
 function reset() {
@@ -305,4 +310,93 @@ test('retries return the saved order without quoting, saving or dispatching twic
   assert.equal(state.quotes.length, 0);
   assert.equal(state.saved.length, 0);
   assert.equal(state.queued.length, 0);
+});
+
+
+function botRequest(body, secret = process.env.STORE_BOT_SECRET) {
+  if (body.action === 'preview' && body.order?.deliveryMode !== 'pickup' && body.locationConfirmed !== false) body = { ...body, locationConfirmed: true, locationToken: signBotQuote({ kind: 'location', location: { town: 'East Legon', city: 'Accra', region: 'Greater Accra', deliveryMode: 'relay', relayArea: 'East Legon' }, expires: Date.now() + 60000 }) };
+  return new Request('https://store.example/api/integrations/orders', { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+test('Telegram order previews require separate secret, signed details and both confirmations', async () => {
+  reset(); process.env.STORE_BOT_SECRET = 'b'.repeat(40);
+  assert.equal((await botOrder(botRequest({ action: 'preview', order: base }, 'wrong'))).status, 401);
+  const preview = await (await botOrder(botRequest({ action: 'preview', order: { ...base, allowOutOfStock: true, sendSmsNow: true } }))).json();
+  assert.equal(preview.total, 134); assert.equal(preview.input.allowOutOfStock, false); assert.equal(preview.input.sendSmsNow, undefined);
+  assert.equal(state.saved.length, 0);
+  const confirmation = { action: 'confirm', token: preview.token, customerConfirmed: true, paymentReceived: true, sendSmsNow: true };
+  assert.equal((await botOrder(botRequest({ ...confirmation, paymentReceived: false }))).status, 400);
+  assert.equal((await botOrder(botRequest({ ...confirmation, token: preview.token + 'bad' }))).status, 400);
+  const expired = signBotQuote({ input: preview.input, total: 134, expires: Date.now() - 1000 });
+  assert.equal((await botOrder(botRequest({ ...confirmation, token: expired }))).status, 400);
+  assert.equal(state.saved.length, 0);
+  state.enforceUnique = true;
+  assert.equal((await botOrder(botRequest(confirmation))).status, 200);
+  assert.equal((await botOrder(botRequest(confirmation))).status, 200);
+  assert.equal(state.saved.length, 1); assert.equal(state.saved[0].paymentStatus, 'paid'); assert.equal(state.sms, 1);
+});
+test('Telegram confirmation refuses changed totals and delivery fees before saving', async () => {
+  reset(); process.env.STORE_BOT_SECRET = 'b'.repeat(40);
+  const preview = await (await botOrder(botRequest({ action: 'preview', order: base }))).json();
+  state.price = 50;
+  assert.equal((await botOrder(botRequest({ action: 'confirm', token: preview.token, customerConfirmed: true, paymentReceived: true, sendSmsNow: true }))).status, 409);
+  state.price = 34;
+  const wrongTotal = signBotQuote({ input: preview.input, total: 100, expires: Date.now() + 60000 });
+  assert.equal((await botOrder(botRequest({ action: 'confirm', token: wrongTotal, customerConfirmed: true, paymentReceived: true, sendSmsNow: true }))).status, 409);
+  assert.equal(state.saved.length, 0);
+});
+
+
+test('bot order lookups support IDs and names without guessing ambiguous customers', async () => {
+  reset(); process.env.STORE_BOT_SECRET = 'b'.repeat(40);
+  const lookup = (query, secret = process.env.STORE_BOT_SECRET) => botLookup(new Request(`https://store.example/api/integrations/orders?${query}`, { headers: { authorization: `Bearer ${secret}` } }));
+  assert.equal((await lookup('name=Ama', 'wrong')).status, 401);
+  assert.equal((await lookup('name=A')).status, 400);
+  assert.equal((await lookup('name=Ama&reference=42')).status, 400);
+  state.existing = { ...base, id: 42, status: 'Processing', paymentStatus: 'paid', price: 134 };
+  const one = await (await lookup('reference=42')).json();
+  assert.equal(state.referenceSearch, 'RD-42'); assert.equal(one.order.orderNumber, 'RD-42');
+  state.nameMatches = [state.existing];
+  assert.equal((await (await lookup('name=Ama')).json()).order.id, 42);
+  state.nameMatches = Array.from({ length: 6 }, (_, i) => ({ ...state.existing, id: 42+i, customerName: 'Ama', customerPhone: 'private' }));
+  const many = await (await lookup('name=Ama')).json();
+  assert.equal(many.matches.length, 5); assert.equal(many.hasMore, true);
+  assert.equal('customerPhone' in many.matches[0], false); assert.equal('order' in many, false);
+  state.nameMatches = [];
+  assert.equal((await lookup('name=Missing')).status, 404);
+});
+
+
+test('bot delivery preview requires confirmed location and uses signed canonical destination', async () => {
+  reset(); process.env.STORE_BOT_SECRET = 'b'.repeat(40);
+  const denied = await botOrder(botRequest({ action: 'preview', order: base, locationConfirmed: false }));
+  assert.equal(denied.status, 400); assert.equal((await denied.json()).code, 'location_required');
+  const preview = await (await botOrder(botRequest({ action: 'preview', order: { ...base, shippingCity: 'Wrong region', relayArea: 'Typo place' } }))).json();
+  assert.equal(preview.destination.town, 'East Legon');
+  assert.equal(preview.input.shippingCity, 'Greater Accra');
+  assert.equal(preview.input.relayArea, 'East Legon');
+  assert.match(preview.input.shippingAddress, /East Legon, Accra/);
+  assert.equal(state.saved.length, 0);
+  assert.equal((await botOrder(botRequest({ action: 'preview', order: { ...base, shippingAddress: '' } }))).status, 400);
+});
+
+test('pickup may skip SMS, and a duplicate cannot reverse that choice', async () => {
+  reset(); process.env.STORE_BOT_SECRET = 'b'.repeat(40);
+  const order = { ...base, deliveryMode: 'pickup', expectedDeliveryFee: 0, relayArea: undefined, relayDigital: undefined, customerPhone: '' };
+  const preview = await (await botOrder(botRequest({ action: 'preview', order }))).json();
+  assert.equal(preview.smsChoice, true);
+  const confirm = { action: 'confirm', token: preview.token, customerConfirmed: true, paymentReceived: true };
+  assert.equal((await botOrder(botRequest(confirm))).status, 400);
+  assert.equal((await botOrder(botRequest({ ...confirm, sendSmsNow: true }))).status, 400);
+  assert.equal((await botOrder(botRequest({ ...confirm, sendSmsNow: false }))).status, 200);
+  assert.equal(state.saved[0].smsDeferred, true);
+  assert.equal(state.sms, 0);
+  reset(); state.enforceUnique = true;
+  const delivery = await (await botOrder(botRequest({ action: 'preview', order: base }))).json();
+  for (const sendSmsNow of [false, true]) {
+    const response = await botOrder(botRequest({ ...confirm, token: delivery.token, sendSmsNow }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).smsDeferred, true);
+  }
+  assert.equal(state.saved.length, 1);
+  assert.equal(state.sms, 0);
 });
