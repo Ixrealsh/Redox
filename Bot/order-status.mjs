@@ -21,6 +21,8 @@ export function orderNumberIn(text, { asked = false } = {}) {
 // Asking about an order, with or without its number.
 export const TRACK_WORDS = /\b(?:track(?:ing)?|order status|status of (?:my|the|our|an?) order|check (?:on )?(?:my|the|our|an?) order|where(?:'?s| is) (?:my|the|our) (?:order|package|parcel)|has (?:my|the) order (?:been )?(?:shipped|sent|delivered)|is my order (?:ready|on the way|shipped|delivered))\b/i;
 
+// Sizes like "Qty" or "One size" on caps say nothing to the customer.
+const PLACEHOLDER = /^(?:qty|quantity|n\/?a|none|-+|one ?size|os|default|standard)$/i;
 const PICKUP = new Set(['store-pickup', 'relay-pickup']);
 const DELIVERY = { 'store-pickup': 'Pick up at our store', 'relay-pickup': 'Pickup point', standard: 'Free delivery to station', urgent: 'Urgent delivery to station', station: 'Station delivery', relay: 'Relay delivery', location: 'Delivery' };
 
@@ -54,8 +56,12 @@ const money = value => {
 export function orderStatusText(o, number, trackUrl) {
   const ref = 'RD-' + number;
   const pickup = PICKUP.has(o.deliveryMethod);
-  const items = (o.items || []).slice(0, 6).map(i => `${i.quantity} × ${i.productName}${[i.color, i.size].filter(Boolean).length ? ` (${[i.color, i.size].filter(Boolean).join(', ')})` : ''}`);
-  if (!items.length && o.productName) items.push(`${o.productName}${[o.selectedColor, o.selectedSize].filter(Boolean).length ? ` (${[o.selectedColor, o.selectedSize].filter(Boolean).join(', ')})` : ''}`);
+  const line = (name, color, size) => {
+    const details = [color, size].map(v => String(v || '').trim()).filter(v => v && !PLACEHOLDER.test(v));
+    return String(name || '').trim().replace(/\s+/g, ' ') + (details.length ? ` (${details.join(', ')})` : '');
+  };
+  const items = (o.items || []).slice(0, 6).map(i => `${i.quantity} × ${line(i.productName, i.color, i.size)}`);
+  if (!items.length && o.productName) items.push(line(o.productName, o.selectedColor, o.selectedSize));
   if ((o.items || []).length > 6) items.push(`and ${o.items.length - 6} more`);
   for (const e of (o.extras || []).slice(0, 3)) if (e?.name || e?.label) items.push(String(e.name || e.label));
   const delivery = DELIVERY[o.deliveryMethod];
