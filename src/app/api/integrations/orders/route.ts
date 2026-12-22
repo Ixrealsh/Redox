@@ -7,6 +7,10 @@ import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { createAdminOrder } from '@/lib/create-admin-order';
 import { findDbOrdersByCustomerName, getDbOrderByPublicReference } from '@/lib/catalog-db';
 import { toCustomerReceipt } from '@/lib/order-receipt';
+import { getBotSettings, getInboxItem } from '@/lib/bot-brain';
+import { paidMessageTemplate } from '@/lib/bot-messages';
+import { resolveSiteUrl } from '@/lib/site-url';
+import { WhatsAppOrderError, completeWhatsAppOrder, defaultPayment, momoNetwork } from '@/lib/whatsapp-order';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -45,6 +49,26 @@ export async function POST(request: Request) {
       const response = await createAdminOrder(new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }), quote.total, quote.separateDelivery === true);
       const result = await response.json();
       return reply(result.order ? { success: result.success, duplicate: result.duplicate, order: toCustomerReceipt(result.order), smsSent: result.smsSent, smsDeferred: result.order.smsDeferred } : result, response.status);
+    }
+    // The team told the bot in the WhatsApp chat that the money came in ("payment received, create the
+    // order"): the same as pressing Payment received on that order in the admin panel's Bot inbox.
+    if (body.action === 'whatsapp-paid') {
+      const id = Number(body.inboxId);
+      const phone = String(body.phone || '').replace(/\D/g, '');
+      if (!Number.isSafeInteger(id) || id <= 0 || !phone) return reply({ error: 'Say which WhatsApp order.' }, 400);
+      const item = await getInboxItem(id);
+      if (!item || item.kind !== 'order' || item.phone.replace(/\D/g, '') !== phone) return reply({ error: 'That WhatsApp order was not found.' }, 404);
+      if (item.data.orderRef) return reply({ ok: true, already: true, orderRef: item.data.orderRef });
+      const { business } = await getBotSettings();
+      const method = ['MOMO', 'BANK', 'CASH'].includes(body.paymentMethod) ? body.paymentMethod : undefined;
+      const paid = method ? { paymentMethod: method, momoNetwork: method === 'MOMO' ? momoNetwork(body.momoNetwork) || defaultPayment(business).momoNetwork : undefined } : defaultPayment(business);
+      try {
+        const done = await completeWhatsAppOrder(item, { ...paid, sendSms: true, template: paidMessageTemplate(item.name, item.data.fulfilment), siteUrl: resolveSiteUrl(request), note: 'confirmed by the team in the WhatsApp chat' });
+        return reply({ ok: true, ...done, paymentMethod: paid.paymentMethod, momoNetwork: paid.momoNetwork });
+      } catch (error) {
+        if (error instanceof WhatsAppOrderError) return reply({ error: error.message }, error.status);
+        throw error;
+      }
     }
     if (body.action !== 'preview') return reply({ error: 'Unknown action.' }, 400);
     let orderInput = body.order;

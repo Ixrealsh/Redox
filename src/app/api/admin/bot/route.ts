@@ -18,8 +18,8 @@ import {
   type BotInboxItem
 } from '@/lib/bot-brain';
 import { BotLinkError, callBot, pingBotSync } from '@/lib/bot-link';
-import { BUSINESS_FIELDS, MOMO_NETWORKS, businessProblems, cleanBusiness, fillPaidMessage } from '@/lib/bot-messages';
-import { createAdminOrder } from '@/lib/create-admin-order';
+import { BUSINESS_FIELDS, MOMO_NETWORKS, businessProblems, cleanBusiness } from '@/lib/bot-messages';
+import { WhatsAppOrderError, completeWhatsAppOrder } from '@/lib/whatsapp-order';
 import { resolveSiteUrl } from '@/lib/site-url';
 
 export const dynamic = 'force-dynamic';
@@ -140,40 +140,21 @@ export async function POST(request: Request) {
         return reply({ ok: true });
       }
       case 'inbox.complete': {
-        if (item.kind !== 'order' || !item.data.input) return reply({ error: 'This item has no order details to create.' }, 400);
-        if (item.data.orderRef) return reply({ error: `Order ${item.data.orderRef} was already created for this.` }, 409);
-        if (body.paymentMethod === 'MOMO' && !body.momoNetwork) return reply({ error: 'Choose the MoMo network the money came from.' }, 400);
-        const input = item.data.input as Record<string, unknown>;
-        const orderBody = {
-          ...input,
-          // One inbox item can only ever make one order, even if the button is pressed twice.
-          clientRequestId: `wa-order-${item.id}`,
-          paidNow: true,
-          paymentMethod: body.paymentMethod,
-          momoNetwork: body.paymentMethod === 'MOMO' ? body.momoNetwork : undefined,
-          sendSmsNow: body.sendSms && Boolean(input.customerPhone),
-          fulfilmentStatus: 'Pending',
-          phonePayment: undefined,
-          allowOutOfStock: false,
-          note: [input.note, 'WhatsApp order (bot)'].filter(Boolean).join(' | ').slice(0, 400)
-        };
-        const created = await createAdminOrder(new Request('http://admin.internal/api/admin/orders/create', {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(orderBody)
-        }), Number(item.data.total), false);
-        const result = await created.json();
-        if (!created.ok || !result.order) return reply({ error: result.error || 'The order could not be created.' }, created.status || 400);
-        // Paid orders always earn their public number (RD-…). It is not the internal id, so it is never guessed.
-        const orderRef: string = result.order.orderNumber || '';
+        let done;
+        try {
+          done = await completeWhatsAppOrder(item, { paymentMethod: body.paymentMethod, momoNetwork: body.momoNetwork, sendSms: body.sendSms, template: body.text, siteUrl: resolveSiteUrl(request) });
+        } catch (error) {
+          if (error instanceof WhatsAppOrderError) return reply({ error: error.message }, error.status);
+          throw error;
+        }
+        const { orderRef, message, smsSent } = done;
         if (!orderRef) {
-          await updateInboxItem(item.id, { status: 'done', stage: 'completed', unread: 0, data: { orderRef: 'created' }, note: 'Order created as paid, but it has no order number yet.' });
           return reply({ ok: true, orderRef: 'created', warning: 'The order was created as paid, but it has no order number yet, so the customer was not messaged. Check it in Orders and reply from the inbox.' });
         }
-        const message = fillPaidMessage(body.text, orderRef, `${resolveSiteUrl(request)}/track-order?ref=${orderRef}`);
-        await updateInboxItem(item.id, { status: 'done', stage: 'completed', unread: 0, data: { orderRef }, note: `Paid by ${body.paymentMethod === 'MOMO' ? `${body.momoNetwork} MoMo` : body.paymentMethod === 'BANK' ? 'bank transfer' : 'cash'}. Order ${orderRef} created.` });
         try {
           await callBot('send', { phone: item.phone, text: message, resume: true, session: { awaitingPayment: null, clearBasket: true } });
           await updateInboxItem(item.id, { history: staffTurn(item, message) });
-          return reply({ ok: true, orderRef, smsSent: result.smsSent === true });
+          return reply({ ok: true, orderRef, smsSent });
         } catch (error) {
           return reply({ ok: true, orderRef, warning: `Order ${orderRef} was created, but the WhatsApp message was not sent: ${error instanceof Error ? error.message : 'unknown error'}` });
         }
