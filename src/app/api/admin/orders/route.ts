@@ -29,6 +29,9 @@ import {
   syncRelayOrder
 } from '@/lib/relay-dispatch';
 import { applyOrderStatus } from '@/lib/order-status';
+import { orderLabel } from '@/lib/order-reference';
+import { parseCleanupCriteria, SINGLE_ORDER_CRITERIA } from '@/lib/order-cleanup-rules';
+import { clearUnconfirmedOrders, describeCleanup } from '@/lib/order-cleanup';
 
 export const dynamic = 'force-dynamic';
 
@@ -84,6 +87,29 @@ export async function POST(request: Request) {
           `Checked ${summary.checked} pending order(s): ${summary.rescued} newly confirmed as paid, ` +
           `${summary.abandoned} abandoned, ${summary.failed} declined, ${summary.pending} still processing.`,
         reconciliation: summary,
+        orders,
+        summary: summarise(orders)
+      });
+    }
+
+    // ── Clear checkouts that never became orders ──────────────────
+    // Bulk (by payment state and age), or one row: `orderId` with the
+    // single-order rules. Either way nothing with an order number is touched.
+    if (action === 'clearUnconfirmed') {
+      const singleId = Number(body?.orderId);
+      const single = Number.isSafeInteger(singleId) && singleId > 0;
+      const criteria = single ? SINGLE_ORDER_CRITERIA : parseCleanupCriteria(body);
+      if (!criteria) {
+        return NextResponse.json({ error: 'Choose which unconfirmed orders to clear.' }, { status: 400 });
+      }
+      const cleanup = await clearUnconfirmedOrders(criteria, single ? { orderIds: [singleId] } : {});
+      const orders = await getDbOrders();
+      return NextResponse.json({
+        success: true,
+        message: single && cleanup.cleared === 0 && cleanup.kept[0]
+          ? `Not cleared: ${cleanup.kept[0].reason}`
+          : describeCleanup(cleanup),
+        cleanup,
         orders,
         summary: summarise(orders)
       });
@@ -156,7 +182,7 @@ export async function POST(request: Request) {
         shippingCity: input.shippingCity,
         paymentNote: input.note
       }, input.allowOutOfStock === true);
-      return NextResponse.json({ success: true, order: updated, message: `Order #RD-${orderId} updated.` });
+      return NextResponse.json({ success: true, order: updated, message: `Order ${orderLabel(updated)} updated.` });
     }
 
     // ── Ask Paystack again for this one order ─────────────────────
@@ -200,7 +226,7 @@ export async function POST(request: Request) {
         changed: transition.transitioned,
         smsSent,
         message: transition.transitioned
-          ? `Order #RD-${orderId} marked as paid.`
+          ? `Order ${orderLabel(transition.order || order)} marked as paid.`
           : 'That order was already marked as paid.',
         order: transition.order
       });
@@ -215,7 +241,7 @@ export async function POST(request: Request) {
         success: true,
         changed: transition.transitioned,
         message: transition.transitioned
-          ? `Order #RD-${orderId} is marked unpaid again.`
+          ? `Order ${orderLabel(order)} is marked unpaid again.`
           : 'That order was already unpaid.',
         order: transition.order
       });
@@ -229,7 +255,7 @@ export async function POST(request: Request) {
         success: true,
         changed: transition.transitioned,
         message: transition.transitioned
-          ? `Order #RD-${orderId} marked as refunded.`
+          ? `Order ${orderLabel(order)} marked as refunded.`
           : 'That order was already refunded.',
         order: transition.order
       });
@@ -257,7 +283,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error:
-              `Order #RD-${orderId} has not been paid for, so a confirmation text would be misleading. ` +
+              `Order ${orderLabel(order)} has not been paid for, so a confirmation text would be misleading. ` +
               'Confirm the payment first, then send it.'
           },
           { status: 400 }
@@ -360,7 +386,9 @@ export async function DELETE(request: Request) {
       );
     }
 
-    await deleteDbOrder(Number(orderId));
+    if (!(await deleteDbOrder(Number(orderId)))) {
+      return NextResponse.json({ error: 'That order was not deleted. Refresh the list and try again.' }, { status: 409 });
+    }
 
     return NextResponse.json({ success: true, message: 'Order deleted successfully!' });
   } catch (error: any) {

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { DeliveryPicker } from '@/components/cart/DeliveryPicker';
 import { RelayPicker } from '@/components/cart/RelayPicker';
 import { RelayLogo } from '@/components/delivery/RelayLogo';
-import { activeLocations, GHANA_REGIONS, OUTSIDE_ACCRA_STATION_DELIVERY_FEE, quoteCheckoutDelivery, RELAY_STANDARD_TIME } from '@/lib/delivery';
+import { ACCRA_DELIVERY_TIME, activeLocations, GHANA_REGIONS, OUTSIDE_ACCRA_DELIVERY_TIME, OUTSIDE_ACCRA_STATION_DELIVERY_FEE, quoteCheckoutDelivery, RELAY_STANDARD_TIME } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
 import { adminDeliverySchema } from '@/lib/order-schema';
 import { relayDirections, type RelayAreaOption, type RelayLandmarkOption } from '@/lib/relay-shared';
@@ -96,10 +96,10 @@ export function useOrderDelivery(customerName: string, customerPhone: string) {
 export function OrderDeliveryPicker({ delivery, paidNow }: { delivery: ReturnType<typeof useOrderDelivery>; paidNow: boolean }) {
   const { form, settings, loading, catalog, relayEnabled, regionMode, location, quote, update, switchMode } = delivery;
   const choices = [
-    { mode: 'pickup' as const, label: 'Collect in person', detail: 'No delivery fee' },
+    { mode: 'pickup' as const, label: 'Collect in person', detail: 'No delivery fee · saved as Delivered' },
     ...(relayEnabled && !loading ? [{ mode: 'relay' as const, label: 'Relay Dispatch', detail: `Accra only · rider, ${RELAY_STANDARD_TIME.toLowerCase()}` }] : []),
-    ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Accra delivery', detail: 'Listed places across Accra' }] : []),
-    { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)}` }
+    ...(!loading && settings.otherDeliveryEnabled ? [{ mode: 'standard' as const, label: 'Accra delivery', detail: `Listed places across Accra · ${ACCRA_DELIVERY_TIME.toLowerCase()}` }] : []),
+    { mode: 'outside-accra' as const, label: 'Outside Accra', detail: `Station delivery · ${formatCurrency(OUTSIDE_ACCRA_STATION_DELIVERY_FEE)} · ${OUTSIDE_ACCRA_DELIVERY_TIME.toLowerCase()}` }
   ];
 
   return (

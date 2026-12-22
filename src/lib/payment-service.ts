@@ -1,4 +1,5 @@
 import {
+  claimDbOrderAdminSms,
   claimDbOrderSms,
   claimDbOrderStockRelease,
   getDbOrderById,
@@ -16,6 +17,7 @@ import { queueRelayDispatch } from '@/lib/relay-dispatch';
 import { sendOrderSms, type SmsResult } from '@/lib/sms';
 import type { Order, PaymentVerificationSource } from '@/types/product';
 import { isPhonePayment } from '@/lib/in-person-payment';
+import { orderLogLabel } from '@/lib/order-reference';
 
 /**
  * The one function that decides whether an order has been paid for.
@@ -111,26 +113,53 @@ async function releaseReservationOnce(order: Order): Promise<boolean> {
 }
 
 /**
+ * Hands back the stock an unconfirmed order still holds, before it is cleared.
+ * True when nothing is held any more.
+ */
+export async function releaseUnconfirmedReservation(order: Order): Promise<boolean> {
+  if (order.paymentStatus === 'paid' || !order.stockReserved || order.stockReleased) return true;
+  return releaseReservationOnce(order);
+}
+
+/**
  * A payment can land after we already handed the reservation back — a customer
  * closes the popup, we release the units, and their mobile-money authorisation
  * completes a minute later. Take the stock out again and leave a note on the
  * order so the merchant knows the sequence was unusual.
  */
-/** Sends the confirmation SMS once per order, freeing the claim if it fails. */
+/**
+ * Failures a retry cannot fix: there is no customer number worth dialling.
+ * The order keeps its claim so the sweep does not try it again.
+ */
+const PERMANENT_SMS_FAILURES = new Set(['customer_phone_invalid', 'no_valid_recipients']);
+
+/**
+ * Sends the confirmation SMS once per order, freeing the claim if it fails.
+ *
+ * The admin's copy rides along only the first time (its own one-shot claim):
+ * a retry for a customer whose text failed never texts the admin again.
+ */
 export async function notifyOrderOnce(order: Order): Promise<boolean> {
+  // "Order confirmed" is only true once the order has its number.
+  if (!order.orderNumber) return false;
   const claimed = await claimDbOrderSms(order.id);
   if (!claimed) return false;
 
   try {
-    const result = await sendOrderSms(order);
+    const includeAdmin = order.source !== 'admin' && (await claimDbOrderAdminSms(order.id));
+    const result = await sendOrderSms(order, { includeAdmin });
     if (!result.sent) {
-      console.error(`[payments] Order #RD-${order.id} is paid but the SMS failed (${result.reason}).`);
-      await releaseDbOrderSmsClaim(order.id);
+      const permanent = PERMANENT_SMS_FAILURES.has(result.reason || '');
+      console.error(
+        `[payments] Order ${orderLogLabel(order)} is paid but the SMS failed (${result.reason}).` +
+          (permanent ? ' Not retrying: the customer number cannot be texted.' : '')
+      );
+      if (!permanent) await releaseDbOrderSmsClaim(order.id);
       return false;
     }
     return true;
   } catch (error) {
-    console.error(`[payments] Order #RD-${order.id} SMS threw:`, error);
+    console.error(`[payments] Order ${orderLogLabel(order)} SMS threw:`, error);
     await releaseDbOrderSmsClaim(order.id);
     return false;
   }
@@ -147,7 +176,8 @@ export async function notifyOrderOnce(order: Order): Promise<boolean> {
  */
 export async function resendOrderSms(order: Order): Promise<SmsResult> {
   try {
-    const result = await sendOrderSms(order);
+    // The customer is the one who did not get it; the admin already knows.
+    const result = await sendOrderSms(order, { includeAdmin: false });
 
     if (result.sent) {
       await claimDbOrderSms(order.id);
@@ -157,7 +187,7 @@ export async function resendOrderSms(order: Order): Promise<SmsResult> {
 
     return result;
   } catch (error) {
-    console.error(`[payments] Manual SMS resend for order #RD-${order.id} threw:`, error);
+    console.error(`[payments] Manual SMS resend for order ${orderLogLabel(order)} threw:`, error);
     await releaseDbOrderSmsClaim(order.id);
     return { sent: false, recipients: [], deliveries: [], reason: 'send_failed' };
   }

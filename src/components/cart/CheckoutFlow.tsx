@@ -27,7 +27,10 @@ import {
   OUTSIDE_ACCRA_STATION_DELIVERY_FEE,
   quoteCheckoutDelivery,
   isStationRegion,
+  ACCRA_DELIVERY_TIME,
+  OUTSIDE_ACCRA_DELIVERY_TIME,
   RELAY_STANDARD_TIME,
+  STORE_PICKUP_TIME,
   storePickupAvailable
 } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
@@ -81,7 +84,7 @@ interface CheckoutFlowProps {
   onExit: () => void;
   exitLabel: string;
   onSuccess: (receipt: CustomerReceipt) => void;
-  onPending: (pending: { orderNumber: string; reference: string }) => void;
+  onPending: (pending: { reference: string }) => void;
 }
 
 /** What the pickup tile says about money: never "free" when only some of the points are. */
@@ -404,7 +407,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
       return;
     }
     // Very likely paid, just unconfirmed here. The order is already recorded.
-    onPending({ orderNumber: session.orderNumber, reference });
+    onPending({ reference });
   };
 
   const pay = async () => {
@@ -686,7 +689,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       <span className={styles.modeBadge}>Free</span>
                     </span>
                     <strong>Store pickup</strong>
-                    <small>Collect it yourself{settings.storePickup.readyTime ? ` · ${settings.storePickup.readyTime}` : ''}</small>
+                    <small>Collect it yourself · {STORE_PICKUP_TIME}</small>
                   </button>
                 )}
                 {settings.otherDeliveryEnabled && (
@@ -701,7 +704,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       <span aria-hidden="true" className={styles.modeIcon}><MapPinIcon size={18} /></span>
                     </span>
                     <strong>Accra delivery</strong>
-                    <small>Our listed places in Accra</small>
+                    <small>Our listed places in Accra · {ACCRA_DELIVERY_TIME}</small>
                   </button>
                 )}
                 <button
@@ -715,7 +718,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                     <span aria-hidden="true" className={styles.modeIcon}><MapPinIcon size={18} /></span>
                   </span>
                   <strong>Outside Accra</strong>
-                  <small>Station delivery · GH₵10 only</small>
+                  <small>Station delivery · GH₵10 · {OUTSIDE_ACCRA_DELIVERY_TIME}</small>
                 </button>
               </div>
 
@@ -728,7 +731,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                   />
                   <p className={styles.storePickupSteps}>
                     Pay now and we&apos;ll get your order ready. We&apos;ll text <strong>{details.phone || 'you'}</strong> when
-                    it&apos;s ready, then come in any time during opening hours and show your order number.
+                    it&apos;s ready, then come in whenever it suits you during opening hours and show your order number.
                   </p>
                 </div>
               ) : isRelay ? (

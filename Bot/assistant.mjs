@@ -61,14 +61,14 @@ export function summarizeOrder(result, details = false) {
   const date = value => value && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString().slice(0, 10) : '';
   if (result.matches) return [
     'Which order?',
-    ...result.matches.map((o, i) => `${i + 1}. ${o.orderNumber} — ${o.customerName} — ${date(o.createdAt)} — ${o.status} — ${money(o.price)}`),
+    ...result.matches.map((o, i) => `${i + 1}. ${o.orderNumber || 'Unconfirmed'} — ${o.customerName} — ${date(o.createdAt)} — ${o.status} — ${money(o.price)}`),
     result.hasMore ? 'More matches exist. Send the full name or order number.' : 'Send the order number.'
   ].join('\n');
   const o = result.order;
   if (!o) throw new Error('Order not found.');
   const items = o.items?.length ? o.items.map(i => `${i.productName}, ${i.color}/${i.size} × ${i.quantity}`) : [o.productName].filter(Boolean);
   return [
-    `Order ${o.orderNumber || `RD-${o.id}`}${o.customerName ? ` — ${o.customerName}` : ''}`,
+    `Order ${o.orderNumber || '(unconfirmed, no number yet)'}${o.customerName ? ` — ${o.customerName}` : ''}`,
     `Status: ${o.status || 'Not recorded'}`,
     `Payment: ${o.paymentStatus || 'Not recorded'}${details && o.paymentMethod ? ` (${o.paymentMethod})` : ''}`,
     ...items.map(i => `• ${i}`),
@@ -351,7 +351,7 @@ export function adminReport(data) {
   if (data.orders) {
     if (!data.orders.length) return 'No orders match that.';
     return [`${data.orders.length} order${data.orders.length > 1 ? 's' : ''} ${RANGE_LABEL[data.range] || ''}:`.replace(' :', ':'),
-      ...data.orders.map(o => `RD-${o.id}, ${o.customerName || 'No name'}, ${o.status}, ${o.paymentStatus}, ${money(o.price)}${o.createdAt ? ', ' + String(o.createdAt).slice(0, 10) : ''}`)].join('\n');
+      ...data.orders.map(o => `${o.orderNumber || 'Unconfirmed (no number yet)'}, ${o.customerName || 'No name'}, ${o.status}, ${o.paymentStatus}, ${money(o.price)}${o.createdAt ? ', ' + String(o.createdAt).slice(0, 10) : ''}`)].join('\n');
   }
   const s = data.summary || {};
   return [`Sales ${RANGE_LABEL[data.range] || ''}: ${money(s.revenue)} from ${s.paidOrders || 0} paid order${s.paidOrders === 1 ? '' : 's'}`.replace(' :', ':'),

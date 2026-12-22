@@ -107,6 +107,7 @@ test('GhanaPost GPS addresses are tidied or refused', () => {
 
 const order = {
   id: 1042,
+  orderNumber: 'RD-1042',
   customerName: 'Ama Owusu',
   customerPhone: '024 410 2290',
   shippingAddress: 'Behind the Methodist church, black gate',
@@ -292,10 +293,10 @@ test('ETA windows read in Accra time', () => {
   assert.equal(formatRelayDeadline(null, now), '');
 });
 
-test('the customer is promised their parcel within 24 hours of booking', () => {
-  // Relay's due_by is booking + 48 hours for Standard and + 24 for Express.
-  assert.equal(relayPromisedBy({ dueBy: '2026-12-14T15:00:00.000Z' }), '2026-12-13T15:00:00.000Z');
-  assert.equal(relayPromisedBy({ dueBy: '2026-12-13T15:00:00.000Z', urgent: true }), '2026-12-13T15:00:00.000Z');
+test('the customer is promised their parcel within 12 hours of booking', () => {
+  // Booked 12 Dec 3 pm. Relay's due_by is booking + 48 hours for Standard and + 24 for Express.
+  assert.equal(relayPromisedBy({ dueBy: '2026-12-14T15:00:00.000Z' }), '2026-12-13T03:00:00.000Z');
+  assert.equal(relayPromisedBy({ dueBy: '2026-12-13T15:00:00.000Z', urgent: true }), '2026-12-13T03:00:00.000Z');
   assert.equal(relayPromisedBy({ dueBy: null }), null);
   assert.equal(relayPromisedBy({ dueBy: 'soon' }), null);
   assert.equal(relayPromisedBy(null), null);
@@ -312,8 +313,8 @@ test('delivery settings turn Relay on by default and keep the merchant choices',
   assert.equal(describeDelivery('relay', 34).label, 'Relay delivery');
   assert.equal(describeDelivery('relay', 48, { urgent: true }).label, 'Relay express');
   for (const text of [describeDelivery('relay', 34), describeDelivery('relay', 48, { urgent: true })]) {
-    assert.doesNotMatch(JSON.stringify(text), /same.day|today/i, 'Relay promises 24 hours, never the same day');
-    assert.match(text.detail, /within 24 hours/);
+    assert.doesNotMatch(JSON.stringify(text), /same.day|today/i, 'Relay promises 12 hours, never the same day');
+    assert.match(text.detail, /within 12 hours/);
     assert.doesNotMatch(text.detail, /48/);
   }
 });
@@ -326,7 +327,7 @@ test('a booked Relay rider stops the 24-hour auto-delivery clock', () => {
 });
 
 test('the shipped text for a Relay order carries the rider tracking link in one segment', () => {
-  const message = buildShippedSms({ id: 1042, relay: { trackingUrl: 'https://track.shabs.dev/k7Qm2xR9pLwd' } });
+  const message = buildShippedSms({ id: 7, orderNumber: 'RD-1042', relay: { trackingUrl: 'https://track.shabs.dev/k7Qm2xR9pLwd' } });
   assert.match(message, /Order RD-1042 is on its way with a Relay Dispatch rider/);
   assert.match(message, /https:\/\/track\.shabs\.dev\/k7Qm2xR9pLwd$/);
   assert.match(message, /^[\x20-\x7E]+$/);

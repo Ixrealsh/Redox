@@ -15,6 +15,7 @@ const mocks = {
   '@/lib/catalog-db': mockModule(`
     const copy = (value) => structuredClone(value);
     export const getDbOrderById = async (id) => (s.order?.id === id ? copy(s.order) : null);
+    export const getDbOrderByNumber = async (number) => (s.order?.orderNumber === 'RD-' + number ? copy(s.order) : null);
     export const setDbOrderStatus = async (id, status) => { s.order.status = status; return copy(s.order); };
     export const updateDbOrderRelay = async (id, patch, guard) => {
       const have = s.order.relay;
@@ -106,7 +107,7 @@ function reset(order = {}) {
     settings: normalizeDeliverySettings({}),
     relay: { price: 34, doorstep: true, points: [{ ...POINT }], landmarks: [{ ...MALL }], made: new Map(), collection: null },
     order: {
-      id: 1042, customerName: 'Ama Owusu', customerPhone: '0244102290', shippingAddress: 'Behind the church', totalQuantity: 1,
+      id: 1042, orderNumber: 'RD-1042', customerName: 'Ama Owusu', customerPhone: '0244102290', shippingAddress: 'Behind the church', totalQuantity: 1,
       items: [{ productName: 'Heavy Tee', color: 'Black', size: 'L', quantity: 1 }],
       deliveryMethod: 'relay', deliveryFee: 34, paymentStatus: 'paid', status: 'Pending',
       relay: { area: 'East Legon', urgent: false, quotedPrice: 34 }, ...order

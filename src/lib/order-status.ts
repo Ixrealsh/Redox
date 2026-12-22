@@ -5,6 +5,7 @@ import {
   setDbOrderStatus
 } from '@/lib/catalog-db';
 import { sendShippedSms } from '@/lib/sms';
+import { orderLogLabel } from '@/lib/order-reference';
 import { cancelRelayForOrder } from '@/lib/relay-dispatch';
 import { canCancelRelay, isRelayOrderActive } from '@/lib/relay-shared';
 import { ORDER_STATUSES, type Order } from '@/types/product';
@@ -48,7 +49,7 @@ export async function applyOrderStatus(orderId: number, status: string): Promise
         shippedSmsReason = result.reason;
         if (!result.sent) await releaseDbOrderShippedSmsClaim(orderId);
       } catch (error) {
-        console.error(`[orders] Shipping SMS failed for #RD-${orderId}:`, error);
+        console.error(`[orders] Shipping SMS failed for ${orderLogLabel(updated)}:`, error);
         shippedSmsSent = false;
         shippedSmsReason = 'send_failed';
         await releaseDbOrderShippedSmsClaim(orderId);

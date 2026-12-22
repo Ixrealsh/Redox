@@ -25,6 +25,9 @@ import {
 import { CreateOrderModal, type CreatedOrderResult } from './CreateOrderModal';
 import { PhonePayment } from './PhonePayment';
 import { isPhonePayment } from '@/lib/in-person-payment';
+import { orderLabel } from '@/lib/order-reference';
+import { isClearable, MIN_CLEANUP_AGE_HOURS, SINGLE_ORDER_CRITERIA } from '@/lib/order-cleanup-rules';
+import { CleanupOrdersModal } from './CleanupOrdersModal';
 import { SmsOrderEditor } from './SmsOrderEditor';
 import { BotPanel } from './BotPanel';
 import { DeliverySettingsPanel } from './DeliverySettingsPanel';
@@ -97,7 +100,7 @@ function ghs(amount: number): string {
 // Payment presentation
 // ----------------------------------------------------------------
 
-export type PaymentFilter = 'all' | 'paid' | 'unpaid' | 'attention' | 'failed' | 'instore';
+export type PaymentFilter = 'all' | 'paid' | 'unpaid' | 'attention' | 'failed' | 'unconfirmed' | 'instore';
 
 interface PaymentBadgeStyle {
   label: string;
@@ -143,6 +146,8 @@ function matchesPaymentFilter(order: Order, filter: PaymentFilter): boolean {
       return needsAttention(order);
     case 'failed':
       return order.paymentStatus === 'failed' || order.paymentStatus === 'abandoned';
+    case 'unconfirmed':
+      return !order.orderNumber;
     case 'instore':
       return order.source === 'admin';
     default:
@@ -179,7 +184,15 @@ function paymentMethodLabel(order: Order): string {
 
 /** Build a self-contained, white, print-ready order slip for a single order. */
 function buildOrderSlipHtml(order: Order, origin: string): string {
-  const ref = `#RD-${order.id}`;
+  // A slip is only as good as its number: an unconfirmed checkout says so plainly.
+  const ref = order.orderNumber ? `#${order.orderNumber}` : 'UNCONFIRMED';
+  const paymentLine = order.paymentStatus === 'paid'
+    ? `Paid · ${paymentMethodLabel(order)}`
+    : order.paymentMethod === 'COD' ? 'Pay on delivery' : 'Not paid yet';
+  const statusLine = order.deliveryMethod === 'store-pickup' && order.status === 'Shipped' ? 'Ready for pickup'
+    : order.deliveryMethod === 'store-pickup' && order.status === 'Delivered' ? 'Collected'
+      : order.deliveryMethod === 'none' && order.status === 'Delivered' ? 'Collected in person'
+        : order.status;
   const logoSrc = `${origin}/assets/icons/redoxlogo.png`;
 
   return `<!DOCTYPE html>
@@ -289,9 +302,17 @@ function buildOrderSlipHtml(order: Order, origin: string): string {
           <div class="d">${ghs(order.price)}</div>
         </div>
         <div class="stat order-id">
-          <div class="l">Order ID</div>
+          <div class="l">Order No.</div>
           <div class="d">${escapeHtml(ref)}</div>
         </div>
+      </div>
+      <div class="field">
+        <div class="l">Payment</div>
+        <div class="d">${escapeHtml(paymentLine)}</div>
+      </div>
+      <div class="field">
+        <div class="l">Status</div>
+        <div class="d">${escapeHtml(statusLine)} · ${escapeHtml(new Date(order.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }))}</div>
       </div>
     </div>
 
@@ -350,6 +371,7 @@ export function AdminDashboard({
   
   // Form Modal States
   const [showCreateOrderModal, setShowCreateOrderModal] = useState(false);
+  const [showCleanup, setShowCleanup] = useState(false);
   const [editOrder, setEditOrder] = useState<Order | null>(null);
   const [smsOrder, setSmsOrder] = useState<Order | null>(null);
   /** Newly created order, briefly highlighted in the table so it is easy to find. */
@@ -622,7 +644,7 @@ export function AdminDashboard({
       const data = await postOrderAction({ action: 'verifyPayment', orderId });
       patchOrder(data.order, orderId);
       await refreshOrders({ silent: true });
-      triggerNotification(`#RD-${orderId}: ${data.message}`, data.outcome === 'paid' ? 'success' : 'error');
+      triggerNotification(`${data.order ? orderLabel(data.order) : 'Order'}: ${data.message}`, data.outcome === 'paid' ? 'success' : 'error');
     } catch (err: any) {
       triggerNotification(err.message || 'Could not verify that payment.', 'error');
     } finally {
@@ -633,7 +655,8 @@ export function AdminDashboard({
   /** Confirms money that arrived outside Paystack — cash, transfer, direct MoMo. */
   const handleMarkPaid = async (order: Order) => {
     const note = window.prompt(
-      `Mark order #RD-${order.id} (GH₵${Number(order.price).toFixed(2)}) as PAID.\n\n` +
+      `Mark ${orderLabel(order)} (GH₵${Number(order.price).toFixed(2)}) as PAID.\n\n` +
+        (order.orderNumber ? '' : 'It gets its order number now.\n\n') +
         'Use this only for money received outside Paystack — cash on delivery, a bank transfer, ' +
         'or a direct mobile-money payment.\n\nAdd a short note for the record:',
       'Received directly'
@@ -665,8 +688,8 @@ export function AdminDashboard({
   const handleMarkUnpaid = async (order: Order) => {
     if (
       !window.confirm(
-        `Mark order #RD-${order.id} as UNPAID again?\n\nThis clears the recorded payment date and amount. ` +
-          'Only do this if the order was confirmed by mistake.'
+        `Mark ${orderLabel(order)} as UNPAID again?\n\nThis clears the recorded payment date and amount. ` +
+          'Only do this if the order was confirmed by mistake. It keeps its order number.'
       )
     ) {
       return;
@@ -706,10 +729,37 @@ export function AdminDashboard({
     }
   };
 
-  const handleDeleteOrder = async (orderId: number, isPaid: boolean) => {
+  /**
+   * Clears one checkout that never became an order. The server asks Paystack
+   * once more first: if it was paid after all, it is confirmed instead.
+   */
+  const handleClearOrder = async (order: Order) => {
+    if (!window.confirm(
+      `Clear ${orderLabel(order)} from ${order.customerName || 'this customer'} (GH₵${Number(order.price).toFixed(2)})?\n\n` +
+        'It was never confirmed, so it has no order number. We check with Paystack once more first: ' +
+        'if the money did arrive, the order is confirmed instead of cleared.'
+    )) return;
+
+    setBusyOrderId(order.id);
+    try {
+      const data = await postOrderAction({ action: 'clearUnconfirmed', orderId: order.id });
+      applyOrdersResponse(data);
+      ordersChangeSeq.current += 1;
+      if (activeOrderId === order.id && !data.orders?.some((o: Order) => o.id === order.id)) setActiveOrderId(null);
+      triggerNotification(data.message, data.cleanup?.cleared > 0 || data.cleanup?.rescued?.length > 0 ? 'success' : 'error');
+    } catch (err: any) {
+      triggerNotification(err.message || 'Could not clear that order.', 'error');
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleDeleteOrder = async (order: Order) => {
+    const orderId = order.id;
+    const isPaid = order.paymentStatus === 'paid';
     const warning = isPaid
-      ? `Order #RD-${orderId} has been PAID. Deleting it permanently destroys the only record of that payment.\n\nDelete anyway?`
-      : `Are you absolutely sure you want to permanently delete order #RD-${orderId}?`;
+      ? `Order ${orderLabel(order)} has been PAID. Deleting it permanently destroys the only record of that payment.\n\nDelete anyway?`
+      : `Are you absolutely sure you want to permanently delete order ${orderLabel(order)}?`;
     if (!window.confirm(warning)) return;
 
     try {
@@ -722,7 +772,7 @@ export function AdminDashboard({
         ordersChangeSeq.current += 1;
         setOrders(prev => prev.filter(o => o.id !== orderId));
         if (activeOrderId === orderId) setActiveOrderId(null);
-        triggerNotification(`Order #RD-${orderId} deleted permanently!`, 'success');
+        triggerNotification(`Order ${orderLabel(order)} deleted permanently.`, 'success');
       } else {
         throw new Error(data.error || 'Failed to delete order.');
       }
@@ -743,14 +793,14 @@ export function AdminDashboard({
     await refreshProductInventory();
 
     if (isPhonePayment(result.order.paymentReference) && result.order.paymentStatus !== 'paid') {
-      triggerNotification(`Order #RD-${result.order.id} saved. Payment hasn’t been confirmed yet.`, 'success');
+      triggerNotification('Payment request saved. The order gets its number once the payment is confirmed.', 'success');
       return;
     }
 
     triggerNotification(
       result.duplicate
-        ? `Order #RD-${result.order.id} already existed — it was not created twice.`
-        : `Order #RD-${result.order.id} created.${result.smsSent ? ' Customer notified by SMS.' : result.order.smsDeferred ? ' SMS saved for later.' : ' SMS not delivered.'}`,
+        ? `Order ${orderLabel(result.order)} already existed — it was not created twice.`
+        : `Order ${orderLabel(result.order)} created${result.order.status === 'Delivered' ? ' and marked Delivered (collected in person)' : ''}.${result.smsSent ? ' Customer notified by SMS.' : result.order.smsDeferred ? ' SMS saved for later.' : ' SMS not delivered.'}`,
       result.smsSent || result.duplicate || result.order.smsDeferred ? 'success' : 'error'
     );
   };
@@ -1764,6 +1814,7 @@ export function AdminDashboard({
   const adminCommands: AdminCommand[] = [
     { id: 'new-order', label: 'New order', hint: 'Record an in-person sale', keywords: 'sale create add in-store walk-in', run: () => setShowCreateOrderModal(true) },
     { id: 'new-product', label: 'Create product', hint: 'Add a new item to the catalog', keywords: 'add new item upload', run: openNewProduct },
+    { id: 'cleanup', label: 'Clean up unconfirmed orders', hint: 'Clear failed, abandoned and unpaid checkouts', keywords: 'delete clear failed abandoned unpaid junk tidy', run: () => { setActiveTab('orders'); setShowCleanup(true); } },
     { id: 'verify', label: 'Verify pending payments', hint: 'Check every unpaid order with Paystack', keywords: 'paystack reconcile confirm unpaid momo card', run: () => { setActiveTab('orders'); void handleReconcilePayments(); } },
     { id: 'sync', label: 'Sync orders', hint: 'Reload the latest orders', keywords: 'refresh reload', run: () => { setActiveTab('orders'); void refreshOrders(); scrollToId('admin-sections'); } },
     { id: 'needs-checking', label: 'Show orders needing checking', hint: 'Unpaid card orders over an hour old', keywords: 'attention problem stuck', run: () => { setPaymentFilter('attention'); goToSection('orders'); } },
@@ -2149,6 +2200,13 @@ export function AdminDashboard({
               </button>
               <button
                 className={styles.saveButton}
+                onClick={() => setShowCleanup(true)}
+                title="Clear checkouts that were never paid: failed, abandoned or left unpaid. Confirmed orders are never touched."
+              >
+                🧹 Clean up unconfirmed
+              </button>
+              <button
+                className={styles.saveButton}
                 onClick={() => refreshOrders()}
                 disabled={isRefreshingOrders}
                 title="Orders reload by themselves every 30 seconds. Use this to reload right now."
@@ -2223,6 +2281,7 @@ export function AdminDashboard({
                 ['unpaid', `Unpaid (${orders.filter((o) => o.paymentStatus === 'unpaid').length})`],
                 ['attention', `Needs checking (${orders.filter(needsAttention).length})`],
                 ['failed', `Failed (${orders.filter((o) => o.paymentStatus === 'failed' || o.paymentStatus === 'abandoned').length})`],
+                ['unconfirmed', `No number yet (${orders.filter((o) => !o.orderNumber).length})`],
                 ['instore', `In-store (${orders.filter((o) => o.source === 'admin').length})`],
                 ['all', `All (${orders.length})`]
               ] as [PaymentFilter, string][]).map(([key, label]) => (
@@ -2253,7 +2312,7 @@ export function AdminDashboard({
 
           {activeOrder && (
             <div className={styles.activeOrderBar}>
-              <span><strong>Active order</strong> #RD-{activeOrder.id} · {activeOrder.customerName}</span>
+              <span><strong>Active order</strong> {orderLabel(activeOrder)} · {activeOrder.customerName}</span>
               <div className={styles.activeOrderBarActions}>
                 {!matchesPaymentFilter(activeOrder, paymentFilter) && (
                   <button onClick={() => setPaymentFilter('all')} type="button">Show order</button>
@@ -2314,9 +2373,16 @@ export function AdminDashboard({
                       }}
                     >
                       <td data-label="Order" style={{ padding: 'var(--space-3)', color: '#555' }}>
-                        <div>#RD-{o.id}</div>
+                        {o.orderNumber ? (
+                          <div style={{ color: '#ddd', fontWeight: 700 }}>#{o.orderNumber}</div>
+                        ) : (
+                          <div className={styles.unconfirmedBadge} title="No order number until the payment is confirmed">
+                            UNCONFIRMED
+                            <small>Number given once paid</small>
+                          </div>
+                        )}
                         <button
-                          aria-label={activeOrderId === o.id ? `Clear active order #RD-${o.id}` : `Mark order #RD-${o.id} active`}
+                          aria-label={activeOrderId === o.id ? `Clear active order ${orderLabel(o)}` : `Mark order ${orderLabel(o)} active`}
                           aria-pressed={activeOrderId === o.id}
                           className={`${styles.orderActiveButton} ${activeOrderId === o.id ? styles.orderActiveButtonSelected : ''}`}
                           onClick={() => setActiveOrderId((current) => current === o.id ? null : o.id)}
@@ -2685,8 +2751,22 @@ export function AdminDashboard({
                           >
                             ⎙ Print
                           </button>
+                          {!o.orderNumber && (
+                            <button
+                              className={styles.clearOrderButton}
+                              disabled={busyOrderId === o.id || !isClearable(o, SINGLE_ORDER_CRITERIA, reportNow.getTime())}
+                              onClick={() => handleClearOrder(o)}
+                              title={isClearable(o, SINGLE_ORDER_CRITERIA, reportNow.getTime())
+                                ? 'Check with Paystack once more, then clear this unconfirmed checkout.'
+                                : `Can be cleared once it is ${MIN_CLEANUP_AGE_HOURS} hour old and not being fulfilled.`}
+                              type="button"
+                            >
+                              🧹 Clear
+                            </button>
+                          )}
+                          {o.orderNumber && (
                           <button
-                            onClick={() => handleDeleteOrder(o.id, o.paymentStatus === 'paid')}
+                            onClick={() => handleDeleteOrder(o)}
                             style={{
                               background: 'rgba(239, 68, 68, 0.15)',
                               color: '#ef4444',
@@ -2703,6 +2783,7 @@ export function AdminDashboard({
                           >
                             Delete
                           </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2712,6 +2793,19 @@ export function AdminDashboard({
             </div>
           )}
         </div>
+      )}
+
+      {showCleanup && (
+        <CleanupOrdersModal
+          now={reportNow.getTime()}
+          onClose={() => setShowCleanup(false)}
+          onDone={(data) => {
+            ordersChangeSeq.current += 1;
+            applyOrdersResponse(data);
+            triggerNotification(data.message, data.cleanup.cleared > 0 || data.cleanup.rescued.length > 0 ? 'success' : 'error');
+          }}
+          orders={orders}
+        />
       )}
 
       {/* In-person order creation */}
@@ -2733,7 +2827,7 @@ export function AdminDashboard({
           onCreated={() => {}}
           onUpdated={(updated) => {
             patchOrder(updated, updated.id);
-            triggerNotification(`Order #RD-${updated.id} updated.`, 'success');
+            triggerNotification(`Order ${orderLabel(updated)} updated.`, 'success');
             void refreshProductInventory();
           }}
           onSmsUpdated={(updated) => patchOrder(updated, updated.id)}

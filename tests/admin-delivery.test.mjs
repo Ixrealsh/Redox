@@ -352,7 +352,7 @@ test('bot order lookups support IDs and names without guessing ambiguous custome
   assert.equal((await lookup('name=Ama', 'wrong')).status, 401);
   assert.equal((await lookup('name=A')).status, 400);
   assert.equal((await lookup('name=Ama&reference=42')).status, 400);
-  state.existing = { ...base, id: 42, status: 'Processing', paymentStatus: 'paid', price: 134 };
+  state.existing = { ...base, id: 42, orderNumber: 'RD-42', status: 'Processing', paymentStatus: 'paid', price: 134 };
   const one = await (await lookup('reference=42')).json();
   assert.equal(state.referenceSearch, 'RD-42'); assert.equal(one.order.orderNumber, 'RD-42');
   state.nameMatches = [state.existing];

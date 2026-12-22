@@ -194,7 +194,9 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     const unavailable = 'I couldn’t match that order to this WhatsApp number. Check the RD number, or type human and we’ll help.';
     try {
       const { order } = await request(config, '/api/integrations/orders?reference=RD-' + id);
-      if (!order || phone(order.customerPhone) !== from || String(order.id) !== id) return unavailable;
+      // Only confirmed orders have a public number (RD-…), and it is not the internal id.
+      const number = String(order?.orderNumber || '').replace(/^#?RD-/i, '');
+      if (!order || phone(order.customerPhone) !== from || !number || number !== id) return unavailable;
       return 'RD-' + id + ' · ' + order.status + '\nPayment: ' + order.paymentStatus + '\nTotal: GHS ' + order.price;
     } catch { return unavailable; }
   }

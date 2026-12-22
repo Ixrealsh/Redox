@@ -4,6 +4,10 @@ CREATE OR REPLACE FUNCTION guard_phone_payment() RETURNS trigger LANGUAGE plpgsq
 BEGIN
   IF OLD.payment_reference LIKE 'RDX-IP-%' THEN
     IF TG_OP = 'DELETE' THEN
+      -- Paystack's final answer was "not paid", so there is nothing left to reconcile.
+      IF OLD.payment_status IN ('failed', 'abandoned') AND OLD.order_number IS NULL THEN
+        RETURN OLD;
+      END IF;
       RAISE EXCEPTION 'Phone payment records must be retained for reconciliation.';
     END IF;
     IF ROW(NEW.price, NEW.items, NEW.customer_phone, NEW.customer_email,
@@ -26,6 +30,11 @@ BEGIN
     IF NEW.status IN ('Processing', 'Shipped', 'Delivered') AND NEW.payment_status <> 'paid' THEN
       RAISE EXCEPTION 'Verify payment before fulfilling this order.';
     END IF;
+  END IF;
+  -- NEW is null when deleting, and a BEFORE trigger that returns null
+  -- silently cancels the delete.
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
   END IF;
   RETURN NEW;
 END;

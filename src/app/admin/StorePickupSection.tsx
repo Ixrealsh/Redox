@@ -139,7 +139,7 @@ export function StorePickupSection({ settings, busyId, persist }: StorePickupSec
         id="store-pickup-ready"
         maxLength={80}
         onChange={(event) => update({ readyTime: event.target.value })}
-        placeholder="e.g. Ready within 24 hours"
+        placeholder="e.g. Pick up anytime that suits you"
         type="text"
         value={form.readyTime}
       />

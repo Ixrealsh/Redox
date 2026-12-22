@@ -99,5 +99,7 @@ test('order numbers and gateway references stay distinct', () => {
   assert.equal(parsePublicOrderId('#RD-42'), 42);
   assert.equal(parsePublicOrderId('RD-42extra'), null);
   assert.equal(parsePublicOrderId('RDX-42-1234'), null);
-  assert.match(buildPaymentReference(42), /^RDX-42-[A-F0-9]{8}$/);
+  // A reference never carries an order number: one is only given once paid.
+  assert.match(buildPaymentReference(), /^RDX-T[A-Z0-9]+-[A-F0-9]{8}$/);
+  assert.equal(parsePublicOrderId(buildPaymentReference()), null);
 });

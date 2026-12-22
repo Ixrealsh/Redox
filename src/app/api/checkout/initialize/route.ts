@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { rateLimit, requestKey } from '@/lib/rate-limit';
-import { createDbOrderWithStock, findDbOrderByClientRequestId, rebrandDbOrderReference } from '@/lib/catalog-db';
+import { createDbOrderWithStock, findDbOrderByClientRequestId } from '@/lib/catalog-db';
 import { isDbConfigured } from '@/lib/db';
 import { deliveryFeeChanged, quoteDeliveryForCheckout } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
@@ -21,7 +21,7 @@ function checkoutResponse(order: Order, reference: string, publicKey: string, re
   return NextResponse.json({
     success: true,
     orderId: order.id,
-    orderNumber: `RD-${order.id}`,
+    // No order number yet: it is given once the payment is confirmed.
     reference,
     publicKey,
     email: order.customerEmail,
@@ -170,18 +170,11 @@ export async function POST(request: Request) {
       );
     }
 
-    // 4. Upgrade the reference so it carries the order number. Best effort — the
-    //    provisional reference is already unique and perfectly usable.
-    let reference = provisionalReference;
-    const branded = buildPaymentReference(order.id);
-    if (await rebrandDbOrderReference(order.id, branded)) {
-      reference = branded;
-    }
-
-    // 5. The purchase, attached to the transaction itself: Paystack renders these
-    //    custom fields on the dashboard and in the receipt email.
+    // The order has no number until its payment is confirmed; until then the
+    // reference is how the customer, Paystack and the admin refer to it.
+    const reference = provisionalReference;
     console.log(
-      `[checkout] Order #RD-${order.id} recorded before payment (${reference}), GH₵${grandTotal.toFixed(2)}.`
+      `[checkout] Checkout ${reference} recorded before payment (row ${order.id}), GH₵${grandTotal.toFixed(2)}.`
     );
 
     return checkoutResponse(order, reference, publicKey, request);

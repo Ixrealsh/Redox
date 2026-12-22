@@ -85,7 +85,7 @@ export async function POST(request: Request) {
 
       // The old reference is spent but unpaid, so move this order onto a fresh
       // one before trying again.
-      const rotated = buildPaymentReference(order.id);
+      const rotated = buildPaymentReference();
       if (await rebrandDbOrderReference(order.id, rotated)) {
         reference = rotated;
         result = await attempt(rotated);

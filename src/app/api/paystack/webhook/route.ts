@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { orderLogLabel } from '@/lib/order-reference';
 import { findDbOrderByPaymentRef, markDbOrderRefunded } from '@/lib/catalog-db';
 import { settleOrderPayment } from '@/lib/payment-service';
 import { PAYSTACK_SIGNATURE_HEADER, isPaystackConfigured, verifyPaystackSignature } from '@/lib/paystack-server';
@@ -66,7 +67,9 @@ export async function POST(request: Request) {
     if (!order) {
       // Not one of ours (or a transaction started outside this store). Ack it —
       // retrying will not make an order appear.
-      console.warn(`[webhook] ${eventName} for unknown reference ${reference}.`);
+      // A success here means money with no order: say so loudly.
+      const log = eventName === 'charge.success' ? console.error : console.warn;
+      log(`[webhook] ${eventName} for unknown reference ${reference}.${eventName === 'charge.success' ? ' MONEY RECEIVED WITH NO ORDER: check Paystack.' : ''}`);
       return NextResponse.json({ received: true });
     }
 
@@ -80,7 +83,7 @@ export async function POST(request: Request) {
       });
 
       console.log(
-        `[webhook] ${eventName} for order #RD-${order.id} (${reference}) → ${result.outcome}` +
+        `[webhook] ${eventName} for order ${orderLogLabel(result.order)} (${reference}) → ${result.outcome}` +
           `${result.transitioned ? ' (state changed)' : ''}.`
       );
 
@@ -93,9 +96,9 @@ export async function POST(request: Request) {
     if (eventName === 'refund.processed' || eventName === 'refund.pending' || eventName === 'charge.dispute.create') {
       if (eventName === 'refund.processed') {
         await markDbOrderRefunded(order.id, 'Refund confirmed by Paystack.');
-        console.log(`[webhook] Order #RD-${order.id} marked refunded.`);
+        console.log(`[webhook] Order ${orderLogLabel(order)} marked refunded.`);
       } else {
-        console.warn(`[webhook] ${eventName} raised on order #RD-${order.id} — review it in the admin panel.`);
+        console.warn(`[webhook] ${eventName} raised on order ${orderLogLabel(order)} — review it in the admin panel.`);
       }
       return NextResponse.json({ received: true });
     }

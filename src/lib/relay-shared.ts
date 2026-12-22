@@ -1,9 +1,11 @@
+import { RELAY_PROMISE_HOURS } from './delivery.ts';
+
 /**
  * Relay Dispatch: rider delivery across Greater Accra, and collection from
  * Relay's staffed pickup points.
  * API guide: https://relay.shabs.dev/developers
  *
- * The shop promises delivery within 24 hours of booking (Express goes first in
+ * The shop promises delivery within 12 hours of booking (Express goes first in
  * the rider's run). It is never "same day", so nothing here may say so.
  *
  * The parts of the integration that are pure data — no network, no secrets —
@@ -300,6 +302,15 @@ function forwardOnly(target: string | null, current: string): string | null {
   return ORDER_RANK[target] > from ? target : null;
 }
 
+/**
+ * The order_ref Relay stores and sends back with every update: the order
+ * number. A row without one is never booked (it is not paid); the fallback
+ * cannot be mistaken for a real number, so its updates are ignored.
+ */
+export function relayOrderRef(order: { id: number; orderNumber?: string }): string {
+  return order.orderNumber || `UNNUMBERED-${order.id}`;
+}
+
 /** Same order, same key: Relay answers a repeat with the delivery it already made. */
 export function relayIdempotencyKey(orderId: number, attempt = 1): string {
   return attempt > 1 ? `redox-RD-${orderId}-r${attempt}` : `redox-RD-${orderId}`;
@@ -333,6 +344,8 @@ export function agreedRelayPrice(relay: Pick<RelayOrderInfo, 'quotedPrice' | 'ac
 
 interface DispatchableOrder {
   id: number;
+  /** Every paid order has one; only paid orders are sent to Relay. */
+  orderNumber?: string;
   customerName: string;
   customerPhone: string;
   shippingAddress: string;
@@ -372,12 +385,12 @@ export function buildRelayDeliveryBody(order: DispatchableOrder) {
     },
     item: relayItemSummary(order),
     collect: 0,
-    order_ref: `RD-${order.id}`,
+    order_ref: relayOrderRef(order),
     urgent: relay.urgent === true,
     // Orders from before prices were stored have none to check against.
     ...(price > 0 ? { expected_price: price } : {}),
     fee_paid_by: 'shop' as const,
-    note: clip(`REDOXDESIGNX order RD-${order.id}. Payment confirmed, nothing to collect.`, 500)
+    note: clip(`REDOXDESIGNX order ${relayOrderRef(order)}. Payment confirmed, nothing to collect.`, 500)
   };
 }
 
@@ -390,7 +403,7 @@ export function buildRelayCollectionBody(order: DispatchableOrder) {
     point_version: pickup.version,
     expected_fee_pesewas: Math.round(pickup.fee * 100),
     customer: { name: clip(order.customerName, 120), phone: order.customerPhone.trim() },
-    order_ref: `RD-${order.id}`,
+    order_ref: relayOrderRef(order),
     item: relayItemSummary(order)
   };
 }
@@ -592,15 +605,17 @@ export function formatRelayArrival(eta: { from: string; to: string } | null | un
 
 /** The last moment of a promise or a hold, e.g. "Sun 14 Dec, 3 pm". */
 /**
- * When the customer was promised their parcel: within 24 hours of booking.
- * Relay's `due_by` is booking + 48 hours for Standard (+ 24 for Express), so
- * Standard is brought forward by the 24 hours the shop promises on top.
+ * When the customer was promised their parcel: RELAY_PROMISE_HOURS after
+ * booking. Relay's `due_by` is booking + 48 hours for Standard (+ 24 for
+ * Express), so the booking time is worked back from it and the shop's own,
+ * shorter promise counted forward.
  */
 export function relayPromisedBy(relay: { dueBy?: string | null; urgent?: boolean } | null | undefined): string | null {
   if (!relay?.dueBy) return null;
   const due = new Date(relay.dueBy);
   if (Number.isNaN(due.getTime())) return null;
-  return relay.urgent ? due.toISOString() : new Date(due.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const relayHours = relay.urgent ? 24 : 48;
+  return new Date(due.getTime() - (relayHours - RELAY_PROMISE_HOURS) * 60 * 60 * 1000).toISOString();
 }
 
 export function formatRelayDeadline(iso: string | null | undefined, now = new Date()): string {

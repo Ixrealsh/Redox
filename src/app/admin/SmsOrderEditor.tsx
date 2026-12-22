@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import type { Order } from '@/types/product';
 import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import styles from './Admin.module.css';
+import { orderLabel } from '@/lib/order-reference';
 
 interface SmsOrderEditorProps {
   order: Order;
@@ -52,7 +53,7 @@ export function SmsOrderEditor({ order, onClose, onSaved }: SmsOrderEditorProps)
     <div className={styles.modalOverlay} onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
       <div aria-labelledby="sms-editor-title" aria-modal="true" className={`${styles.modalContent} ${styles.smsEditor}`} role="dialog">
         <div className={styles.modalHeader}>
-          <h2 className={styles.modalTitle} id="sms-editor-title">SMS · Order #RD-{order.id}</h2>
+          <h2 className={styles.modalTitle} id="sms-editor-title">SMS · Order {orderLabel(order)}</h2>
           <button aria-label="Close SMS editor" className={styles.closeButton} disabled={saving} onClick={onClose} type="button">×</button>
         </div>
         <form className={styles.smsEditorForm} onSubmit={handleSave}>

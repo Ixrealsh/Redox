@@ -265,7 +265,7 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       try {
         // Keep this exact signed token across retries, timeouts and restarts.
         const result = await request(config, '/api/integrations/orders', { action: 'confirm', token: pending.preview.token, customerConfirmed: true, paymentReceived: true, sendSmsNow });
-        const receipt = `Your order ${result.order.orderNumber || `#RD-${result.order.id}`} is saved.\nPayment: received\n${pending.preview.separateDelivery ? 'Delivery payable separately.\n' : ''}Total: GHS ${result.order.price.toFixed(2)}\nStatus: ${result.order.status}`;
+        const receipt = `Your order${result.order.orderNumber ? ' #' + result.order.orderNumber : ''} is saved.\nPayment: received\n${pending.preview.separateDelivery ? 'Delivery payable separately.\n' : ''}Total: GHS ${result.order.price.toFixed(2)}\nStatus: ${result.order.status}`;
         delete session.pending;
         delete session.selectedLocation;
         delete session.payLater; delete session.draft;

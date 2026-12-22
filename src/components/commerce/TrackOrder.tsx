@@ -19,7 +19,8 @@ interface TrackedItem {
 }
 
 interface TrackedOrder {
-  id: number;
+  /** "RD-123", or null while the payment is still being confirmed. */
+  orderNumber: string | null;
   reference?: string;
   status: string;
   paymentStatus: string;
@@ -38,9 +39,9 @@ const STEPS = ['Placed', 'Processing', 'Shipped', 'Delivered'];
 const STORE_PICKUP_STEP_LABELS: Record<string, string> = { Shipped: 'Ready to collect', Delivered: 'Collected' };
 
 /** What a store pickup customer should do next, for each status. */
-function storePickupNote(status: string, paid: boolean, orderId: number): string {
+function storePickupNote(status: string, paid: boolean, orderNumber: string | null): string {
   if (!paid) return 'Once your payment is confirmed, we’ll start getting it ready.';
-  if (status === 'Shipped') return `Your order is waiting for you. Show your order number RD-${orderId} when you come.`;
+  if (status === 'Shipped') return orderNumber ? `Your order is waiting for you. Show your order number ${orderNumber} when you come.` : 'Your order is waiting for you. Show your order text when you come.';
   if (status === 'Delivered') return 'Collected. Enjoy your order!';
   if (status === 'Cancelled') return 'This order was cancelled.';
   return 'We’re getting your order ready. We’ll text you as soon as you can collect it.';
@@ -138,7 +139,7 @@ export function TrackOrder() {
       {order && !loading && (
         <div className={styles.result} aria-live="polite">
           <div className={styles.summary}>
-            <p className={styles.eyebrow}>Order RD-{order.id}</p>
+            <p className={styles.eyebrow}>{order.orderNumber ? `Order ${order.orderNumber}` : 'Order number given once payment is confirmed'}</p>
             <h2>{order.status === 'Pending' ? 'Order placed'
               // "Shipped" would send nobody to the pickup point.
               : order.status === 'Shipped' && (order.relay?.pickup || isStorePickup) ? 'Ready to collect'
@@ -154,7 +155,7 @@ export function TrackOrder() {
           {isStorePickup && deliverySettings.storePickup.address && (
             <div className={styles.storePickup}>
               <StorePickupCard
-                note={storePickupNote(order.status, order.paymentStatus === 'paid', order.id)}
+                note={storePickupNote(order.status, order.paymentStatus === 'paid', order.orderNumber)}
                 ready={order.status === 'Shipped'}
                 status={order.status === 'Shipped' ? 'Ready to collect' : order.status === 'Delivered' ? 'Collected' : 'Pick up at our store'}
                 store={deliverySettings.storePickup}
@@ -162,7 +163,7 @@ export function TrackOrder() {
             </div>
           )}
           {order.relay && (
-            <RelayTrackCard orderRef={activeRef || `RD-${order.id}`} paid={order.paymentStatus === 'paid'} relay={order.relay} />
+            <RelayTrackCard orderRef={activeRef || order.orderNumber || ''} paid={order.paymentStatus === 'paid'} relay={order.relay} />
           )}
           {currentStep >= 0 && !order.relay?.booked && (
             <details className={styles.details}>

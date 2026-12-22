@@ -36,6 +36,7 @@ const mocks = {
     export const markDbOrderRefunded = async () => {};
     export const touchDbOrderVerification = async () => {};
     export const claimDbOrderSms = async () => false;
+    export const claimDbOrderAdminSms = async () => false;
     export const releaseDbOrderSmsClaim = async () => {};
     export const claimDbOrderStockRelease = async () => { s.releases++; return undefined; };
     export const unclaimDbOrderStockRelease = async () => {};

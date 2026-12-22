@@ -64,7 +64,6 @@ export interface CheckoutLine {
 
 export interface CheckoutSession {
   orderId: number;
-  orderNumber: string;
   reference: string;
   publicKey: string;
   email: string;
@@ -82,7 +81,6 @@ export interface CheckoutSession {
 export interface PendingCheckout {
   reference: string;
   orderId: number;
-  orderNumber: string;
   savedAt: number;
   /** False for a Buy-now order, which must not empty the customer's bag. */
   fromCart?: boolean;
@@ -109,7 +107,6 @@ export function rememberPendingCheckout(session: CheckoutSession, fromCart = tru
     const pending: PendingCheckout = {
       reference: session.reference,
       orderId: session.orderId,
-      orderNumber: session.orderNumber,
       savedAt: Date.now(),
       fromCart
     };

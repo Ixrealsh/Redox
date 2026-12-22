@@ -13,6 +13,7 @@ import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import { deliveryFeeChanged, quoteDeliveryForCheckout, type ServerDeliveryQuote } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
+import { orderLabel } from '@/lib/order-reference';
 
 const PAYMENT_CHANNELS: Record<string, string> = { CASH: 'cash', MOMO: 'mobile_money', BANK: 'bank_transfer', COD: 'cash_on_delivery' };
 function isUniqueViolation(error: any): boolean {
@@ -57,7 +58,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
         duplicate: true,
         smsSent: existing.smsSent,
         paymentMessage: isPhonePayment(existing.paymentReference) ? 'This payment request is already saved. Check its status; no second prompt was sent.' : undefined,
-        message: `Order #RD-${existing.id} was already created.`,
+        message: `Order ${orderLabel(existing)} was already created.`,
         order: existing
       });
     }
@@ -135,6 +136,12 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
       .filter(Boolean)
       .join(' | ');
 
+    // Collected in person at the counter: the customer leaves with it, so the
+    // order is complete. A customer who will come in later (storePickup) waits
+    // in Pending like a website order, and a phone payment must clear first.
+    const collectedNow = input.deliveryMode === 'pickup' && !input.storePickup && !input.phonePayment;
+    const fulfilmentStatus = collectedNow ? 'Delivered' : input.fulfilmentStatus || 'Pending';
+
     // "Paid now" and "cash on delivery" are contradictory. Money in hand is cash,
     // so the method and the channel cannot disagree about which it was.
     const settledMethod = input.paymentMethod === 'COD' ? 'CASH' : input.paymentMethod;
@@ -179,7 +186,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
           ? {
               paymentMethod: settledMethod,
               momoNetwork: settledMethod === 'MOMO' ? input.momoNetwork : undefined,
-              status: input.fulfilmentStatus || 'Pending',
+              status: fulfilmentStatus,
               paymentStatus: 'paid' as const,
               paidAt: now,
               amountPaid: grandTotal,
@@ -192,7 +199,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
               // Nothing has been collected yet, so the order is cash on delivery
               // whatever the merchant intends to be paid with later.
               paymentMethod: 'COD',
-              status: input.fulfilmentStatus || 'Pending',
+              status: fulfilmentStatus,
               paymentStatus: 'unpaid' as const,
               paymentNote: noteParts || 'Created in person by an admin — payment on delivery.'
             })
@@ -209,7 +216,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
             duplicate: true,
             smsSent: winner.smsSent,
             paymentMessage: isPhonePayment(winner.paymentReference) ? 'This payment request is already saved. Check its status; no second prompt was sent.' : undefined,
-            message: `Order #RD-${winner.id} was already created.`,
+            message: `Order ${orderLabel(winner)} was already created.`,
             order: winner
           });
         }
@@ -234,7 +241,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
         success: true, duplicate: false, order: payment.order,
         smsSent: payment.order.smsSent, paymentMessage: payment.message,
         paymentRequestAccepted: payment.requestAccepted,
-        message: `Order #RD-${order.id} saved.`,
+        message: `Payment request saved. The order gets its number once the payment is confirmed.`,
         smsReason: 'Confirmation SMS is sent only after verified payment, if selected.'
       });
     }
@@ -250,7 +257,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
     const msisdn = formatGhanaPhone(order.customerPhone);
 
     console.log(
-      `[admin-order] Order #RD-${order.id} created in the panel — GH₵${grandTotal.toFixed(2)}` +
+      `[admin-order] Order ${orderLabel(order)} created in the panel — GH₵${grandTotal.toFixed(2)}` +
         `${extrasTotal > 0 ? ` (incl. GH₵${extrasTotal.toFixed(2)} services)` : ''}` +
         `${discount > 0 ? ` (GH₵${discount.toFixed(2)} off)` : ''}, ` +
         `${paidNow ? 'paid' : 'unpaid'}, SMS ${!sendSmsNow ? 'deferred' : smsSent ? 'sent' : 'not sent'}.`
@@ -267,7 +274,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
         : isValidGhanaPhone(msisdn)
         ? 'The SMS gateway did not accept the message. You can resend it from the orders table.'
         : `"${order.customerPhone}" is not a valid Ghanaian number, so no text was sent.`,
-      message: `Order #RD-${order.id} created.`,
+      message: `Order ${orderLabel(order)} created.`,
       order: { ...order, smsSent, smsDeferred: !sendSmsNow }
     });
   } catch (error: any) {

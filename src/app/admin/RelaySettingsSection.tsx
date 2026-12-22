@@ -123,7 +123,7 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
         ? 'Relay refused the key. Customers don’t see it until this is fixed.'
         : status.fulfilment?.doorstep === false
           ? 'Riders are off in Relay (pickup only). Customers see your pickup points.'
-          : 'Accra customers see rider delivery first: within 24 hours.';
+          : 'Accra customers see rider delivery first: within 12 hours.';
   const points = status?.fulfilment?.points.length ?? 0;
 
   const switchRow = (key: Exclude<keyof RelaySettings, 'enabled'>, title: string, body: string, onText: string, offText: string) => (

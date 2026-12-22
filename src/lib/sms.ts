@@ -1,4 +1,5 @@
 import type { Order } from '@/types/product';
+import { customerOrderRef, orderLogLabel } from '@/lib/order-reference';
 import { formatGhanaPhone, isValidGhanaPhone } from './phone';
 import { buildShippedSms } from './shipping-sms';
 import { countSmsSegments, toGsm7 } from './gsm7';
@@ -29,7 +30,8 @@ function truncate(value: string, max: number): string {
  * order lands under 160 chars and therefore bills as one credit.
  */
 export function buildOrderSms(order: Order): string {
-  const trackingRef = `RD-${order.id}`;
+  // Only confirmed orders are texted, and every confirmed order has a number.
+  const trackingRef = customerOrderRef(order);
 
   // Group by product first: a cart can interleave products, and repeating the
   // product name on every size would waste characters.
@@ -213,7 +215,10 @@ async function sendToRecipient(
  * Awaited by the caller on purpose: a detached promise is not guaranteed to run
  * to completion once a serverless function has returned its response.
  */
-export async function sendOrderSms(order: Order): Promise<SmsResult> {
+export async function sendOrderSms(
+  order: Order,
+  options: { includeAdmin?: boolean } = {}
+): Promise<SmsResult> {
   const config = readHubtelConfig();
 
   if (!config) {
@@ -236,10 +241,10 @@ export async function sendOrderSms(order: Order): Promise<SmsResult> {
    * typed into the panel themselves is not news to them, so that copy would be a
    * paid SMS credit spent on something they already know.
    *
-   * Read off the order rather than passed in, so a later retry — the
-   * reconciliation sweep's `listDbOrdersMissingSms` pass — makes the same call.
+   * The caller also decides: the admin is told about an order once, never again
+   * on a retry or a "Resend" (`includeAdmin: false`).
    */
-  const wantsAdminCopy = order.source !== 'admin';
+  const wantsAdminCopy = options.includeAdmin !== false && order.source !== 'admin';
 
   // Dedupe so an admin ordering from their own number is not billed twice.
   if (wantsAdminCopy && isValidGhanaPhone(adminMsisdn) && adminMsisdn !== customerMsisdn) {
@@ -262,7 +267,7 @@ export async function sendOrderSms(order: Order): Promise<SmsResult> {
   const sent = Boolean(customerDelivery?.ok);
 
   console.log(
-    `[SMS] Order #RD-${order.id}: ${deliveries.filter((d) => d.ok).length}/${deliveries.length} delivered, ` +
+    `[SMS] Order ${orderLogLabel(order)}: ${deliveries.filter((d) => d.ok).length}/${deliveries.length} delivered, ` +
       `${message.length} chars / ${segments} segment(s) each.`
   );
 

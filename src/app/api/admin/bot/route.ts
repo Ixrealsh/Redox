@@ -162,8 +162,12 @@ export async function POST(request: Request) {
         }), Number(item.data.total), false);
         const result = await created.json();
         if (!created.ok || !result.order) return reply({ error: result.error || 'The order could not be created.' }, created.status || 400);
-        // The live site's public order number is RD-<id>.
-        const orderRef = `RD-${result.order.id}`;
+        // Paid orders always earn their public number (RD-…). It is not the internal id, so it is never guessed.
+        const orderRef: string = result.order.orderNumber || '';
+        if (!orderRef) {
+          await updateInboxItem(item.id, { status: 'done', stage: 'completed', unread: 0, data: { orderRef: 'created' }, note: 'Order created as paid, but it has no order number yet.' });
+          return reply({ ok: true, orderRef: 'created', warning: 'The order was created as paid, but it has no order number yet, so the customer was not messaged. Check it in Orders and reply from the inbox.' });
+        }
         const message = fillPaidMessage(body.text, orderRef, `${resolveSiteUrl(request)}/track-order?ref=${orderRef}`);
         await updateInboxItem(item.id, { status: 'done', stage: 'completed', unread: 0, data: { orderRef }, note: `Paid by ${body.paymentMethod === 'MOMO' ? `${body.momoNetwork} MoMo` : body.paymentMethod === 'BANK' ? 'bank transfer' : 'cash'}. Order ${orderRef} created.` });
         try {

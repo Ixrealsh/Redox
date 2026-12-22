@@ -97,8 +97,8 @@ export function CheckoutComplete() {
       {order && (
         <div className={styles.details}>
           <div>
-            <span className={styles.label}>Order reference</span>
-            <strong>#{order.orderNumber}</strong>
+            <span className={styles.label}>Order number</span>
+            <strong>{order.orderNumber ? `#${order.orderNumber}` : 'Sent by SMS once payment is confirmed'}</strong>
           </div>
           <div>
             <span className={styles.label}>Items</span>
@@ -123,7 +123,7 @@ export function CheckoutComplete() {
       {reference && <p className={styles.reference}>Payment reference: {reference}</p>}
 
       <div className={styles.actions}>
-        <LinkButton href={order ? `/track-order?ref=${order.orderNumber}` : '/track-order'} variant="secondary">
+        <LinkButton href={order?.orderNumber || order?.reference ? `/track-order?ref=${encodeURIComponent(order.orderNumber || order.reference)}` : '/track-order'} variant="secondary">
           Track order
         </LinkButton>
         <LinkButton href="/shop">Continue shopping</LinkButton>

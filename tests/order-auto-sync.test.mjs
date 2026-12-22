@@ -9,9 +9,9 @@ import {
 } from '../src/lib/order-auto-sync.ts';
 
 const orders = [
-  { id: 1, paymentStatus: 'paid', customerName: 'Ama', price: 250 },
+  { id: 1, orderNumber: 'RD-1', paymentStatus: 'paid', customerName: 'Ama', price: 250 },
   { id: 2, paymentStatus: 'unpaid', customerName: 'Kofi', price: 120 },
-  { id: 3, paymentStatus: 'paid', customerName: '', price: 80.5 }
+  { id: 3, orderNumber: 'RD-3', paymentStatus: 'paid', customerName: '', price: 80.5 }
 ];
 
 test('the first load announces nothing', () => {

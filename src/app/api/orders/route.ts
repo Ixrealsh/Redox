@@ -229,7 +229,8 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: true,
       order: {
-        id: order.id,
+        // Absent until the payment is confirmed; the page says so.
+        orderNumber: order.orderNumber ?? null,
         productName: order.productName,
         selectedColor: order.selectedColor,
         selectedSize: order.selectedSize,

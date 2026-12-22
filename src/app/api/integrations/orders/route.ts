@@ -23,7 +23,7 @@ export async function GET(request: Request) {
       const orders = await findDbOrdersByCustomerName(name);
       if (!orders.length) return reply({ error: 'No orders found for that name.' }, 404);
       if (orders.length === 1) return reply({ order: toCustomerReceipt(orders[0]) });
-      return reply({ matches: orders.slice(0, 5).map(order => ({ id: order.id, orderNumber: `RD-${order.id}`, customerName: order.customerName, status: order.status, paymentStatus: order.paymentStatus, price: order.price, createdAt: order.createdAt })), hasMore: orders.length > 5 });
+      return reply({ matches: orders.slice(0, 5).map(order => ({ id: order.id, orderNumber: order.orderNumber ?? null, customerName: order.customerName, status: order.status, paymentStatus: order.paymentStatus, price: order.price, createdAt: order.createdAt })), hasMore: orders.length > 5 });
     }
     const id = /^(?:#?RD-)?(\d+)$/i.exec(reference);
     const order = await getDbOrderByPublicReference(id ? `RD-${id[1]}` : reference);

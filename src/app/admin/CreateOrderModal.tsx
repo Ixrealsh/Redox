@@ -20,6 +20,7 @@ import { OrderDeliveryPicker, useOrderDelivery } from './OrderDeliveryPicker';
 import styles from './Admin.module.css';
 import { PhonePayment } from './PhonePayment';
 import { isPhonePayment } from '@/lib/in-person-payment';
+import { orderLabel } from '@/lib/order-reference';
 
 /**
  * Records an order taken in person.
@@ -629,7 +630,7 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
     >
       <header className={flow.header}>
         <h2 id="order-heading" ref={headingRef} tabIndex={-1}>
-          {created ? receiptTitle : initialOrder ? `Edit order #RD-${initialOrder.id}` : 'New order'}
+          {created ? receiptTitle : initialOrder ? `Edit order ${orderLabel(initialOrder)}` : 'New order'}
         </h2>
         <button className={flow.close} aria-label="Close order" disabled={isCreating} onClick={requestClose} type="button">
           <XIcon size={20} />
@@ -641,8 +642,9 @@ export function CreateOrderModal({ products, initialOrder, onClose, onCreated, o
           <div className={flow.stamp} data-paid={order.paymentStatus === 'paid'}>
             {order.paymentStatus === 'paid' ? <CheckIcon size={28} /> : phoneOrder ? <MobilePayIcon size={28} /> : <ReceiptIcon size={28} />}
           </div>
-          <h3>#RD-{order.id}</h3>
-          <strong>{formatCurrency(order.price)} · {order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}</strong>
+          <h3>{order.orderNumber ? `#${order.orderNumber}` : 'No order number yet'}</h3>
+          {!order.orderNumber && <p>It gets its number once the payment is confirmed.</p>}
+          <strong>{formatCurrency(order.price)} · {order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'} · {order.status}</strong>
           <p>{[order.customerName, order.customerPhone, `${order.totalQuantity} item${order.totalQuantity === 1 ? '' : 's'}`].filter(Boolean).join(' · ')}</p>
           {created.duplicate && <p>This order was already saved. No duplicate was created.</p>}
           {phoneOrder && !phonePaid && (

@@ -289,7 +289,7 @@ export function DeliverySettingsPanel() {
           <div className={styles.previewBox}>
             <span className={styles.label}>What customers see on the delivery step</span>
             <ol>
-              {settings.relay.enabled && <li>Accra: within 24 hours with Relay Dispatch (shown first)</li>}
+              {settings.relay.enabled && <li>Accra: within 12 hours with Relay Dispatch (shown first)</li>}
               {storePickupAvailable(settings) && <li>Store pickup: free, collected at {settings.storePickup.name}</li>}
               {settings.otherDeliveryEnabled && settings.useLocation && live.some(hasCoordinates) && <li>📍 Find the closest place to me</li>}
               {settings.otherDeliveryEnabled && <li>Search or pick from {live.length} {live.length === 1 ? 'place' : 'places'}{settings.locations.some((location) => location.featured && location.active) ? ' (★ popular ones first)' : ''}</li>}

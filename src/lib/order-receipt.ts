@@ -9,7 +9,8 @@ import type { Order, OrderExtra, PaymentStatus } from '@/types/product';
  */
 export interface CustomerReceipt {
   id: number;
-  orderNumber: string;
+  /** "RD-123". Absent until the payment is confirmed: say so, don't invent one. */
+  orderNumber?: string;
   reference?: string;
   items: Order['items'];
   totalQuantity: number;
@@ -104,7 +105,7 @@ export function summariseOrderPayments(orders: Order[]): OrderPaymentSummary {
 export function toCustomerReceipt(order: Order): CustomerReceipt {
   return {
     id: order.id,
-    orderNumber: `RD-${order.id}`,
+    orderNumber: order.orderNumber,
     reference: order.paymentReference || order.momoNumber,
     items: order.items,
     totalQuantity: order.totalQuantity,

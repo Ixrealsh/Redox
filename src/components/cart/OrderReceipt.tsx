@@ -26,10 +26,17 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
             <CheckIcon height={34} width={34} />
           </div>
           <h3 className={styles.resultTitle}>Order placed!</h3>
-          <p className={styles.resultText}>
-            Thank you, <strong>{receipt.customerName}</strong>. Your order number is{' '}
-            <span className={styles.ref}>#RD-{receipt.id}</span>. You&apos;ll receive an SMS confirmation shortly.
-          </p>
+          {receipt.orderNumber ? (
+            <p className={styles.resultText}>
+              Thank you, <strong>{receipt.customerName}</strong>. Your order number is{' '}
+              <span className={styles.ref}>#{receipt.orderNumber}</span>. You&apos;ll receive an SMS confirmation shortly.
+            </p>
+          ) : (
+            <p className={styles.resultText}>
+              Thank you, <strong>{receipt.customerName}</strong>. We&apos;re confirming your payment. Your order number
+              comes by SMS the moment it clears.
+            </p>
+          )}
         </div>
 
         <div className={styles.reviewCard}>
@@ -84,7 +91,7 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
             )}
             <p className={styles.resultFoot}>
               Please wait for our SMS to <strong>{receipt.customerPhone}</strong> saying your order is ready, then come
-              in and show your order number <strong>#RD-{receipt.id}</strong>.
+              in and show your order number{receipt.orderNumber ? <> <strong>#{receipt.orderNumber}</strong></> : ' from that text'}.
             </p>
           </div>
         ) : isRelay ? (
@@ -118,7 +125,6 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
 }
 
 interface PendingNoticeProps {
-  orderNumber: string;
   reference: string;
   checking: boolean;
   onCheck: () => void;
@@ -131,7 +137,7 @@ interface PendingNoticeProps {
  * before Paystack opened and the gateway confirms it to us directly, so this
  * reads as "we've got it", not as an error.
  */
-export function PendingNotice({ orderNumber, reference, checking, onCheck, onDone, onTrack }: PendingNoticeProps) {
+export function PendingNotice({ reference, checking, onCheck, onDone, onTrack }: PendingNoticeProps) {
   return (
     <>
       <div className={styles.scroll}>
@@ -144,20 +150,19 @@ export function PendingNotice({ orderNumber, reference, checking, onCheck, onDon
           </div>
           <h3 className={styles.resultTitle}>Your order is saved</h3>
           <p className={styles.resultText}>
-            Order <span className={styles.ref}>#{orderNumber}</span> is recorded and we&apos;re finalising the payment
-            confirmation with Paystack. You&apos;ll get an SMS the moment it clears — there&apos;s nothing more to do,
-            and you will not be charged twice.
+            Your order is recorded and we&apos;re finalising the payment confirmation with Paystack. You&apos;ll get
+            an SMS with your order number the moment it clears — there&apos;s nothing more to do, and you will not be
+            charged twice.
           </p>
         </div>
 
         <dl className={styles.metaList}>
-          <div><dt>Order</dt><dd>#{orderNumber}</dd></div>
           <div><dt>Payment ref</dt><dd className={styles.mono}>{reference}</dd></div>
         </dl>
 
         <p className={styles.resultFoot}>
           Keep this reference. You can check the live status any time on the{' '}
-          <Link href={`/track-order?ref=${orderNumber}`} onClick={onTrack}>track order</Link> page, or quote it to our team.
+          <Link href={`/track-order?ref=${encodeURIComponent(reference)}`} onClick={onTrack}>track order</Link> page, or quote it to our team.
         </p>
       </div>
 

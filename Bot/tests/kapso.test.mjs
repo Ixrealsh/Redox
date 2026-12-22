@@ -73,11 +73,15 @@ test('sessions and duplicate detection persist across restarts',async()=>{
   rmSync(dir,{recursive:true,force:true});
 });
 test('only the matching sender sees status, never private receipt fields',async()=>{
-  const request=async()=>({order:{id:123,customerPhone:'0240000000',customerName:'Private',price:120,status:'Ready',paymentStatus:'Paid'}});
+  // The public number is not the row id: row 57 is order RD-123.
+  const request=async()=>({order:{id:57,orderNumber:'RD-123',customerPhone:'0240000000',customerName:'Private',price:120,status:'Ready',paymentStatus:'Paid'}});
   const ask=from=>customerReply({from,text:'RD-123',session:{},request});
-  assert.match(await ask(from),/Ready/);
+  assert.match(await ask(from),/RD-123 · Ready/);
   assert.doesNotMatch(await ask(from),/Private/);
   assert.doesNotMatch(await ask('233240000001'),/Private|Ready|120/);
+  // An unconfirmed order has no number yet, so its row id never stands in for one.
+  const unconfirmed=async()=>({order:{id:123,customerPhone:'0240000000',price:120,status:'Pending',paymentStatus:'Unpaid'}});
+  assert.doesNotMatch(await customerReply({from,text:'RD-123',session:{},request:unconfirmed}),/Pending|120/);
 });
 test('customer model cannot invoke admin search or order creation',async()=>{
   for(const action of ['status','preview','confirm']) {

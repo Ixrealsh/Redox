@@ -38,15 +38,14 @@ export function getPaystackPublicKey(): string | null {
 // ----------------------------------------------------------------
 
 /**
- * Paystack accepts alphanumerics plus `-`, `.` and `=` in a reference. The
- * order id is embedded so the merchant can read the Paystack dashboard and know
- * which order a transaction belongs to without any lookup.
+ * Paystack accepts alphanumerics plus `-`, `.` and `=` in a reference.
+ *
+ * It deliberately carries no order number: a checkout is only given one once
+ * its payment is confirmed. The dashboard's "Order Number" field shows it from
+ * then on (see buildOrderMetadata), and this reference finds the order anywhere.
  */
-export function buildPaymentReference(orderId?: number): string {
+export function buildPaymentReference(): string {
   const entropy = crypto.randomBytes(4).toString('hex').toUpperCase();
-  if (typeof orderId === 'number' && Number.isFinite(orderId)) {
-    return `RDX-${orderId}-${entropy}`;
-  }
   return `RDX-T${Date.now().toString(36).toUpperCase()}-${entropy}`;
 }
 
@@ -358,6 +357,8 @@ function ghs(amount: number): string {
 
 export interface OrderMetadataInput {
   orderId: number;
+  /** "RD-123" once confirmed. A checkout being paid for has none yet. */
+  orderNumber?: string;
   reference: string;
   customerName: string;
   customerPhone: string;
@@ -384,7 +385,8 @@ export interface OrderMetadataInput {
  * programmatic reconciliation later.
  */
 export function buildOrderMetadata(input: OrderMetadataInput): Record<string, any> {
-  const orderRef = `RD-${input.orderId}`;
+  // Before payment there is no order number: the checkout is tracked by its reference.
+  const orderRef = input.orderNumber || input.reference;
   const itemLines = input.items
     .slice(0, MAX_METADATA_ITEMS)
     .map((item) => `${item.productName} — ${item.color}/${item.size} x${item.quantity} @ ${ghs(item.unitPrice)}`);
@@ -398,7 +400,9 @@ export function buildOrderMetadata(input: OrderMetadataInput): Record<string, an
     : `redoxdesignx.com/track-order?ref=${orderRef}`;
 
   const customFields = [
-    { display_name: 'Order Number', variable_name: 'order_number', value: `#${orderRef}` },
+    input.orderNumber
+      ? { display_name: 'Order Number', variable_name: 'order_number', value: `#${input.orderNumber}` }
+      : { display_name: 'Checkout Reference', variable_name: 'checkout_reference', value: clip(input.reference, 120) },
     { display_name: 'Customer', variable_name: 'customer_name', value: clip(input.customerName, 120) },
     { display_name: 'Phone', variable_name: 'customer_phone', value: clip(input.customerPhone, 40) },
     {
@@ -418,7 +422,7 @@ export function buildOrderMetadata(input: OrderMetadataInput): Record<string, an
 
   return {
     order_id: input.orderId,
-    order_number: `#${orderRef}`,
+    order_number: input.orderNumber ? `#${input.orderNumber}` : null,
     order_reference: input.reference,
     store: 'RedoxDesignx',
     customer_name: clip(input.customerName, 120),
@@ -450,6 +454,7 @@ export function buildOrderMetadata(input: OrderMetadataInput): Record<string, an
 export function buildOrderMetadataFromOrder(order: Order, siteUrl?: string): Record<string, any> {
   return buildOrderMetadata({
     orderId: order.id,
+    orderNumber: order.orderNumber,
     reference: order.paymentReference || order.momoNumber || '',
     customerName: order.customerName,
     customerPhone: order.customerPhone,

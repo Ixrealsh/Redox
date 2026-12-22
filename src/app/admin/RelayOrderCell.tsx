@@ -18,6 +18,7 @@ import {
 } from '@/lib/relay-shared';
 import type { Order } from '@/types/product';
 import styles from './RelayAdmin.module.css';
+import { orderLabel } from '@/lib/order-reference';
 
 function tone(status: RelayStatus | RelayPickupStatus | undefined) {
   if (status === 'delivered' || status === 'collected') return 'ok';
@@ -40,9 +41,9 @@ export function RelayOrderCell({ order, onUpdated, notify }: RelayOrderCellProps
 
   const pickup = relay.pickup;
   const run = async (action: 'relayDispatch' | 'relayRefresh' | 'relayCancel', acceptPrice?: number) => {
-    if (action === 'relayCancel' && !window.confirm(`Cancel the Relay rider for #RD-${order.id}?`)) return;
+    if (action === 'relayCancel' && !window.confirm(`Cancel the Relay rider for ${orderLabel(order)}?`)) return;
     if (acceptPrice !== undefined && !window.confirm(
-      `Book #RD-${order.id} at ${formatCurrency(acceptPrice)}?\n\nThe customer paid ${formatCurrency(relay.quotedPrice)} for delivery. They are not charged again: your shop covers any difference.` +
+      `Book ${orderLabel(order)} at ${formatCurrency(acceptPrice)}?\n\nThe customer paid ${formatCurrency(relay.quotedPrice)} for delivery. They are not charged again: your shop covers any difference.` +
       (pickup ? '\n\nThe pickup point’s details may have changed too. Tell the customer.' : '')
     )) return;
     setBusy(action);

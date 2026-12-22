@@ -1,7 +1,8 @@
 import { isDbConfigured, sql } from './db';
 import { phonePaymentGuardSql } from './phone-payment-sql';
+import { orderNumberIndexSql, orderNumberSchemaSql } from './order-number-sql';
 import { cache } from 'react';
-import { parsePublicOrderId } from './order-reference';
+import { earnsOrderNumber, formatOrderNumber, parsePublicOrderId } from './order-reference';
 import { 
   products as mockProducts, 
   drops as mockDrops,
@@ -777,6 +778,14 @@ export async function addWaitlistSignup(email: string, dropSlug: string): Promis
 
 // In-memory fallback for sandbox orders
 let sandboxOrders: Order[] = [];
+let sandboxLastOrderNumber = 1000;
+
+/** The sandbox's stand-in for the database trigger in order-number-sql.ts. */
+function numberSandboxOrder(order: Order): void {
+  if (order.orderNumber || !earnsOrderNumber(order)) return;
+  sandboxLastOrderNumber += 1;
+  order.orderNumber = formatOrderNumber(sandboxLastOrderNumber);
+}
 
 /**
  * The original schema stored every purchased variant flattened into a single
@@ -861,6 +870,17 @@ async function ensureOrdersSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(80),
           ADD COLUMN IF NOT EXISTS extras JSONB NOT NULL DEFAULT '[]'::jsonb
       `;
+
+      // The admin's "new order" text goes out at most once per order, and the
+      // automatic retry gives up after a few tries. Rows that existed before
+      // these columns count as already told (DEFAULT TRUE on the add), so old
+      // orders can never text the admin again; new rows then start at FALSE.
+      await sql`
+        ALTER TABLE orders
+          ADD COLUMN IF NOT EXISTS admin_sms_sent BOOLEAN NOT NULL DEFAULT TRUE,
+          ADD COLUMN IF NOT EXISTS sms_attempts INTEGER NOT NULL DEFAULT 0
+      `;
+      await sql`ALTER TABLE orders ALTER COLUMN admin_sms_sent SET DEFAULT FALSE`;
 
       await sql`
         ALTER TABLE orders
@@ -982,6 +1002,18 @@ async function ensureOrdersSchema(): Promise<void> {
           AND payment_method = 'PAYSTACK'
           AND payment_status = 'unpaid';
       `;
+
+      // Public order numbers: given by a trigger only once an order is
+      // confirmed. Needs schema_migrations, created just above.
+      const statements = sql as ReturnType<typeof import('@neondatabase/serverless').neon>;
+      for (const statement of orderNumberSchemaSql) {
+        await statements.query(statement);
+      }
+      try {
+        await statements.query(orderNumberIndexSql);
+      } catch (error) {
+        console.error('[orders] Could not create the unique order_number index:', error);
+      }
 
       // Non-Paystack legacy rows keep their fulfilment status but are marked as
       // notified, so reconciliation never re-sends their confirmation SMS.
@@ -1457,6 +1489,7 @@ function mapOrderRow(row: any): Order {
 
   return {
     id: Number(row.id),
+    orderNumber: formatOrderNumber(row.order_number),
     productId: row.product_id,
     productName: row.product_name,
     productSlug: row.product_slug,
@@ -1535,7 +1568,7 @@ export async function deliverDueDbOrders(): Promise<number[]> {
     `;
     const ids: number[] = rows.map((row: { delivered_id: unknown }) => Number(row.delivered_id));
     if (ids.length > 0) {
-      console.info(`[orders] Marked ${ids.length} order(s) delivered automatically: ${ids.map((id) => `#RD-${id}`).join(', ')}`);
+      console.info(`[orders] Marked ${ids.length} order(s) delivered automatically (rows ${ids.join(', ')}).`);
     }
     return ids;
   } catch (error) {
@@ -1656,14 +1689,30 @@ export async function getDbOrderByPublicReference(reference: string): Promise<Or
   // its 24 hours are up, not whenever the admin next opens the panel.
   await deliverDueDbOrders();
   const trimmed = reference.trim();
-  const id = parsePublicOrderId(trimmed);
+  const number = parsePublicOrderId(trimmed);
+  // RD-123 is the order number, never the row id: an order that has not been
+  // confirmed has no number, so it can only be found by its payment reference.
   const rows = await sql`
     SELECT * FROM orders
-    WHERE (${id}::INTEGER IS NOT NULL AND id = ${id}::INTEGER)
+    WHERE (${number}::INTEGER IS NOT NULL AND order_number = ${number}::INTEGER)
        OR payment_reference = ${trimmed}
        OR momo_number = ${trimmed}
     ORDER BY id DESC LIMIT 1
   `;
+  return rows[0] ? mapOrderRow(rows[0]) : undefined;
+}
+
+/** The order carrying this public number (123 for RD-123), if any. */
+export async function getDbOrderByNumber(number: number): Promise<Order | undefined> {
+  if (!Number.isSafeInteger(number) || number <= 0) return undefined;
+
+  if (!isDbConfigured) {
+    const label = formatOrderNumber(number);
+    return sandboxOrders.find((order) => order.orderNumber === label);
+  }
+
+  await ensureOrdersSchema();
+  const rows = await sql`SELECT * FROM orders WHERE order_number = ${number} LIMIT 1`;
   return rows[0] ? mapOrderRow(rows[0]) : undefined;
 }
 
@@ -1734,6 +1783,7 @@ export async function addDbOrder(o: NewOrderInput): Promise<Order> {
       createdAt,
       fulfilmentStartedAt: isInFulfilment(o.status) ? createdAt : undefined
     };
+    numberSandboxOrder(newOrder);
     sandboxOrders.unshift(newOrder);
     return newOrder;
   }
@@ -1839,10 +1889,9 @@ export interface StockSelectionWithSlug extends StockSelection {
 }
 
 /**
- * Rewrites a freshly created order's reference so it carries the order number
- * (`RDX-1042-9F3A21`), which makes the Paystack dashboard readable without a
- * lookup. Best-effort: the temporary reference is already unique and valid, so
- * a failure here must not fail the checkout.
+ * Moves an unpaid order onto a fresh payment reference, after Paystack has
+ * spent the old one. Best-effort: the caller keeps the old reference if this
+ * fails.
  */
 export async function rebrandDbOrderReference(id: number, reference: string): Promise<boolean> {
   if (!isDbConfigured) {
@@ -1910,6 +1959,7 @@ export async function markDbOrderPaid(id: number, input: MarkPaidInput): Promise
     order.paymentVerifiedBy = input.source;
     order.lastVerifiedAt = new Date().toISOString();
     if (order.status === 'Awaiting Payment' || order.status === 'Payment Failed') order.status = 'Pending';
+    numberSandboxOrder(order);
     return { transitioned: true, order };
   }
 
@@ -2143,13 +2193,39 @@ export async function claimDbOrderSms(id: number): Promise<boolean> {
   try {
     await ensureOrdersSchema();
     const rows = await sql`
-      UPDATE orders SET sms_sent = TRUE
+      UPDATE orders SET sms_sent = TRUE, sms_attempts = sms_attempts + 1
       WHERE id = ${id} AND sms_sent = FALSE AND sms_deferred = FALSE
       RETURNING id
     `;
     return rows.length > 0;
   } catch (error) {
     console.error(`Could not claim the SMS slot for order #${id}:`, error);
+    return false;
+  }
+}
+
+/**
+ * Claims the admin's copy of an order's confirmation, which is sent at most
+ * once per order however many times the customer's text is retried.
+ */
+export async function claimDbOrderAdminSms(id: number): Promise<boolean> {
+  if (!isDbConfigured) {
+    const order = sandboxOrders.find((candidate) => candidate.id === id) as (Order & { adminSmsSent?: boolean }) | undefined;
+    if (!order || order.adminSmsSent) return false;
+    order.adminSmsSent = true;
+    return true;
+  }
+
+  try {
+    await ensureOrdersSchema();
+    const rows = await sql`
+      UPDATE orders SET admin_sms_sent = TRUE
+      WHERE id = ${id} AND admin_sms_sent = FALSE
+      RETURNING id
+    `;
+    return rows.length > 0;
+  } catch (error) {
+    console.error(`Could not claim the admin SMS for order #${id}:`, error);
     return false;
   }
 }
@@ -2231,14 +2307,27 @@ export async function listDbOrdersAwaitingPayment(options: {
   }
 }
 
+/** How long after payment the sweep keeps retrying a confirmation text. */
+export const SMS_RETRY_WINDOW_HOURS = 24;
+/** Sends tried per order (first try included) before the sweep gives up. */
+export const SMS_MAX_ATTEMPTS = 3;
+
 /**
  * Paid orders whose confirmation SMS never went out — because the gateway was
  * down, or the process died between the payment and the send. The sweep retries
  * these so a paying customer is never left without their tracking reference.
+ *
+ * Only recent orders, and only a few tries each: an old order, or a number that
+ * keeps failing, is never texted on every sweep. The admin can still press
+ * "Resend" on any order.
  */
 export async function listDbOrdersMissingSms(limit: number): Promise<Order[]> {
   if (!isDbConfigured) {
-    return sandboxOrders.filter((order) => order.paymentStatus === 'paid' && !order.smsSent && !order.smsDeferred).slice(0, limit);
+    const since = Date.now() - SMS_RETRY_WINDOW_HOURS * 3_600_000;
+    return sandboxOrders
+      .filter((order) => order.paymentStatus === 'paid' && !order.smsSent && !order.smsDeferred)
+      .filter((order) => Date.parse(order.paidAt || order.createdAt || '') >= since)
+      .slice(0, limit);
   }
 
   try {
@@ -2246,6 +2335,8 @@ export async function listDbOrdersMissingSms(limit: number): Promise<Order[]> {
     const rows = await sql`
       SELECT * FROM orders
       WHERE payment_status = 'paid' AND sms_sent = FALSE AND sms_deferred = FALSE
+        AND sms_attempts < ${SMS_MAX_ATTEMPTS}
+        AND COALESCE(paid_at, created_at) > NOW() - make_interval(hours => ${SMS_RETRY_WINDOW_HOURS}::INTEGER)
       ORDER BY created_at ASC
       LIMIT ${limit}
     `;
@@ -2272,6 +2363,7 @@ export async function setDbOrderStatus(id: number, status: string): Promise<Orde
     );
     if (status !== 'Delivered') order.autoDeliveredAt = undefined;
     order.status = status;
+    numberSandboxOrder(order);
     return order;
   }
 
@@ -2458,15 +2550,96 @@ export async function deleteDbOrder(id: number): Promise<boolean> {
     return false;
   }
   try {
-    await sql`
+    await ensureOrdersSchema();
+    const rows = await sql`
       DELETE FROM orders
       WHERE id = ${id}
+      RETURNING id
     `;
-    return true;
+    return rows.length > 0;
   } catch (error) {
     console.error('Failed to delete order from Neon Postgres:', error);
     throw error;
   }
+}
+
+// ── Clearing unconfirmed orders ────────────────────────────────────
+// Checkouts that never became orders: no number, no money. See
+// order-cleanup.ts for the checks made before anything is removed.
+
+/** Unconfirmed orders of these payment states created before the cutoff, oldest first. */
+export async function listDbUnconfirmedOrders(options: {
+  kinds: readonly string[];
+  createdBefore: string;
+  limit: number;
+  ids?: readonly number[];
+}): Promise<Order[]> {
+  const kinds = options.kinds.filter((kind) => ['failed', 'abandoned', 'unpaid'].includes(kind));
+  if (kinds.length === 0 || (options.ids && options.ids.length === 0)) return [];
+
+  if (!isDbConfigured) {
+    return sandboxOrders
+      .filter((order) =>
+        !order.orderNumber &&
+        kinds.includes(order.paymentStatus) &&
+        order.createdAt <= options.createdBefore &&
+        (!options.ids || options.ids.includes(order.id)))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, options.limit);
+  }
+
+  await ensureOrdersSchema();
+  const kindsJson = JSON.stringify(kinds);
+  const idsJson = options.ids ? JSON.stringify(options.ids) : null;
+  const rows = await sql`
+    SELECT * FROM orders
+    WHERE order_number IS NULL
+      AND payment_status IN (SELECT jsonb_array_elements_text(${kindsJson}::jsonb))
+      AND created_at <= ${options.createdBefore}::timestamptz
+      AND (${idsJson}::jsonb IS NULL OR id IN (SELECT (jsonb_array_elements_text(${idsJson}::jsonb))::INTEGER))
+    ORDER BY created_at ASC
+    LIMIT ${options.limit}
+  `;
+  return rows.map(mapOrderRow);
+}
+
+/**
+ * Removes unconfirmed orders, and returns the ids actually removed.
+ *
+ * Every rule is checked again inside the DELETE, so an order whose payment was
+ * confirmed a moment ago, or which was given a number, booked a rider or still
+ * holds stock, simply stays.
+ */
+export async function deleteDbUnconfirmedOrders(ids: readonly number[]): Promise<number[]> {
+  if (ids.length === 0) return [];
+
+  if (!isDbConfigured) {
+    const removed: number[] = [];
+    sandboxOrders = sandboxOrders.filter((order) => {
+      const clearable = ids.includes(order.id) && !order.orderNumber &&
+        ['failed', 'abandoned', 'unpaid'].includes(order.paymentStatus) &&
+        !order.relay?.deliveryId && !(order.stockReserved && !order.stockReleased);
+      if (clearable) removed.push(order.id);
+      return !clearable;
+    });
+    return removed;
+  }
+
+  await ensureOrdersSchema();
+  const idsJson = JSON.stringify(ids);
+  const rows = await sql`
+    DELETE FROM orders
+    WHERE id IN (SELECT (jsonb_array_elements_text(${idsJson}::jsonb))::INTEGER)
+      AND order_number IS NULL
+      AND payment_status IN ('failed', 'abandoned', 'unpaid')
+      AND status NOT IN ('Processing', 'Shipped', 'Delivered')
+      AND (relay IS NULL OR relay->>'deliveryId' IS NULL)
+      AND NOT (stock_reserved AND NOT stock_released)
+      -- A phone payment is kept until Paystack has said it was not paid.
+      AND NOT (COALESCE(payment_reference, '') LIKE 'RDX-IP-%' AND payment_status = 'unpaid')
+    RETURNING id
+  `;
+  return rows.map((row: { id: unknown }) => Number(row.id));
 }
 
 // ── Bot admin views ────────────────────────────────────────────────

@@ -136,7 +136,13 @@ export const ORDER_STATUSES = [
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export interface Order {
+  /** Internal row id. Never shown to customers; use `orderNumber`. */
   id: number;
+  /**
+   * The public order number, "RD-123". Given only once the order is confirmed
+   * (paid, cash on delivery, or being fulfilled); undefined until then.
+   */
+  orderNumber?: string;
   /** Primary (first) line's product. `items` is the authoritative record. */
   productId: string;
   productName: string;

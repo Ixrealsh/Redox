@@ -13,7 +13,7 @@ export type GhanaRegion = (typeof GHANA_REGIONS)[number];
  * - `standard`  free delivery to a bus station (unlisted town, eligible region).
  * - `urgent`    priority station delivery, charged on top.
  * - `none`      no scheduled option; the team calls to arrange delivery.
- * - `relay`     rider across Greater Accra within 24 hours, booked with Relay Dispatch.
+ * - `relay`     rider across Greater Accra within 12 hours, booked with Relay Dispatch.
  * - `relay-pickup` the customer collects from one of the shop's Relay pickup points.
  * - `station`   fixed GH₵10 delivery to a chosen station outside Greater Accra.
  * - `store-pickup` the customer collects from the shop's own store, free, once it is ready.
@@ -24,12 +24,18 @@ export const RELAY_DELIVERY_LABEL = 'Relay delivery';
 export const RELAY_EXPRESS_LABEL = 'Relay express';
 export const RELAY_PICKUP_LABEL = 'Pickup point';
 
+/** How long after booking an Accra customer is promised their parcel. */
+export const RELAY_PROMISE_HOURS = 12;
 /** The shop's promise, counted from booking. Never say "same day": Relay does not offer it. */
-export const RELAY_STANDARD_TIME = 'Within 24 hours';
-/** Express is also due within 24 hours, but goes first in the rider's run. */
-export const RELAY_EXPRESS_TIME = 'Within 24 hours, first in line';
-/** How long after booking the customer is promised their parcel. */
-export const RELAY_PROMISE_HOURS = 24;
+export const RELAY_STANDARD_TIME = `Within ${RELAY_PROMISE_HOURS} hours`;
+/** Express has the same promise, but goes first in the rider's run. */
+export const RELAY_EXPRESS_TIME = `Within ${RELAY_PROMISE_HOURS} hours, first in line`;
+/** Delivery to one of the shop's listed places in Accra: the same promise as a rider. */
+export const ACCRA_DELIVERY_TIME = RELAY_STANDARD_TIME;
+/** Station delivery to a town outside Greater Accra. */
+export const OUTSIDE_ACCRA_DELIVERY_TIME = 'Within 24 hours';
+/** The customer collects whenever it suits them. */
+export const STORE_PICKUP_TIME = 'Pick up anytime';
 
 /** Carried by Relay, whether a rider brings it or a pickup point hands it over. */
 export function usesRelay(method: DeliveryMethod | undefined): boolean {
@@ -70,7 +76,7 @@ export function normalizeRelaySettings(value: unknown): RelaySettings {
 }
 
 export const STORE_PICKUP_LABEL = 'Pick up at our store';
-export const STORE_PICKUP_DETAIL = 'Free. We’ll text you when your order is ready to collect.';
+export const STORE_PICKUP_DETAIL = 'Free. Pick up anytime that suits you. We’ll text you when it’s ready.';
 
 /** The shop's own store, where customers can collect their order themselves. */
 export interface StorePickupSettings {
@@ -82,7 +88,7 @@ export interface StorePickupSettings {
   address: string;
   /** Opening hours for collection: "Mon–Sat, 10am–6pm". */
   hours: string;
-  /** How soon after payment it is usually ready: "Ready within 24 hours". */
+  /** What the customer is told about collecting: "Pick up anytime that suits you". */
   readyTime: string;
   /** Optional link to the store on Google Maps or similar. */
   mapUrl: string;
@@ -93,12 +99,16 @@ export interface StorePickupSettings {
  * Business, Yandex). Used until the admin saves their own details in
  * Delivery → Store pickup; anything they save there replaces it.
  */
+
+/** The default before store pickup became "anytime"; see normalizeStorePickup. */
+const LEGACY_STORE_READY_TIME = 'Ready within 24 hours';
+
 export const DEFAULT_STORE_PICKUP: StorePickupSettings = {
   enabled: true,
   name: 'RedoxDesignX store',
   address: 'Christal Heights Street, Amasaman, Accra',
   hours: '',
-  readyTime: 'Ready within 24 hours',
+  readyTime: 'Pick up anytime that suits you',
   mapUrl: 'https://www.google.com/maps/search/?api=1&query=redoxdesignx'
 };
 
@@ -130,7 +140,11 @@ export function normalizeStorePickup(value: unknown): StorePickupSettings {
     name: cleanText(input.name, 80) || STORE_NAME_FALLBACK,
     address: cleanText(input.address, 200),
     hours: cleanText(input.hours, 120),
-    readyTime: typeof input.readyTime === 'string' ? cleanText(input.readyTime, 80) : DEFAULT_STORE_PICKUP.readyTime,
+    // The old default ("Ready within 24 hours") was never the shop's choice:
+    // stores that kept it get the current default.
+    readyTime: typeof input.readyTime === 'string' && input.readyTime.trim() !== LEGACY_STORE_READY_TIME
+      ? cleanText(input.readyTime, 80)
+      : DEFAULT_STORE_PICKUP.readyTime,
     mapUrl: cleanMapUrl(input.mapUrl)
   };
 }
@@ -403,8 +417,8 @@ export function describeDelivery(
       return {
         label: options.urgent ? RELAY_EXPRESS_LABEL : RELAY_DELIVERY_LABEL,
         detail: options.urgent
-          ? 'Priority rider across Accra within 24 hours. Tracking link by SMS.'
-          : 'Rider across Accra within 24 hours. Tracking link by SMS.'
+          ? `Priority rider across Accra within ${RELAY_PROMISE_HOURS} hours. Tracking link by SMS.`
+          : `Rider across Accra within ${RELAY_PROMISE_HOURS} hours. Tracking link by SMS.`
       };
     case 'relay-pickup':
       return { label: RELAY_PICKUP_LABEL, detail: 'Collect from the pickup point. You’ll get an SMS when it is ready.' };
@@ -417,7 +431,7 @@ export function describeDelivery(
     case 'station':
       return {
         label: OUTSIDE_ACCRA_STATION_DELIVERY_LABEL,
-        detail: 'Fixed GH₵10 delivery to your chosen station outside Greater Accra. Our team will call to confirm the station.'
+        detail: 'Fixed GH₵10 delivery to your chosen station outside Greater Accra, within 24 hours. Our team will call to confirm the station.'
       };
     case 'location':
       return { label: fee > 0 ? 'Delivery' : 'Free delivery', detail: 'Delivered to your chosen town.' };

@@ -216,7 +216,7 @@ export function AdminNavbar({
       const items = order.items?.length ? order.items.map((item) => item.productName).join(', ') : order.productName;
       return {
         key: `order-${order.id}`,
-        label: `#RD-${order.id} · ${order.customerName || 'No name'}`,
+        label: `${order.orderNumber ? `#${order.orderNumber}` : 'Unconfirmed'} · ${order.customerName || 'No name'}`,
         meta: [order.customerPhone, items].filter(Boolean).join(' · '),
         aside: attention ? 'Needs checking' : orderAside(order),
         tone: orderTone(order, attention),
@@ -264,10 +264,10 @@ export function AdminNavbar({
 
     const orderHits = orders
       .map((order) => {
-        if (exactId !== null && order.id === exactId) return { order, s: 100 };
+        if (exactId !== null && order.orderNumber === `RD-${exactId}`) return { order, s: 100 };
         const items = order.items?.map((item) => `${item.productName} ${item.color ?? ''} ${item.size ?? ''}`).join(' ') ?? '';
         let s = score(
-          normalize(`rd-${order.id} ${order.customerName} ${order.customerEmail} ${order.shippingCity} ${order.productName} ${items} ${order.status} ${order.paymentStatus}`),
+          normalize(`${order.orderNumber || 'unconfirmed'} ${order.paymentReference || ''} ${order.customerName} ${order.customerEmail} ${order.shippingCity} ${order.productName} ${items} ${order.status} ${order.paymentStatus}`),
           q
         );
         if (phoneQuery && phoneCore(order.customerPhone ?? '').includes(qPhone)) s = Math.max(s, 50);

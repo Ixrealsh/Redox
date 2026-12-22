@@ -41,7 +41,7 @@ export function CartDrawer() {
 
   const [receipt, setReceipt] = useState<CustomerReceipt | null>(null);
   /** Paid, but this browser could not get the confirmation back. The order is safe server-side. */
-  const [pending, setPending] = useState<{ orderNumber: string; reference: string } | null>(null);
+  const [pending, setPending] = useState<{ reference: string } | null>(null);
   const [checking, setChecking] = useState(false);
 
   const buyingNow = Boolean(buyNowItems?.length);
@@ -106,7 +106,7 @@ export function CartDrawer() {
       } else if (result.settled) {
         forgetPendingCheckout();
       } else {
-        setPending({ orderNumber: recovered.orderNumber, reference: recovered.reference });
+        setPending({ reference: recovered.reference });
       }
     })();
 
@@ -151,7 +151,7 @@ export function CartDrawer() {
     setView('bag');
   };
 
-  const handlePending = (next: { orderNumber: string; reference: string }) => {
+  const handlePending = (next: { reference: string }) => {
     setPending(next);
     if (buyingNow) completeBuyNow();
     else clearCart();
@@ -221,7 +221,6 @@ export function CartDrawer() {
             onCheck={checkPendingStatus}
             onDone={dismissPending}
             onTrack={closeCart}
-            orderNumber={pending.orderNumber}
             reference={pending.reference}
           />
         ) : showCheckout ? (

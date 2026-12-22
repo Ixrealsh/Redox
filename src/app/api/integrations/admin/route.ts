@@ -1,6 +1,6 @@
 import { revalidatePath } from 'next/cache';
 import { authorizeBot } from '@/lib/bot-integration';
-import { getDbOrderById, getDbOrderStats, getDbRecentOrders, getVisibleDbProducts, setDbVariantInventory } from '@/lib/catalog-db';
+import { getDbOrderByNumber, getDbOrderStats, getDbRecentOrders, getVisibleDbProducts, setDbVariantInventory } from '@/lib/catalog-db';
 import { revenueWindow, type RevenueRange } from '@/lib/admin-metrics';
 import { applyOrderStatus } from '@/lib/order-status';
 import { getShopInsights } from '@/lib/bot-insights';
@@ -31,7 +31,7 @@ export async function GET(request: Request) {
       const status = params.get('status') || undefined;
       if (status && !(ORDER_STATUSES as readonly string[]).includes(status)) return reply({ error: 'Unknown status.' }, 400);
       const orders = await getDbRecentOrders({ limit: Number(params.get('limit')) || 10, status, since });
-      return reply({ range: rangeName, orders: orders.map(o => ({ id: o.id, customerName: o.customerName, status: o.status, paymentStatus: o.paymentStatus, price: o.price, createdAt: o.createdAt })) });
+      return reply({ range: rangeName, orders: orders.map(o => ({ id: o.id, orderNumber: o.orderNumber ?? null, customerName: o.customerName, status: o.status, paymentStatus: o.paymentStatus, price: o.price, createdAt: o.createdAt })) });
     }
     if (params.get('view') === 'summary') {
       const [stats, products] = await Promise.all([getDbOrderStats(since), getVisibleDbProducts()]);
@@ -54,12 +54,14 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   try {
     if (body?.action === 'status') {
-      const orderId = Number(body.orderId);
-      if (!Number.isSafeInteger(orderId) || orderId <= 0) return reply({ error: 'A valid order number is required.' }, 400);
-      if (!(await getDbOrderById(orderId))) return reply({ error: `Order RD-${orderId} was not found.` }, 404);
-      const result = await applyOrderStatus(orderId, String(body.status || ''));
+      // The admin types the order number (RD-12), never the internal row id.
+      const orderNumber = Number(String(body.orderId ?? '').replace(/^#?RD-/i, ''));
+      if (!Number.isSafeInteger(orderNumber) || orderNumber <= 0) return reply({ error: 'A valid order number is required.' }, 400);
+      const order = await getDbOrderByNumber(orderNumber);
+      if (!order) return reply({ error: `Order RD-${orderNumber} was not found. Unconfirmed checkouts have no number yet.` }, 404);
+      const result = await applyOrderStatus(order.id, String(body.status || ''));
       if (!result.ok) return reply({ error: result.error }, result.status);
-      return reply({ message: `RD-${orderId}: ${result.message}`, status: result.order?.status });
+      return reply({ message: `RD-${orderNumber}: ${result.message}`, status: result.order?.status });
     }
     if (body?.action === 'stock') {
       const quantity = Number(body.quantity);

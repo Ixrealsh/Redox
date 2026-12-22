@@ -1,6 +1,7 @@
 import { after } from 'next/server';
 import {
   getDbOrderById,
+  getDbOrderByNumber,
   listDbActiveRelayOrders,
   listDbRelayOrdersToDispatch,
   setDbOrderStatus,
@@ -8,7 +9,7 @@ import {
 } from '@/lib/catalog-db';
 import { relayAutoBookingOn, usesRelay } from '@/lib/delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
-import { parsePublicOrderId } from '@/lib/order-reference';
+import { orderLogLabel, parsePublicOrderId } from '@/lib/order-reference';
 import {
   cancelRelayDelivery,
   createRelayCollection,
@@ -30,6 +31,7 @@ import {
   canCancelRelay,
   canRebookRelay,
   relayIdempotencyKey,
+  relayOrderRef,
   relayPickupToOrderStatus,
   relayStatusToOrderStatus,
   toRelayPickupSnapshot,
@@ -105,7 +107,7 @@ export async function applyRelayDelivery(order: Order, delivery: RelayApiDeliver
   if (next) {
     const moved = await setDbOrderStatus(order.id, next);
     if (moved) {
-      console.info(`[relay] #RD-${order.id} ${updated.relay?.ref || delivery.id} is ${updated.relay?.status}; order now ${next}.`);
+      console.info(`[relay] ${orderLogLabel(order)} ${updated.relay?.ref || delivery.id} is ${updated.relay?.status}; order now ${next}.`);
       return moved;
     }
   }
@@ -136,7 +138,7 @@ async function bookRider(order: Order, attempt: number): Promise<RelayApiDeliver
     return await createRelayDelivery(buildRelayDeliveryBody(order), relayIdempotencyKey(order.id, attempt));
   } catch (error) {
     if (hasCode(error, 'idempotency_mismatch')) {
-      const made = await findRelayDelivery(`RD-${order.id}`);
+      const made = await findRelayDelivery(relayOrderRef(order));
       if (made) return made;
     }
     throw error;
@@ -148,7 +150,7 @@ async function bookPickup(order: Order, attempt: number): Promise<RelayApiCollec
     return await createRelayCollection(buildRelayCollectionBody(order), relayIdempotencyKey(order.id, attempt));
   } catch (error) {
     if (hasCode(error, 'idempotency_mismatch')) {
-      const made = await findRelayCollection(`RD-${order.id}`);
+      const made = await findRelayCollection(relayOrderRef(order));
       if (made) return made;
     }
     throw error;
@@ -238,18 +240,18 @@ export async function dispatchRelayForOrder(
   if (!order) return { ok: false, message: 'That order no longer exists.' };
   let relay = order.relay;
   if (!usesRelay(order.deliveryMethod) || !relay) {
-    return { ok: false, order, message: `#RD-${order.id} is not a Relay delivery.` };
+    return { ok: false, order, message: `${orderLogLabel(order)} is not a Relay delivery.` };
   }
   const what = relay.pickup ? 'pickup' : 'rider';
-  if (order.paymentStatus !== 'paid') {
-    return { ok: false, order, message: `#RD-${order.id} is not paid yet. Book the ${what} once the payment is confirmed.` };
+  if (order.paymentStatus !== 'paid' || !order.orderNumber) {
+    return { ok: false, order, message: `${orderLogLabel(order)} is not paid yet. Book the ${what} once the payment is confirmed.` };
   }
   if (order.status === 'Cancelled' || order.status === 'Delivered') {
-    return { ok: false, order, message: `#RD-${order.id} is ${order.status.toLowerCase()}; no ${what} needed.` };
+    return { ok: false, order, message: `${orderLogLabel(order)} is ${order.status.toLowerCase()}; no ${what} needed.` };
   }
 
   if (relay.deliveryId && !(options.rebook && canRebookRelay(relay.pickup ? relay.pickup.status : relay.status))) {
-    return { ok: true, order, message: `#RD-${order.id} is already with Relay (${relay.ref || relay.deliveryId}).` };
+    return { ok: true, order, message: `${orderLogLabel(order)} is already with Relay (${relay.ref || relay.deliveryId}).` };
   }
 
   const attempt = relay.deliveryId ? (relay.attempt || 1) + 1 : relay.attempt || 1;
@@ -276,7 +278,7 @@ export async function dispatchRelayForOrder(
   if ('message' in booking) {
     const { message, errorCode, newPrice } = booking;
     await updateDbOrderRelay(order.id, { error: message, errorCode, newPrice, lastAttemptAt: attemptedAt });
-    console.error(`[relay] Could not book a ${what} for #RD-${order.id}: ${message}`);
+    console.error(`[relay] Could not book a ${what} for ${orderLogLabel(order)}: ${message}`);
     return {
       ok: false,
       order: (await getDbOrderById(order.id)) || order,
@@ -312,7 +314,7 @@ export async function dispatchRelayForOrder(
   const finalOrder = next ? (await setDbOrderStatus(order.id, next)) || current : current;
 
   const label = delivery.ref || delivery.id;
-  console.info(`[relay] Rider booked for #RD-${order.id}: ${label}${delivery.test ? ' (test)' : ''}, GH₵${delivery.price ?? '?'}.`);
+  console.info(`[relay] Rider booked for ${orderLogLabel(order)}: ${label}${delivery.test ? ' (test)' : ''}, GH₵${delivery.price ?? '?'}.`);
   return {
     ok: true,
     order: finalOrder,
@@ -340,7 +342,7 @@ async function recordPickup(
   })) || order;
   const next = relayPickupToOrderStatus(updated.relay?.pickup?.status || 'awaiting_point', updated.status);
   const finalOrder = next ? (await setDbOrderStatus(order.id, next)) || updated : updated;
-  console.info(`[relay] Pickup booked for #RD-${order.id}: ${collection.id}${collection.test ? ' (test)' : ''}.`);
+  console.info(`[relay] Pickup booked for ${orderLogLabel(order)}: ${collection.id}${collection.test ? ' (test)' : ''}.`);
   return {
     ok: true,
     order: finalOrder,
@@ -364,7 +366,7 @@ export function queueRelayDispatch(order: Order | undefined): void {
       await dispatchRelayForOrder(order.id);
     } catch (error) {
       // The cron sweep and the admin button both retry, so this is never final.
-      console.error(`[relay] Auto-booking failed for #RD-${order.id}:`, error);
+      console.error(`[relay] Auto-booking failed for ${orderLogLabel(order)}:`, error);
     }
   };
 
@@ -429,10 +431,10 @@ export type RelayWebhookOutcome = 'applied' | 'stale' | 'ignored';
  */
 export async function handleRelayStatusUpdate(delivery: RelayApiDelivery | undefined): Promise<RelayWebhookOutcome> {
   if (!delivery?.id) return 'ignored';
-  const orderId = parsePublicOrderId(String(delivery.order_ref || ''));
-  if (!orderId) return 'ignored';
+  const orderNumber = parsePublicOrderId(String(delivery.order_ref || ''));
+  if (!orderNumber) return 'ignored';
 
-  const order = await getDbOrderById(orderId);
+  const order = await getDbOrderByNumber(orderNumber);
   if (!order?.relay || order.deliveryMethod !== 'relay') return 'ignored';
 
   if (order.relay.deliveryId) {

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { buildShippedSms } from '../src/lib/shipping-sms.ts';
 
 test('shipping text identifies the order, promises a call, and stays in one GSM-7 segment', () => {
-  const message = buildShippedSms({ id: 12345 });
+  // Row 7 is order RD-12345: the text must carry the order number, never the row id.
+  const message = buildShippedSms({ id: 7, orderNumber: 'RD-12345' });
   assert.match(message, /Order RD-12345 has shipped/);
   assert.match(message, /expect a call from our delivery team to arrange delivery/);
   assert.match(message, /track-order\?ref=RD-12345/);
@@ -12,7 +13,7 @@ test('shipping text identifies the order, promises a call, and stays in one GSM-
 });
 
 test('a store pickup is told it is ready to collect, not that it shipped', () => {
-  const message = buildShippedSms({ id: 12345, deliveryMethod: 'store-pickup' });
+  const message = buildShippedSms({ id: 7, orderNumber: 'RD-12345', deliveryMethod: 'store-pickup' });
   assert.match(message, /Order RD-12345 is ready! Collect it at our store/);
   assert.doesNotMatch(message, /shipped|delivery team/);
   assert.match(message, /track-order\?ref=RD-12345/);

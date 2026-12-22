@@ -58,7 +58,7 @@ test('database allows one claim, rejects stale totals, and locks initiated payme
       payment_reference TEXT, momo_number TEXT, payment_method TEXT DEFAULT 'COD', momo_network TEXT,
       status TEXT DEFAULT 'Pending', gateway_response TEXT, last_verified_at TIMESTAMPTZ,
       price NUMERIC DEFAULT 100, customer_phone TEXT DEFAULT '0240000000', customer_email TEXT DEFAULT 'customer@example.com',
-      items JSONB DEFAULT '[]', paystack_transaction_id TEXT
+      items JSONB DEFAULT '[]', paystack_transaction_id TEXT, order_number INTEGER
     ); INSERT INTO orders(id) VALUES (1), (2), (3);
     ${phonePaymentGuardSql}
     CREATE TRIGGER orders_phone_payment_guard BEFORE UPDATE OR DELETE ON orders
@@ -78,8 +78,10 @@ test('database allows one claim, rejects stale totals, and locks initiated payme
     for (const sql of [
       "UPDATE orders SET price=1 WHERE id=1", "UPDATE orders SET customer_phone='0200000000' WHERE id=1",
       "UPDATE orders SET payment_status='paid' WHERE id=1", "UPDATE orders SET status='Shipped' WHERE id=1",
-      "UPDATE orders SET payment_reference=NULL WHERE id=1", 'DELETE FROM orders WHERE id=1'
+      "UPDATE orders SET payment_reference=NULL WHERE id=1"
     ]) await assert.rejects(db.exec(sql));
+    // Unpaid, so it may still be settled: kept for reconciliation.
+    await assert.rejects(db.exec('DELETE FROM orders WHERE id=1'), /retained for reconciliation/);
     await db.exec("UPDATE orders SET payment_status='paid', paystack_transaction_id='123', status='Pending' WHERE id=1");
     await assert.rejects(db.exec("UPDATE orders SET payment_status='unpaid' WHERE id=1"));
     await db.exec("UPDATE orders SET payment_status='paid' WHERE id=2");

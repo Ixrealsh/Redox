@@ -49,12 +49,13 @@ export function isPaymentCheckDue(lastCheckedAt: number | null, now: number): bo
 }
 
 /** The message shown when the automatic reload finds money that came in. */
-export function describeNewlyPaid(orders: readonly { id: number; customerName?: string; price: number | string }[]): string {
+export function describeNewlyPaid(orders: readonly { id: number; orderNumber?: string; customerName?: string; price: number | string }[]): string {
   if (orders.length === 0) return '';
   if (orders.length === 1) {
     const [order] = orders;
     const name = String(order.customerName || '').trim();
-    return `New paid order #RD-${order.id}${name ? ` from ${name}` : ''} (GH₵${Number(order.price).toFixed(2)}).`;
+    // A paid order always has its number; the fallback only covers a stale list.
+    return `New paid order${order.orderNumber ? ` #${order.orderNumber}` : ''}${name ? ` from ${name}` : ''} (GH₵${Number(order.price).toFixed(2)}).`;
   }
   return `${orders.length} new paid orders came in.`;
 }
