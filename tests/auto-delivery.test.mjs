@@ -39,6 +39,7 @@ test('due time and countdown read from the clock', () => {
   assert.equal(isAutoDeliveryDue(order, new Date('2026-11-25T00:00:00Z')), true);
   assert.equal(autoDeliveryDueAt({ status: 'Pending', fulfilmentStartedAt: started }), null);
   assert.equal(autoDeliveryDueAt({ status: 'Shipped' }), null);
+  assert.equal(autoDeliveryDueAt({ ...order, deliveryMethod: 'store-pickup' }), null, 'a store pickup has no clock');
   assert.equal(formatTimeLeft(5 * HOUR + 20 * 60_000), '5h 20m');
   assert.equal(formatTimeLeft(3 * HOUR), '3h');
   assert.equal(formatTimeLeft(45 * 60_000 + 30_000), '45m');
@@ -138,6 +139,14 @@ test('orders in Processing or Shipped for 24 hours are marked Delivered by the d
     await db.query(`UPDATE orders SET relay = '{"area":"Osu"}'::jsonb WHERE id = $1`, [awaitingRider]);
     assert.deepEqual(await deliverDue(), [awaitingRider], 'only the order with no rider booked is auto-delivered');
     assert.equal((await row(withRider)).status, 'Shipped');
+
+    // A store pickup is done only when the customer comes in: never auto-collected.
+    const storePickup = await insert('Pending');
+    await db.query(`UPDATE orders SET delivery_method = 'store-pickup' WHERE id = $1`, [storePickup]);
+    await setStatus(storePickup, 'Shipped');
+    await ageClock(storePickup, 72);
+    assert.deepEqual(await deliverDue(), [], 'a store pickup waits for the customer');
+    assert.equal((await row(storePickup)).status, 'Shipped');
 
     // Exactly at the 24-hour mark it goes.
     await ageClock(notDue, 24);

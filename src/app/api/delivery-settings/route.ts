@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { activeLocations } from '@/lib/delivery';
+import { activeLocations, storePickupAvailable } from '@/lib/delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { isRelayConfigured } from '@/lib/relay';
 
@@ -13,7 +13,9 @@ export async function GET() {
     return NextResponse.json({
       ...settings,
       locations: activeLocations(settings),
-      relay: { ...settings.relay, enabled: settings.relay.enabled && isRelayConfigured() }
+      relay: { ...settings.relay, enabled: settings.relay.enabled && isRelayConfigured() },
+      // Offered only once the shop has said where its store is.
+      storePickup: { ...settings.storePickup, enabled: storePickupAvailable(settings) }
     }, {
       headers: { 'Cache-Control': 'no-store' }
     });

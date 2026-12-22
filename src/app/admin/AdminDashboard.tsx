@@ -6,13 +6,22 @@ import type { Product, Drop, Collection, LookbookIssue, Order } from '@/types/pr
 import type { OrderPaymentSummary } from '@/lib/order-receipt';
 import type { WaitlistSignup } from '@/lib/catalog-db';
 import { formatCurrency } from '@/lib/format';
-import { describeDelivery, FREE_STATION_DELIVERY_LABEL, OUTSIDE_ACCRA_STATION_DELIVERY_LABEL, URGENT_STATION_DELIVERY_LABEL, usesRelay } from '@/lib/delivery';
+import { describeDelivery, FREE_STATION_DELIVERY_LABEL, OUTSIDE_ACCRA_STATION_DELIVERY_LABEL, STORE_PICKUP_LABEL, URGENT_STATION_DELIVERY_LABEL, usesRelay } from '@/lib/delivery';
 import { getProductStockSummary, visibleProducts } from '@/lib/inventory';
 import { sumOrderExtras } from '@/lib/order-schema';
 import { formatAdminDateTime, revenueForRange, type RevenueRange } from '@/lib/admin-metrics';
 import { AUTO_DELIVER_AFTER_HOURS, autoDeliveryDueAt, formatTimeLeft, isAutoDeliveryDue } from '@/lib/auto-delivery';
 import { resolveHero, type HeroPick } from '@/lib/hero-product';
 import { moveToFront } from '@/lib/product-order';
+import {
+  describeNewlyPaid,
+  findNewlyPaidOrders,
+  isPaymentCheckDue,
+  ORDER_POLL_MS,
+  PAYMENT_CHECK_STORAGE_KEY,
+  paidOrderIds,
+  RESYNC_ON_RETURN_MS
+} from '@/lib/order-auto-sync';
 import { CreateOrderModal, type CreatedOrderResult } from './CreateOrderModal';
 import { PhonePayment } from './PhonePayment';
 import { isPhonePayment } from '@/lib/in-person-payment';
@@ -257,13 +266,14 @@ function buildOrderSlipHtml(order: Order, origin: string): string {
       <div class="recipient">${escapeHtml(order.customerName)}</div>
       <div class="field">
         <div class="l">${order.deliveryMethod === 'station' || order.deliveryMethod === 'standard' || order.deliveryMethod === 'urgent' ? 'Town' : 'Location'}</div>
-        <div class="d">${escapeHtml(order.shippingAddress)}, ${escapeHtml(order.shippingCity)}</div>
+        <div class="d">${order.deliveryMethod === 'store-pickup' ? escapeHtml(order.shippingAddress) : `${escapeHtml(order.shippingAddress)}, ${escapeHtml(order.shippingCity)}`}</div>
       </div>
       <div class="field">
         <div class="l">Phone</div>
         <div class="d">${escapeHtml(order.customerPhone)}</div>
       </div>
-      ${order.deliveryMethod && order.deliveryMethod !== 'none' ? `<div class="field"><div class="l">Delivery</div><div class="d">${usesRelay(order.deliveryMethod) ? `${escapeHtml(describeDelivery(order.deliveryMethod, order.deliveryFee || 0, { urgent: order.relay?.urgent }).label)} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${escapeHtml(order.relay.ref)}` : ''}${order.relay?.digital ? ` · ${escapeHtml(order.relay.digital)}` : ''}` : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})` : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`}</div></div>` : ''}
+      ${order.deliveryMethod === 'store-pickup' ? `<div class="field"><div class="l">Delivery</div><div class="d">${escapeHtml(STORE_PICKUP_LABEL)} (customer collects)</div></div>` : ''}
+      ${order.deliveryMethod && order.deliveryMethod !== 'none' && order.deliveryMethod !== 'store-pickup' ? `<div class="field"><div class="l">Delivery</div><div class="d">${usesRelay(order.deliveryMethod) ? `${escapeHtml(describeDelivery(order.deliveryMethod, order.deliveryFee || 0, { urgent: order.relay?.urgent }).label)} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${escapeHtml(order.relay.ref)}` : ''}${order.relay?.digital ? ` · ${escapeHtml(order.relay.digital)}` : ''}` : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})` : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`}</div></div>` : ''}
       <div class="field">
         <div class="l">Email</div>
         <div class="d">${escapeHtml(order.customerEmail)}</div>
@@ -471,19 +481,38 @@ export function AdminDashboard({
     }
   };
 
+  /**
+   * Bumped whenever the order list changes here (an action, a manual reload),
+   * so an automatic reload that started earlier never puts older data back.
+   */
+  const ordersChangeSeq = useRef(0);
+  const autoSyncInFlight = useRef(false);
+  /** Paid order ids in the list on screen; null until the first load. */
+  const knownPaidIds = useRef<Set<number> | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [autoSyncFailing, setAutoSyncFailing] = useState(false);
+
+  const applyOrdersResponse = (data: { orders: Order[]; summary?: OrderPaymentSummary | null }) => {
+    setOrders(data.orders);
+    setPaymentSummary(data.summary || null);
+    setReportNow(new Date());
+    setOrdersLoaded(true);
+    setLastSyncedAt(new Date());
+    setAutoSyncFailing(false);
+  };
+
   // Fetch Latest Placed Orders
   const refreshOrders = async (options?: { silent?: boolean }) => {
+    ordersChangeSeq.current += 1;
     setIsRefreshingOrders(true);
     try {
-      const response = await fetch('/api/admin/orders');
+      const response = await fetch('/api/admin/orders', { cache: 'no-store' });
       const data = await response.json();
       if (response.ok && Array.isArray(data.orders)) {
-        setOrders(data.orders);
-        setPaymentSummary(data.summary || null);
-        setReportNow(new Date());
-        setOrdersLoaded(true);
+        ordersChangeSeq.current += 1;
+        applyOrdersResponse(data);
         if (!options?.silent) {
-          triggerNotification('Customer orders synced live from Neon DB!', 'success');
+          triggerNotification('Orders are up to date.', 'success');
         }
       } else {
         throw new Error(data?.error || 'Could not load orders.');
@@ -495,9 +524,61 @@ export function AdminDashboard({
     }
   };
 
+  /**
+   * The automatic reload. Quiet: no spinner and no error pop-ups (the header
+   * shows when the server cannot be reached). Every few minutes it also runs
+   * the payment check first, so paid orders show up as paid by themselves.
+   */
+  const autoSyncOrders = async () => {
+    if (autoSyncInFlight.current) return;
+    autoSyncInFlight.current = true;
+    try {
+      let lastCheck: number | null = null;
+      try {
+        const stored = window.localStorage.getItem(PAYMENT_CHECK_STORAGE_KEY);
+        lastCheck = stored ? Number(stored) : null;
+      } catch {
+        // Storage can be blocked; the check then simply runs on this tab's timer.
+      }
+      if (isPaymentCheckDue(lastCheck, Date.now())) {
+        try {
+          window.localStorage.setItem(PAYMENT_CHECK_STORAGE_KEY, String(Date.now()));
+        } catch {
+          // See above.
+        }
+        // The scheduled upkeep job: asks Paystack about unpaid orders, retries
+        // missed texts, marks due orders delivered and books missed riders.
+        await fetch('/api/cron/reconcile-payments', { method: 'POST', cache: 'no-store' }).catch(() => null);
+      }
+
+      const startedAt = ordersChangeSeq.current;
+      const response = await fetch('/api/admin/orders', { cache: 'no-store' });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(data?.orders)) throw new Error('Could not load orders.');
+      // Something changed on screen while this was loading; the next reload picks it up.
+      if (ordersChangeSeq.current !== startedAt) return;
+
+      const newlyPaid = findNewlyPaidOrders<Order>(knownPaidIds.current, data.orders);
+      applyOrdersResponse(data);
+      if (newlyPaid.length > 0) {
+        setHighlightOrderId(newlyPaid[0].id);
+        triggerNotification(describeNewlyPaid(newlyPaid), 'success');
+      }
+    } catch {
+      setAutoSyncFailing(true);
+    } finally {
+      autoSyncInFlight.current = false;
+    }
+  };
+  const autoSyncRef = useRef(autoSyncOrders);
+  useEffect(() => {
+    autoSyncRef.current = autoSyncOrders;
+  });
+
   /** Replaces one order in place, keeping the rest of the table untouched. */
   const patchOrder = (updated: Order | undefined, orderId: number) => {
     if (!updated) return;
+    ordersChangeSeq.current += 1;
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...updated } : o)));
   };
 
@@ -613,6 +694,7 @@ export function AdminDashboard({
     setIsReconciling(true);
     try {
       const data = await postOrderAction({ action: 'reconcile', limit: 50 });
+      ordersChangeSeq.current += 1;
       if (Array.isArray(data.orders)) setOrders(data.orders);
       if (data.summary) setPaymentSummary(data.summary);
       triggerNotification(data.message, data.reconciliation?.rescued > 0 ? 'success' : 'success');
@@ -636,6 +718,7 @@ export function AdminDashboard({
       );
       const data = await response.json();
       if (response.ok) {
+        ordersChangeSeq.current += 1;
         setOrders(prev => prev.filter(o => o.id !== orderId));
         if (activeOrderId === orderId) setActiveOrderId(null);
         triggerNotification(`Order #RD-${orderId} deleted permanently!`, 'success');
@@ -819,10 +902,44 @@ export function AdminDashboard({
     }
   };
 
-  // Sync orders on dashboard mount
+  // Load orders when the dashboard opens.
   useEffect(() => {
-    refreshOrders();
+    refreshOrders({ silent: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Remember which orders were already paid, so the automatic reload only
+  // announces payments that are new to the admin.
+  useEffect(() => {
+    if (ordersLoaded) knownPaidIds.current = paidOrderIds(orders);
+  }, [orders, ordersLoaded]);
+
+  // Keep orders up to date with no button press: reload on a timer while the
+  // panel is on screen, and at once when the admin comes back to the tab or
+  // the connection returns. A hidden tab does not reload.
+  useEffect(() => {
+    let lastRun = Date.now();
+    const run = () => {
+      if (document.visibilityState !== 'visible') return;
+      lastRun = Date.now();
+      void autoSyncRef.current();
+    };
+    const timer = window.setInterval(run, ORDER_POLL_MS);
+    const onReturn = () => {
+      if (Date.now() - lastRun >= RESYNC_ON_RETURN_MS) run();
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    window.addEventListener('online', run);
+    // The first payment check after opening the panel, once the list is loaded.
+    const firstCheck = window.setTimeout(run, 4_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(firstCheck);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      window.removeEventListener('online', run);
+    };
   }, []);
 
   useEffect(() => {
@@ -1999,7 +2116,18 @@ export function AdminDashboard({
       {activeTab === 'orders' && (
         <div>
           <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>Customer Orders</h2>
+            <div>
+              <h2 className={styles.sectionTitle}>Customer Orders</h2>
+              <p
+                aria-live="polite"
+                style={{ margin: '4px 0 0', fontSize: '0.72rem', color: autoSyncFailing ? '#f59e0b' : '#7a7a7a' }}
+              >
+                <span style={{ color: autoSyncFailing ? '#f59e0b' : '#10b981' }}>●</span>{' '}
+                {autoSyncFailing
+                  ? 'Can’t reach the server right now. Trying again by itself.'
+                  : `Updates by itself${lastSyncedAt ? ` · last checked ${lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+              </p>
+            </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 className={styles.saveButton}
@@ -2021,8 +2149,9 @@ export function AdminDashboard({
                 className={styles.saveButton}
                 onClick={() => refreshOrders()}
                 disabled={isRefreshingOrders}
+                title="Orders reload by themselves every 30 seconds. Use this to reload right now."
               >
-                {isRefreshingOrders ? 'Syncing...' : '↻ Sync orders'}
+                {isRefreshingOrders ? 'Syncing...' : '↻ Sync now'}
               </button>
             </div>
           </div>
@@ -2080,8 +2209,8 @@ export function AdminDashboard({
               }}
             >
               <strong>{paymentSummary.needsAttention} card order(s)</strong> have been sitting unpaid for over an
-              hour. Press <strong>Verify all pending payments</strong> above — any customer who was charged but
-              lost connection will be confirmed automatically.
+              hour. While this page is open they are checked with Paystack every few minutes by themselves; press{' '}
+              <strong>Verify all pending payments</strong> above to check them right now.
             </div>
           )}
 
@@ -2278,7 +2407,8 @@ export function AdminDashboard({
                         {usesRelay(o.deliveryMethod) && o.relay && (
                           <RelayOrderCell notify={triggerNotification} onUpdated={(updated) => patchOrder(updated, o.id)} order={o} />
                         )}
-                        {o.deliveryMethod && o.deliveryMethod !== 'none' && !usesRelay(o.deliveryMethod) && <div style={{ color: o.deliveryMethod === 'urgent' ? '#f5b459' : '#aaa', fontSize: '0.72rem', marginTop: '4px' }}>{o.deliveryMethod === 'urgent' ? `${URGENT_STATION_DELIVERY_LABEL} · +${formatCurrency(o.deliveryFee || 0)}` : o.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(o.deliveryFee || 0)})` : o.deliveryMethod === 'location' ? `${describeDelivery('location', o.deliveryFee || 0).label}${o.deliveryFee ? ` · ${formatCurrency(o.deliveryFee)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} · Monday, Wednesday and Friday`}</div>}
+                        {o.deliveryMethod === 'store-pickup' && <div style={{ color: '#34d399', fontSize: '0.72rem', fontWeight: 700, marginTop: '4px' }}>🏬 {STORE_PICKUP_LABEL} · customer collects</div>}
+                        {o.deliveryMethod && o.deliveryMethod !== 'none' && o.deliveryMethod !== 'store-pickup' && !usesRelay(o.deliveryMethod) && <div style={{ color: o.deliveryMethod === 'urgent' ? '#f5b459' : '#aaa', fontSize: '0.72rem', marginTop: '4px' }}>{o.deliveryMethod === 'urgent' ? `${URGENT_STATION_DELIVERY_LABEL} · +${formatCurrency(o.deliveryFee || 0)}` : o.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(o.deliveryFee || 0)})` : o.deliveryMethod === 'location' ? `${describeDelivery('location', o.deliveryFee || 0).label}${o.deliveryFee ? ` · ${formatCurrency(o.deliveryFee)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} · Monday, Wednesday and Friday`}</div>}
                       </td>
                       <td data-label="Payment" style={{ padding: 'var(--space-3)', verticalAlign: 'top' }}>
                         {(() => {
@@ -2472,8 +2602,9 @@ export function AdminDashboard({
                           <option value="Awaiting Payment" style={{ background: '#111', color: '#f59e0b' }}>Awaiting Payment</option>
                           <option value="Pending" style={{ background: '#111', color: '#f59e0b' }}>Pending</option>
                           <option value="Processing" style={{ background: '#111', color: '#3b82f6' }}>Processing</option>
-                          <option value="Shipped" style={{ background: '#111', color: '#8b5cf6' }}>Shipped</option>
-                          <option value="Delivered" style={{ background: '#111', color: '#10b981' }}>Delivered</option>
+                          {/* Same statuses; a store pickup reads them as the customer does. */}
+                          <option value="Shipped" style={{ background: '#111', color: '#8b5cf6' }}>{o.deliveryMethod === 'store-pickup' ? 'Ready for pickup' : 'Shipped'}</option>
+                          <option value="Delivered" style={{ background: '#111', color: '#10b981' }}>{o.deliveryMethod === 'store-pickup' ? 'Collected' : 'Delivered'}</option>
                           <option value="Cancelled" style={{ background: '#111', color: '#ef4444' }}>Cancelled</option>
                           <option value="Payment Failed" style={{ background: '#111', color: '#ef4444' }}>Payment Failed</option>
                         </select>
@@ -2507,7 +2638,7 @@ export function AdminDashboard({
                             className={styles.smsEditButton}
                             onClick={() => handleUpdateOrderStatus(o.id, 'Shipped')}
                           >
-                            Retry shipping SMS
+                            {o.deliveryMethod === 'store-pickup' ? 'Retry ready-for-pickup SMS' : 'Retry shipping SMS'}
                           </button>
                         )}
 

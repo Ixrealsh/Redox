@@ -1683,3 +1683,16 @@ select.input {
 .pointList .locationOption {
   padding-block: 12px;
 }
+
+.storePickupReceipt {
+  display: grid;
+  gap: 12px;
+  margin-top: var(--space-4);
+}
+
+.storePickupSteps {
+  margin: 12px 0 0;
+  color: var(--fg-2);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}

@@ -2,6 +2,8 @@ import {
   GHANA_REGIONS,
   OUTSIDE_ACCRA_STATION_DELIVERY_FEE,
   quoteCheckoutDelivery,
+  storePickupAddress,
+  storePickupAvailable,
   type CheckoutDeliveryQuote,
   type DeliverySettings
 } from '@/lib/delivery';
@@ -15,6 +17,8 @@ export interface CheckoutDeliveryInput {
   deliveryMethod?: 'standard' | 'urgent';
   /** Explicit GH₵10 station delivery for customers outside Greater Accra. */
   outsideAccraStation?: boolean;
+  /** The customer collects from the shop's own store, free. */
+  storePickup?: boolean;
   /** A Greater Accra town from Relay's list. Its presence means "deliver with Relay". */
   relayArea?: string;
   relayDigital?: string;
@@ -31,8 +35,9 @@ export type ServerDeliveryQuote = CheckoutDeliveryQuote & {
   /**
    * `relay_unavailable`: riders are off; the browser moves the customer to other delivery.
    * `pickup_changed`: the chosen point closed or its details changed; the customer picks again.
+   * `store_pickup_unavailable`: the shop switched store pickup off; the customer picks again.
    */
-  code?: 'relay_unavailable' | 'pickup_changed';
+  code?: 'relay_unavailable' | 'pickup_changed' | 'store_pickup_unavailable';
   relay?: RelayOrderInfo;
   /** Where the order goes, when that is the shop's own data rather than the customer's words. */
   shippingAddress?: string;
@@ -57,6 +62,26 @@ export async function quoteDeliveryForCheckout(
   input: CheckoutDeliveryInput,
   settings: DeliverySettings
 ): Promise<ServerDeliveryQuote> {
+  if (input.storePickup) {
+    // The store's own name and address go on the order, never the browser's text.
+    if (!storePickupAvailable(settings)) {
+      return {
+        method: 'none',
+        fee: 0,
+        shippingCity: input.shippingCity,
+        error: 'Store pickup is not available right now. Please choose a delivery option.',
+        status: 409,
+        code: 'store_pickup_unavailable'
+      };
+    }
+    return {
+      method: 'store-pickup',
+      fee: 0,
+      shippingCity: 'Store pickup',
+      shippingAddress: storePickupAddress(settings.storePickup)
+    };
+  }
+
   if (input.outsideAccraStation) {
     const region = input.shippingCity.trim();
     if (!GHANA_REGIONS.includes(region as (typeof GHANA_REGIONS)[number]) || region === 'Greater Accra') {

@@ -3,11 +3,12 @@
 import Image from 'next/image';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/Button';
-import { BagIcon, CheckIcon, ChevronLeftIcon, LightningIcon, LockIcon, MapPinIcon } from '@/components/ui/Icons';
+import { BagIcon, CheckIcon, ChevronLeftIcon, LightningIcon, LockIcon, MapPinIcon, StorefrontIcon } from '@/components/ui/Icons';
 import { DeliveryPicker } from '@/components/cart/DeliveryPicker';
 import { PickupPointPicker } from '@/components/cart/PickupPointPicker';
 import { RelayPicker, type RelayPatch } from '@/components/cart/RelayPicker';
 import { RelayBadge, RelayLogo } from '@/components/delivery/RelayLogo';
+import { StorePickupCard } from '@/components/delivery/StorePickupCard';
 import {
   CheckoutError,
   confirmPayment,
@@ -26,7 +27,8 @@ import {
   OUTSIDE_ACCRA_STATION_DELIVERY_FEE,
   quoteCheckoutDelivery,
   isStationRegion,
-  RELAY_STANDARD_TIME
+  RELAY_STANDARD_TIME,
+  storePickupAvailable
 } from '@/lib/delivery';
 import { formatCurrency } from '@/lib/format';
 import type { CustomerReceipt } from '@/lib/order-receipt';
@@ -49,8 +51,8 @@ interface Details {
 }
 
 interface DeliveryForm {
-  /** A Relay rider in Accra, a Relay pickup point, or the shop's own places and stations. */
-  mode: 'relay' | 'relay-pickup' | 'standard' | 'outside-accra';
+  /** A Relay rider in Accra, a Relay pickup point, the shop's own places and stations, or its own store. */
+  mode: 'relay' | 'relay-pickup' | 'standard' | 'outside-accra' | 'store-pickup';
   locationId: string;
   /** The customer's town is not on the merchant's list. */
   unlisted: boolean;
@@ -120,7 +122,7 @@ function readSaved(): { details: Details; delivery: DeliveryForm } {
       delivery: {
         ...blank.delivery,
         // An Accra rider comes first, unless this customer chose otherwise last time.
-        mode: saved.mode === 'outside-accra' || saved.mode === 'relay-pickup'
+        mode: saved.mode === 'outside-accra' || saved.mode === 'relay-pickup' || saved.mode === 'store-pickup'
           ? saved.mode
           : saved.mode === 'standard' || (!saved.mode && (saved.locationId || saved.unlisted)) ? 'standard' : 'relay',
         relayArea: text(saved.relayArea).slice(0, 120),
@@ -183,13 +185,19 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
   const relayEnabled = relayAllowed && !relayCatalog.unavailable && relayCatalog.doorstep;
   const points = relayCatalog.points;
   const pickupEnabled = !deliveryLoading && settings.relay.enabled && points.length > 0;
+  // Set when the shop switches store pickup off while this checkout is open.
+  const [storePickupWentOff, setStorePickupWentOff] = useState(false);
+  const storePickupEnabled = !deliveryLoading && storePickupAvailable(settings) && !storePickupWentOff;
+  const isStorePickup = storePickupEnabled && delivery.mode === 'store-pickup';
   const [remotePick, setRemotePick] = useState<RelayAreaOption | null>(null);
   // A choice the shop no longer offers falls through to the next one it does.
-  const wantsRider = delivery.mode === 'relay' || (delivery.mode === 'relay-pickup' && !pickupEnabled);
-  const isPickup = pickupEnabled && (delivery.mode === 'relay-pickup' || (delivery.mode === 'relay' && !relayEnabled && !settings.otherDeliveryEnabled));
-  const isRelay = relayEnabled && (wantsRider || (!settings.otherDeliveryEnabled && delivery.mode === 'standard'));
-  const isOtherDelivery = settings.otherDeliveryEnabled && (delivery.mode === 'standard' || (wantsRider && !relayEnabled));
-  const isOutsideAccra = delivery.mode === 'outside-accra' || (!settings.otherDeliveryEnabled && !relayEnabled && !isPickup);
+  // Store pickup that is no longer offered falls back the same way a rider would.
+  const mode = delivery.mode === 'store-pickup' && !isStorePickup ? 'relay' : delivery.mode;
+  const wantsRider = mode === 'relay' || (mode === 'relay-pickup' && !pickupEnabled);
+  const isPickup = !isStorePickup && pickupEnabled && (mode === 'relay-pickup' || (mode === 'relay' && !relayEnabled && !settings.otherDeliveryEnabled));
+  const isRelay = !isStorePickup && relayEnabled && (wantsRider || (!settings.otherDeliveryEnabled && mode === 'standard'));
+  const isOtherDelivery = !isStorePickup && settings.otherDeliveryEnabled && (mode === 'standard' || (wantsRider && !relayEnabled));
+  const isOutsideAccra = !isStorePickup && (mode === 'outside-accra' || (!settings.otherDeliveryEnabled && !relayEnabled && !isPickup));
   // Only the exact details the customer saw count as chosen: a point that changed must be picked again.
   const point = isPickup
     ? points.find((candidate) => candidate.id === delivery.pointId && candidate.version === delivery.pointVersion)
@@ -222,13 +230,17 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
     ),
     [regionMode, location?.id, delivery.region, delivery.speed, settings]
   );
-  const placeChosen = isRelay
+  const placeChosen = isStorePickup
+    ? true
+    : isRelay
     ? Boolean(relayOption)
     : isPickup ? Boolean(point)
     : isOutsideAccra
       ? Boolean(delivery.region && delivery.station.trim().length >= 2)
       : isOtherDelivery ? (regionMode ? Boolean(delivery.region) : Boolean(location)) : false;
-  const deliveryFee = isRelay
+  const deliveryFee = isStorePickup
+    ? 0
+    : isRelay
     ? relayFee
     : isPickup ? point?.fee ?? 0
     : isOutsideAccra
@@ -307,6 +319,8 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
 
   const validateDelivery = (): Errors => {
     const next: Errors = {};
+    // Nothing to fill in: the store's address comes from the shop.
+    if (isStorePickup) return next;
     if (isRelay) {
       if (!relayOption) {
         next.relayArea = 'Choose your area in Accra.';
@@ -421,7 +435,16 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
       email: details.email.trim(),
       address: delivery.address.trim()
     };
-    const customer: CheckoutCustomer = isRelay && relayOption
+    const customer: CheckoutCustomer = isStorePickup
+      ? {
+          ...contact,
+          // The server writes the store's own name and address on the order.
+          address: 'Store pickup',
+          city: 'Store pickup',
+          storePickup: true,
+          expectedDeliveryFee: 0
+        }
+      : isRelay && relayOption
       ? {
           ...contact,
           address: relayDirections(landmark, delivery.address),
@@ -487,6 +510,14 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
         window.setTimeout(() => setServerError('Accra rider delivery just went off. Please choose a delivery option below.'), 0);
         return;
       }
+      if (error instanceof CheckoutError && error.code === 'store_pickup_unavailable') {
+        // The shop switched store pickup off after this page loaded: nothing was charged.
+        setStorePickupWentOff(true);
+        setDelivery((current) => ({ ...current, mode: 'relay', speed: 'standard' }));
+        goTo(1);
+        window.setTimeout(() => setServerError('Store pickup just became unavailable. Please choose a delivery option below.'), 0);
+        return;
+      }
       if (error instanceof CheckoutError && error.code === 'pickup_changed') {
         // The point closed or changed: get the current list and let them look again.
         const message = error.message;
@@ -531,7 +562,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
   };
 
   const deliveryWords = describeDelivery(
-    placeChosen ? (isRelay ? 'relay' : isPickup ? 'relay-pickup' : isOutsideAccra ? 'station' : quote.method) : undefined,
+    placeChosen ? (isStorePickup ? 'store-pickup' : isRelay ? 'relay' : isPickup ? 'relay-pickup' : isOutsideAccra ? 'station' : quote.method) : undefined,
     deliveryFee,
     { urgent: relayUrgent }
   );
@@ -604,7 +635,9 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
 
           {step === 1 && (
             <section aria-labelledby="checkout-step-title">
-              <h3 className={styles.stepTitle} id="checkout-step-title" ref={headingRef} tabIndex={-1}>Where should we deliver?</h3>
+              <h3 className={styles.stepTitle} id="checkout-step-title" ref={headingRef} tabIndex={-1}>
+                {storePickupEnabled ? 'Delivery or pickup?' : 'Where should we deliver?'}
+              </h3>
 
               <div aria-label="Delivery type" className={styles.modeTiles} role="radiogroup">
                 {relayEnabled && (
@@ -634,10 +667,26 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                     <span className={styles.modeTop}>
                       <span aria-hidden="true" className={styles.modeIcon}><BagIcon size={18} /></span>
                     </span>
-                    <strong>Pick up</strong>
+                    <strong>{storePickupEnabled ? 'Pickup point' : 'Pick up'}</strong>
                     <small>
                       {points.length} {points.length === 1 ? 'point' : 'points'} · {pickupPriceText(points.map((item) => item.fee))}
                     </small>
+                  </button>
+                )}
+                {storePickupEnabled && (
+                  <button
+                    aria-checked={isStorePickup}
+                    className={`${styles.modeTile} ${isStorePickup ? styles.modeTileOn : ''}`}
+                    onClick={() => switchMode('store-pickup')}
+                    role="radio"
+                    type="button"
+                  >
+                    <span className={styles.modeTop}>
+                      <span aria-hidden="true" className={styles.modeIcon}><StorefrontIcon size={18} /></span>
+                      <span className={styles.modeBadge}>Free</span>
+                    </span>
+                    <strong>Store pickup</strong>
+                    <small>Collect it yourself{settings.storePickup.readyTime ? ` · ${settings.storePickup.readyTime}` : ''}</small>
                   </button>
                 )}
                 {settings.otherDeliveryEnabled && (
@@ -670,7 +719,19 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                 </button>
               </div>
 
-              {isRelay ? (
+              {isStorePickup ? (
+                <div className={styles.picker}>
+                  <StorePickupCard
+                    note={settings.storePickup.readyTime || undefined}
+                    status="Free"
+                    store={settings.storePickup}
+                  />
+                  <p className={styles.storePickupSteps}>
+                    Pay now and we&apos;ll get your order ready. We&apos;ll text <strong>{details.phone || 'you'}</strong> when
+                    it&apos;s ready, then come in any time during opening hours and show your order number.
+                  </p>
+                </div>
+              ) : isRelay ? (
                 <RelayPicker
                   address={delivery.address}
                   catalog={relayCatalog}
@@ -791,22 +852,24 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
 
               <div className={styles.reviewCard}>
                 <div className={styles.reviewHead}>
-                  <span>Delivery</span>
+                  <span>{isStorePickup ? 'Pickup' : 'Delivery'}</span>
                   {(isRelay || isPickup) && <RelayLogo className={styles.reviewRelay} size={12} />}
                   <button className={styles.editButton} disabled={paying} onClick={() => goTo(1)} type="button">Edit</button>
                 </div>
                 <p className={styles.reviewText}>
-                  {isRelay ? `${relayOption?.area || delivery.relayArea}, Greater Accra`
+                  {isStorePickup ? settings.storePickup.name
+                    : isRelay ? `${relayOption?.area || delivery.relayArea}, Greater Accra`
                     : isPickup ? point?.name
                       : !isOutsideAccra && location ? locationLabel(location) : delivery.region}<br />
-                  {isRelay ? relayDirections(landmark, delivery.address)
+                  {isStorePickup ? [settings.storePickup.address, settings.storePickup.hours].filter(Boolean).join(' · ')
+                    : isRelay ? relayDirections(landmark, delivery.address)
                     : isPickup ? [point?.address, point?.hours].filter(Boolean).join(' · ')
                       : isOutsideAccra ? delivery.station : delivery.address}
                   {isRelay && normalizeGhanaPostAddress(delivery.relayDigital) ? <> · {normalizeGhanaPostAddress(delivery.relayDigital)}</> : null}
                 </p>
                 <p className={styles.reviewMuted}>
                   {deliveryWords.label} · {deliveryPriceText}
-                  {isRelay || isPickup
+                  {isRelay || isPickup || isStorePickup
                     ? ` · ${deliveryWords.detail}`
                     : isOutsideAccra
                       ? ` · ${deliveryWords.detail}`
@@ -828,12 +891,12 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
           <dl className={styles.totals}>
             <div><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
             <div><dt>Service fee (2%)</dt><dd>{formatCurrency(serviceCharge)}</dd></div>
-            <div><dt>Delivery</dt><dd>{deliveryPriceText}</dd></div>
+            <div><dt>{isStorePickup ? 'Store pickup' : 'Delivery'}</dt><dd>{deliveryPriceText}</dd></div>
             <div className={styles.totalRow}><dt>Total</dt><dd>{formatCurrency(total)}</dd></div>
           </dl>
         ) : (
           <div className={styles.compactTotal}>
-            <span>Total{step === 1 && placeChosen ? ' incl. delivery' : ''}</span>
+            <span>Total{step === 1 && placeChosen && !isStorePickup ? ' incl. delivery' : ''}</span>
             <strong>{formatCurrency(total)}</strong>
           </div>
         )}

@@ -56,16 +56,18 @@ export async function applyOrderStatus(orderId: number, status: string): Promise
     }
   }
 
+  // For a store pickup, "Shipped" means it is waiting at the store.
+  const marked = updated?.deliveryMethod === 'store-pickup' ? 'Order marked ready for pickup' : 'Order marked as shipped';
   return {
     ok: true,
     message: shippedSmsSent === false
       ? shippedSmsReason === 'not_configured'
-        ? 'Order marked as shipped, but Hubtel SMS credentials are not configured. Add them, then retry the shipping SMS.'
+        ? `${marked}, but Hubtel SMS credentials are not configured. Add them, then retry the SMS.`
         : shippedSmsReason === 'customer_phone_invalid'
-          ? 'Order marked as shipped, but the customer phone number is invalid. Correct it, then retry the shipping SMS.'
-          : 'Order marked as shipped, but the shipping SMS was not accepted. Check the SMS gateway and retry.'
+          ? `${marked}, but the customer phone number is invalid. Correct it, then retry the SMS.`
+          : `${marked}, but the SMS was not accepted. Check the SMS gateway and retry.`
       : shippedSmsSent === true
-        ? 'Order marked as shipped. Shipping SMS accepted by the gateway.'
+        ? `${marked}. ${updated?.deliveryMethod === 'store-pickup' ? 'Ready-for-pickup' : 'Shipping'} SMS accepted by the gateway.`
         : `Order status updated successfully.${relayNote}`,
     shippedSmsSent,
     shippedSmsReason,

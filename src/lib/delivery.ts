@@ -16,8 +16,9 @@ export type GhanaRegion = (typeof GHANA_REGIONS)[number];
  * - `relay`     rider across Greater Accra within 24 hours, booked with Relay Dispatch.
  * - `relay-pickup` the customer collects from one of the shop's Relay pickup points.
  * - `station`   fixed GH₵10 delivery to a chosen station outside Greater Accra.
+ * - `store-pickup` the customer collects from the shop's own store, free, once it is ready.
  */
-export type DeliveryMethod = 'none' | 'standard' | 'urgent' | 'location' | 'relay' | 'relay-pickup' | 'station';
+export type DeliveryMethod = 'none' | 'standard' | 'urgent' | 'location' | 'relay' | 'relay-pickup' | 'station' | 'store-pickup';
 
 export const RELAY_DELIVERY_LABEL = 'Relay delivery';
 export const RELAY_EXPRESS_LABEL = 'Relay express';
@@ -66,6 +67,82 @@ export function normalizeRelaySettings(value: unknown): RelaySettings {
     urgent: input.urgent !== false,
     pickup: input.pickup !== false
   };
+}
+
+export const STORE_PICKUP_LABEL = 'Pick up at our store';
+export const STORE_PICKUP_DETAIL = 'Free. We’ll text you when your order is ready to collect.';
+
+/** The shop's own store, where customers can collect their order themselves. */
+export interface StorePickupSettings {
+  /** Offer "Pick up at our store" at checkout. Shown only once an address is saved. */
+  enabled: boolean;
+  /** What customers call the place: "Redox store, Osu". */
+  name: string;
+  /** Street address or landmark customers can find. */
+  address: string;
+  /** Opening hours for collection: "Mon–Sat, 10am–6pm". */
+  hours: string;
+  /** How soon after payment it is usually ready: "Ready within 24 hours". */
+  readyTime: string;
+  /** Optional link to the store on Google Maps or similar. */
+  mapUrl: string;
+}
+
+/**
+ * The shop's store as listed publicly (Google Maps "redoxdesignx", WhatsApp
+ * Business, Yandex). Used until the admin saves their own details in
+ * Delivery → Store pickup; anything they save there replaces it.
+ */
+export const DEFAULT_STORE_PICKUP: StorePickupSettings = {
+  enabled: true,
+  name: 'RedoxDesignX store',
+  address: 'Christal Heights Street, Amasaman, Accra',
+  hours: '',
+  readyTime: 'Ready within 24 hours',
+  mapUrl: 'https://www.google.com/maps/search/?api=1&query=redoxdesignx'
+};
+
+/** Fallback name when an admin clears the name field. */
+const STORE_NAME_FALLBACK = 'Our store';
+
+/** Shortest address a customer could actually find. */
+export const MIN_STORE_ADDRESS_LENGTH = 5;
+
+/** Only a plain https link: anything else could run script when clicked. */
+export function cleanMapUrl(value: unknown): string {
+  const url = cleanText(value, 300);
+  if (!/^https:\/\/[^\s<>"'`]+$/i.test(url)) return '';
+  try {
+    return new URL(url).protocol === 'https:' ? url : '';
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeStorePickup(value: unknown): StorePickupSettings {
+  const input = value && typeof value === 'object' ? (value as Partial<Record<keyof StorePickupSettings, unknown>>) : {};
+  // Nothing saved yet: the shop's public listing. Once the admin saves, their
+  // values win, even an empty one (an empty address hides store pickup).
+  const saved = typeof input.address === 'string';
+  if (!saved) return { ...DEFAULT_STORE_PICKUP, enabled: input.enabled !== false };
+  return {
+    enabled: input.enabled !== false,
+    name: cleanText(input.name, 80) || STORE_NAME_FALLBACK,
+    address: cleanText(input.address, 200),
+    hours: cleanText(input.hours, 120),
+    readyTime: typeof input.readyTime === 'string' ? cleanText(input.readyTime, 80) : DEFAULT_STORE_PICKUP.readyTime,
+    mapUrl: cleanMapUrl(input.mapUrl)
+  };
+}
+
+/** Whether checkout can offer store pickup: switched on, with an address to send people to. */
+export function storePickupAvailable(settings: Pick<DeliverySettings, 'storePickup'>): boolean {
+  return settings.storePickup.enabled && settings.storePickup.address.length >= MIN_STORE_ADDRESS_LENGTH;
+}
+
+/** Written on the order, so the team, receipts and tracking all say where. */
+export function storePickupAddress(store: Pick<StorePickupSettings, 'name' | 'address'>): string {
+  return `Store pickup: ${[store.name, store.address].filter(Boolean).join(', ')}`;
 }
 
 export const FREE_STATION_DELIVERY_LABEL = 'Free Delivery to Station';
@@ -117,6 +194,8 @@ export interface DeliverySettings {
   useLocation: boolean;
   /** Relay Dispatch for Greater Accra. To customers, `enabled` also means the server holds a key. */
   relay: RelaySettings;
+  /** Collect from the shop's own store. */
+  storePickup: StorePickupSettings;
 }
 
 export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
@@ -126,7 +205,8 @@ export const DEFAULT_DELIVERY_SETTINGS: DeliverySettings = {
   allowUnlisted: true,
   otherDeliveryEnabled: false,
   useLocation: true,
-  relay: DEFAULT_RELAY_SETTINGS
+  relay: DEFAULT_RELAY_SETTINGS,
+  storePickup: DEFAULT_STORE_PICKUP
 };
 
 const REGION_SET = new Set<string>(GHANA_REGIONS);
@@ -210,7 +290,8 @@ export function normalizeDeliverySettings(value: unknown): DeliverySettings {
     allowUnlisted: input.allowUnlisted !== false,
     otherDeliveryEnabled: input.otherDeliveryEnabled === true,
     useLocation: input.useLocation !== false,
-    relay: normalizeRelaySettings(input.relay)
+    relay: normalizeRelaySettings(input.relay),
+    storePickup: normalizeStorePickup(input.storePickup)
   };
 }
 
@@ -327,6 +408,8 @@ export function describeDelivery(
       };
     case 'relay-pickup':
       return { label: RELAY_PICKUP_LABEL, detail: 'Collect from the pickup point. You’ll get an SMS when it is ready.' };
+    case 'store-pickup':
+      return { label: STORE_PICKUP_LABEL, detail: STORE_PICKUP_DETAIL };
     case 'urgent':
       return { label: URGENT_STATION_DELIVERY_LABEL, detail: 'Priority delivery. Our team will confirm the earliest time.' };
     case 'standard':
@@ -344,5 +427,5 @@ export function describeDelivery(
 }
 
 export function normalizeDeliveryMethod(value: unknown): DeliveryMethod {
-  return value === 'urgent' || value === 'standard' || value === 'location' || value === 'relay' || value === 'relay-pickup' || value === 'station' ? value : 'none';
+  return value === 'urgent' || value === 'standard' || value === 'location' || value === 'relay' || value === 'relay-pickup' || value === 'station' || value === 'store-pickup' ? value : 'none';
 }

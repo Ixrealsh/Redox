@@ -10,3 +10,12 @@ test('shipping text identifies the order, promises a call, and stays in one GSM-
   assert.match(message, /^[\x20-\x7E]+$/);
   assert.ok(message.length <= 160);
 });
+
+test('a store pickup is told it is ready to collect, not that it shipped', () => {
+  const message = buildShippedSms({ id: 12345, deliveryMethod: 'store-pickup' });
+  assert.match(message, /Order RD-12345 is ready! Collect it at our store/);
+  assert.doesNotMatch(message, /shipped|delivery team/);
+  assert.match(message, /track-order\?ref=RD-12345/);
+  assert.match(message, /^[\x20-\x7E]+$/);
+  assert.ok(message.length <= 160, `one segment, was ${message.length}`);
+});

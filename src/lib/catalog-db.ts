@@ -928,6 +928,8 @@ async function ensureOrdersSchema(): Promise<void> {
             -- booking is still waiting for someone: never guess either.
             AND (orders.relay IS NULL
               OR (orders.relay->>'deliveryId' IS NULL AND orders.relay->>'error' IS NULL))
+            -- A store pickup is done only when the customer comes in for it.
+            AND orders.delivery_method IS DISTINCT FROM 'store-pickup'
           RETURNING orders.id;
         END;
         $fn$;

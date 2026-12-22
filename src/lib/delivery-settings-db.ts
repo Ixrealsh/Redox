@@ -22,6 +22,11 @@ async function ensureDeliverySettingsTable() {
           ADD COLUMN IF NOT EXISTS use_location BOOLEAN NOT NULL DEFAULT TRUE,
           ADD COLUMN IF NOT EXISTS relay JSONB NOT NULL DEFAULT '{}'::jsonb
       `;
+      // Added with store pickup. Additive only, like the columns above.
+      await sql`
+        ALTER TABLE delivery_settings
+          ADD COLUMN IF NOT EXISTS store_pickup JSONB NOT NULL DEFAULT '{}'::jsonb
+      `;
     })().catch((error: unknown) => {
       schemaPromise = null;
       throw error;
@@ -43,7 +48,7 @@ export async function getDeliverySettings(): Promise<DeliverySettings> {
   if (!isDbConfigured) return DEFAULT_DELIVERY_SETTINGS;
   await ensureDeliverySettingsTable();
   const rows = await sql`
-    SELECT eligible_regions, urgent_fee, locations, allow_unlisted, other_delivery_enabled, use_location, relay
+    SELECT eligible_regions, urgent_fee, locations, allow_unlisted, other_delivery_enabled, use_location, relay, store_pickup
     FROM delivery_settings WHERE id = 1
   `;
   if (!rows[0]) return DEFAULT_DELIVERY_SETTINGS;
@@ -54,7 +59,8 @@ export async function getDeliverySettings(): Promise<DeliverySettings> {
     allowUnlisted: rows[0].allow_unlisted,
     otherDeliveryEnabled: rows[0].other_delivery_enabled,
     useLocation: rows[0].use_location,
-    relay: parseJson(rows[0].relay)
+    relay: parseJson(rows[0].relay),
+    storePickup: parseJson(rows[0].store_pickup)
   });
 }
 
@@ -63,11 +69,11 @@ export async function saveDeliverySettings(settings: DeliverySettings): Promise<
   await ensureDeliverySettingsTable();
   const clean = normalizeDeliverySettings(settings);
   await sql`
-    INSERT INTO delivery_settings (id, eligible_regions, urgent_fee, locations, allow_unlisted, other_delivery_enabled, use_location, relay)
+    INSERT INTO delivery_settings (id, eligible_regions, urgent_fee, locations, allow_unlisted, other_delivery_enabled, use_location, relay, store_pickup)
     VALUES (
       1, ${JSON.stringify(clean.eligibleRegions)}::jsonb, ${clean.urgentFee},
       ${JSON.stringify(clean.locations)}::jsonb, ${clean.allowUnlisted}, ${clean.otherDeliveryEnabled}, ${clean.useLocation},
-      ${JSON.stringify(clean.relay)}::jsonb
+      ${JSON.stringify(clean.relay)}::jsonb, ${JSON.stringify(clean.storePickup)}::jsonb
     )
     ON CONFLICT (id) DO UPDATE SET
       eligible_regions = EXCLUDED.eligible_regions,
@@ -76,7 +82,8 @@ export async function saveDeliverySettings(settings: DeliverySettings): Promise<
       allow_unlisted = EXCLUDED.allow_unlisted,
       other_delivery_enabled = EXCLUDED.other_delivery_enabled,
       use_location = EXCLUDED.use_location,
-      relay = EXCLUDED.relay
+      relay = EXCLUDED.relay,
+      store_pickup = EXCLUDED.store_pickup
   `;
   return clean;
 }

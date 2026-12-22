@@ -269,6 +269,25 @@ test('checkout charges the point’s own fee, and sends the customer back when t
   assert.equal((await quoteDeliveryForCheckout({ ...input, customerPhone: '+15551234567' }, normalizeDeliverySettings({}))).status, 400);
 });
 
+test('store pickup is free, uses the shop’s own address, and is refused once switched off', async () => {
+  const store = { enabled: true, name: 'Redox store', address: '12 Oxford St, Osu', hours: 'Mon–Sat 10–6', readyTime: 'Ready within 24 hours', mapUrl: '' };
+  const settings = normalizeDeliverySettings({ storePickup: store });
+  // The browser's address and a made-up fee are ignored.
+  const input = { shippingCity: 'Anywhere', shippingAddress: 'Fake place', customerPhone: '+15551234567', storePickup: true };
+  const quote = await quoteDeliveryForCheckout(input, settings);
+  assert.equal(quote.method, 'store-pickup');
+  assert.equal(quote.fee, 0);
+  assert.equal(quote.error, undefined);
+  assert.equal(quote.shippingAddress, 'Store pickup: Redox store, 12 Oxford St, Osu');
+  assert.equal(quote.shippingCity, 'Store pickup');
+
+  const off = await quoteDeliveryForCheckout(input, normalizeDeliverySettings({ storePickup: { ...store, enabled: false } }));
+  assert.equal(off.code, 'store_pickup_unavailable');
+  assert.equal(off.status, 409);
+  const noAddress = await quoteDeliveryForCheckout(input, normalizeDeliverySettings({ storePickup: { ...store, address: '' } }));
+  assert.equal(noAddress.code, 'store_pickup_unavailable', 'no address means nowhere to send customers');
+});
+
 test('a status update that waited in Relay’s queue never takes the order backwards', async () => {
   reset();
   await dispatchRelayForOrder(1042);

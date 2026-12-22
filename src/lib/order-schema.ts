@@ -43,6 +43,8 @@ export const customerSchema = z.object({
   shippingCity: z.string().trim().min(2).max(255),
   deliveryMethod: z.enum(['standard', 'urgent']).optional(),
   outsideAccraStation: z.boolean().optional(),
+  /** Collect from the shop's own store. Free; the store's address is written server-side. */
+  storePickup: z.boolean().optional(),
   /** A town from the merchant's delivery list. Its price is looked up server-side. */
   deliveryLocationId: z.string().trim().min(1).max(60).optional(),
   /** A Greater Accra town for a Relay Dispatch rider. Priced live by Relay, server-side. */

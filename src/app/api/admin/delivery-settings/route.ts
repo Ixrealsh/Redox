@@ -28,7 +28,16 @@ const settingsSchema = z.object({
   allowUnlisted: z.boolean().optional(),
   otherDeliveryEnabled: z.boolean().optional(),
   useLocation: z.boolean().optional(),
-  relay: z.object({ enabled: z.boolean(), autoDispatch: z.boolean(), urgent: z.boolean(), pickup: z.boolean().optional() }).optional()
+  relay: z.object({ enabled: z.boolean(), autoDispatch: z.boolean(), urgent: z.boolean(), pickup: z.boolean().optional() }).optional(),
+  // Optional so an older admin tab cannot wipe the store's address.
+  storePickup: z.object({
+    enabled: z.boolean(),
+    name: z.string().trim().max(80),
+    address: z.string().trim().max(200),
+    hours: z.string().trim().max(120),
+    readyTime: z.string().trim().max(80),
+    mapUrl: z.string().trim().max(300)
+  }).optional()
 });
 
 export async function GET() {
@@ -47,7 +56,9 @@ export async function PUT(request: Request) {
   const parsed = settingsSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    const where = issue?.path[0] === 'locations' ? 'Check each location has a name (2+ letters), a region and a price between GH₵0 and GH₵10,000.' : 'Choose valid regions and an urgent fee between GH₵0 and GH₵10,000.';
+    const where = issue?.path[0] === 'storePickup'
+      ? 'Check the store pickup details: keep the name, address, hours and map link short.'
+      : issue?.path[0] === 'locations' ? 'Check each location has a name (2+ letters), a region and a price between GH₵0 and GH₵10,000.' : 'Choose valid regions and an urgent fee between GH₵0 and GH₵10,000.';
     return NextResponse.json({ error: where }, { status: 400 });
   }
   try {
@@ -59,7 +70,8 @@ export async function PUT(request: Request) {
       allowUnlisted: parsed.data.allowUnlisted ?? current.allowUnlisted,
       otherDeliveryEnabled: parsed.data.otherDeliveryEnabled ?? current.otherDeliveryEnabled,
       useLocation: parsed.data.useLocation ?? current.useLocation,
-      relay: { ...current.relay, ...parsed.data.relay }
+      relay: { ...current.relay, ...parsed.data.relay },
+      storePickup: parsed.data.storePickup ?? current.storePickup
     }));
   } catch (error) {
     console.error('Could not save delivery settings:', error);

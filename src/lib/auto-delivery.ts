@@ -35,15 +35,20 @@ export function nextFulfilmentStartedAt(
   return nowIso;
 }
 
-type ClockedOrder = Pick<Order, 'status' | 'fulfilmentStartedAt'> & { relay?: { deliveryId?: string; error?: string | null } };
+type ClockedOrder = Pick<Order, 'status' | 'fulfilmentStartedAt'> & {
+  deliveryMethod?: string;
+  relay?: { deliveryId?: string; error?: string | null };
+};
 
 /**
  * When the order is (or was) due to be marked Delivered. Null when no clock is
  * running — including while a Relay rider has it, since Relay reports the real
- * handover itself, and while a refused Relay booking waits for the shop.
+ * handover itself, while a refused Relay booking waits for the shop, and for a
+ * store pickup, which is done only when the customer comes in for it.
  */
 export function autoDeliveryDueAt(order: ClockedOrder): Date | null {
   if (!isInFulfilment(order.status) || !order.fulfilmentStartedAt) return null;
+  if (order.deliveryMethod === 'store-pickup') return null;
   if (order.relay?.deliveryId || order.relay?.error) return null;
   const started = new Date(order.fulfilmentStartedAt).getTime();
   if (!Number.isFinite(started)) return null;

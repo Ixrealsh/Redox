@@ -57,3 +57,5 @@
 .total { margin-top: 8px; padding-top: 16px; border-top: 1px solid var(--color-border); }
 .small { margin: 8px 0; overflow-wrap: anywhere; font-size: 0.75rem; }
 @media (max-width: 480px) { .formRow { flex-direction: column; } .formRow button { width: 100%; } }
+
+.storePickup { margin: 0 0 22px; }

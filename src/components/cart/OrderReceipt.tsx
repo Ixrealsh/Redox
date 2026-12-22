@@ -4,7 +4,9 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { CheckIcon } from '@/components/ui/Icons';
 import { RelayLogo } from '@/components/delivery/RelayLogo';
+import { StorePickupCard } from '@/components/delivery/StorePickupCard';
 import { describeDelivery, RELAY_EXPRESS_TIME, RELAY_STANDARD_TIME } from '@/lib/delivery';
+import { useDeliverySettings } from '@/lib/use-delivery-settings';
 import { formatCurrency } from '@/lib/format';
 import type { CustomerReceipt } from '@/lib/order-receipt';
 import styles from './CartDrawer.module.css';
@@ -13,6 +15,8 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
   const delivery = describeDelivery(receipt.deliveryMethod, receipt.deliveryFee, { urgent: receipt.relay?.urgent });
   const isRelay = receipt.deliveryMethod === 'relay';
   const isPickup = receipt.deliveryMethod === 'relay-pickup';
+  const isStorePickup = receipt.deliveryMethod === 'store-pickup';
+  const { settings } = useDeliverySettings();
 
   return (
     <>
@@ -52,7 +56,10 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
         </div>
 
         <dl className={styles.metaList}>
-          <div><dt>{isPickup ? 'Collect from' : 'Deliver to'}</dt><dd>{receipt.shippingAddress}, {receipt.shippingCity}</dd></div>
+          <div>
+            <dt>{isPickup || isStorePickup ? 'Collect from' : 'Deliver to'}</dt>
+            <dd>{isStorePickup ? receipt.shippingAddress.replace(/^Store pickup: /, '') : `${receipt.shippingAddress}, ${receipt.shippingCity}`}</dd>
+          </div>
           {receipt.deliveryMethod !== 'none' && <div><dt>Delivery</dt><dd>{delivery.detail}</dd></div>}
           <div>
             <dt>Payment</dt>
@@ -66,7 +73,21 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
           <div><dt>Contact</dt><dd>{receipt.customerPhone}</dd></div>
         </dl>
 
-        {isRelay ? (
+        {isStorePickup ? (
+          <div className={styles.storePickupReceipt}>
+            {settings.storePickup.address && (
+              <StorePickupCard
+                note={settings.storePickup.readyTime || 'We’ll text you when it’s ready.'}
+                status="Pick up at our store"
+                store={settings.storePickup}
+              />
+            )}
+            <p className={styles.resultFoot}>
+              Please wait for our SMS to <strong>{receipt.customerPhone}</strong> saying your order is ready, then come
+              in and show your order number <strong>#RD-{receipt.id}</strong>.
+            </p>
+          </div>
+        ) : isRelay ? (
           <div className={styles.relayReceipt}>
             <RelayLogo size={15} />
             <p>

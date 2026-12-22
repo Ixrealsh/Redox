@@ -8,6 +8,7 @@ import {
   GHANA_REGIONS,
   locationLabel,
   MAX_DELIVERY_FEE,
+  storePickupAvailable,
   URGENT_STATION_DELIVERY_LABEL,
   type DeliveryLocation,
   type DeliverySettings
@@ -17,11 +18,12 @@ import { hasCoordinates } from '@/lib/places';
 import { DeliveryPlaceFinder } from './DeliveryPlaceFinder';
 import { DeliveryPlacesList } from './DeliveryPlacesList';
 import { RelaySettingsSection } from './RelaySettingsSection';
+import { StorePickupSection } from './StorePickupSection';
 import styles from './DeliverySettingsPanel.module.css';
 
 const STATION_REGIONS = GHANA_REGIONS.filter((region) => region !== 'Greater Accra');
 
-type Section = 'relay' | 'places' | 'checkout' | 'station';
+type Section = 'relay' | 'store' | 'places' | 'checkout' | 'station';
 
 export function DeliverySettingsPanel() {
   const [settings, setSettings] = useState<DeliverySettings>(DEFAULT_DELIVERY_SETTINGS);
@@ -139,6 +141,7 @@ export function DeliverySettingsPanel() {
 
   const sections: { key: Section; label: string }[] = [
     { key: 'relay', label: `Relay · Accra (${settings.relay.enabled ? 'on' : 'off'})` },
+    { key: 'store', label: `Store pickup (${storePickupAvailable(settings) ? 'on' : 'off'})` },
     { key: 'places', label: `Delivery places (${settings.locations.length})` },
     { key: 'checkout', label: 'Checkout options' },
     { key: 'station', label: 'Station delivery' }
@@ -181,6 +184,10 @@ export function DeliverySettingsPanel() {
 
       {section === 'relay' && (
         <RelaySettingsSection busyId={busyId} persist={persist} settings={settings} />
+      )}
+
+      {section === 'store' && (
+        <StorePickupSection busyId={busyId} persist={persist} settings={settings} />
       )}
 
       {section === 'places' && (
@@ -283,6 +290,7 @@ export function DeliverySettingsPanel() {
             <span className={styles.label}>What customers see on the delivery step</span>
             <ol>
               {settings.relay.enabled && <li>Accra: within 24 hours with Relay Dispatch (shown first)</li>}
+              {storePickupAvailable(settings) && <li>Store pickup: free, collected at {settings.storePickup.name}</li>}
               {settings.otherDeliveryEnabled && settings.useLocation && live.some(hasCoordinates) && <li>📍 Find the closest place to me</li>}
               {settings.otherDeliveryEnabled && <li>Search or pick from {live.length} {live.length === 1 ? 'place' : 'places'}{settings.locations.some((location) => location.featured && location.active) ? ' (★ popular ones first)' : ''}</li>}
               {settings.otherDeliveryEnabled && settings.allowUnlisted && <li>My town isn’t listed → choose region</li>}

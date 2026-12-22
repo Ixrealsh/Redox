@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatCurrency } from '@/lib/format';
 import { describeDelivery, type DeliveryMethod } from '@/lib/delivery';
 import { isRelayActive } from '@/lib/relay-shared';
+import { useDeliverySettings } from '@/lib/use-delivery-settings';
+import { StorePickupCard } from '@/components/delivery/StorePickupCard';
 import { RelayTrackCard, type TrackedRelay } from './RelayTrackCard';
 import styles from './TrackOrder.module.css';
 
@@ -32,6 +34,17 @@ interface TrackedOrder {
 }
 
 const STEPS = ['Placed', 'Processing', 'Shipped', 'Delivered'];
+/** The same four steps, in the words that fit collecting from the store. */
+const STORE_PICKUP_STEP_LABELS: Record<string, string> = { Shipped: 'Ready to collect', Delivered: 'Collected' };
+
+/** What a store pickup customer should do next, for each status. */
+function storePickupNote(status: string, paid: boolean, orderId: number): string {
+  if (!paid) return 'Once your payment is confirmed, we’ll start getting it ready.';
+  if (status === 'Shipped') return `Your order is waiting for you. Show your order number RD-${orderId} when you come.`;
+  if (status === 'Delivered') return 'Collected. Enjoy your order!';
+  if (status === 'Cancelled') return 'This order was cancelled.';
+  return 'We’re getting your order ready. We’ll text you as soon as you can collect it.';
+}
 
 function progressIndex(status: string) {
   return status === 'Pending' ? 0 : STEPS.indexOf(status);
@@ -51,6 +64,7 @@ export function TrackOrder() {
   const [order, setOrder] = useState<TrackedOrder | null>(null);
 
   const [activeRef, setActiveRef] = useState('');
+  const { settings: deliverySettings } = useDeliverySettings();
 
   const lookupOrder = useCallback(async (reference: string) => {
     const trimmed = reference.trim();
@@ -101,6 +115,8 @@ export function TrackOrder() {
   }, [relayMoving, activeRef]);
 
   const currentStep = order ? progressIndex(order.status) : -1;
+  const isStorePickup = order?.deliveryMethod === 'store-pickup';
+  const stepLabel = (step: string) => (isStorePickup ? STORE_PICKUP_STEP_LABELS[step] || step : step);
 
   return (
     <section className={styles.panel} aria-labelledby="track-title">
@@ -125,7 +141,8 @@ export function TrackOrder() {
             <p className={styles.eyebrow}>Order RD-{order.id}</p>
             <h2>{order.status === 'Pending' ? 'Order placed'
               // "Shipped" would send nobody to the pickup point.
-              : order.status === 'Shipped' && order.relay?.pickup ? 'Ready to collect' : order.status}</h2>
+              : order.status === 'Shipped' && (order.relay?.pickup || isStorePickup) ? 'Ready to collect'
+                : order.status === 'Delivered' && isStorePickup ? 'Collected' : order.status}</h2>
             <p className={styles.payment} data-payment={order.paymentStatus}>{paymentLabel(order.paymentStatus)}</p>
             {(order.paymentStatus === 'failed' || order.paymentStatus === 'abandoned') && (
               <p className={styles.note}>If you were charged, contact us with your payment reference.</p>
@@ -134,16 +151,26 @@ export function TrackOrder() {
               <p className={styles.note}>If you have paid, your status will update after confirmation. Please do not pay again.</p>
             )}
           </div>
+          {isStorePickup && deliverySettings.storePickup.address && (
+            <div className={styles.storePickup}>
+              <StorePickupCard
+                note={storePickupNote(order.status, order.paymentStatus === 'paid', order.id)}
+                ready={order.status === 'Shipped'}
+                status={order.status === 'Shipped' ? 'Ready to collect' : order.status === 'Delivered' ? 'Collected' : 'Pick up at our store'}
+                store={deliverySettings.storePickup}
+              />
+            </div>
+          )}
           {order.relay && (
             <RelayTrackCard orderRef={activeRef || `RD-${order.id}`} paid={order.paymentStatus === 'paid'} relay={order.relay} />
           )}
           {currentStep >= 0 && !order.relay?.booked && (
             <details className={styles.details}>
-              <summary>Delivery progress <span aria-hidden="true">+</span></summary>
+              <summary>{isStorePickup ? 'Pickup progress' : 'Delivery progress'} <span aria-hidden="true">+</span></summary>
               <ol className={styles.steps}>
                 {STEPS.map((step, index) => (
                   <li className={index <= currentStep ? styles.stepDone : ''} key={step} aria-current={index === currentStep ? 'step' : undefined}>
-                    <span className={styles.stepMark} aria-hidden="true">{index < currentStep ? '✓' : index + 1}</span>{step}
+                    <span className={styles.stepMark} aria-hidden="true">{index < currentStep ? '✓' : index + 1}</span>{stepLabel(step)}
                   </li>
                 ))}
               </ol>
