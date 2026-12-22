@@ -168,7 +168,10 @@ test('legacy selected customers are not imported into the mixed-question workspa
 });
 test('help and old commands no longer ask the admin to select a customer', async () => {
   const t = setup(); await t.message('/start');
-  assert.match(t.sent.at(-1).body.text, /Reply to an earlier message/);
+  assert.ok(t.sent.some(m => /Reply to an earlier message/.test(m.body.text)));
+  // The menu keyboard stays under the message box, and the panel comes with it.
+  assert.ok(t.sent.some(m => m.body.reply_markup?.keyboard?.flat().some(b => b.text === '💬 Chats')));
+  assert.match(t.sent.at(-1).body.text, /REDOX control panel/);
   await t.message('/new'); assert.match(t.sent.at(-1).body.text, /No need/);
   await t.message('/customer Ama'); assert.match(t.sent.at(-1).body.text, /No need/);
   await t.message('hello'); assert.equal(t.questions.length, 1);

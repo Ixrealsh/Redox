@@ -29,12 +29,12 @@ function post(bot, body, type = 'received') {
 const customer = (id, body) => ({ phone_number_id: env.KAPSO_PHONE_NUMBER_ID, message: { id, from, timestamp: Math.floor(now / 1000), type: 'text', text: { body }, kapso: { direction: 'inbound' } } });
 const fromPhone = (id, body, seconds = 60) => ({ phone_number_id: env.KAPSO_PHONE_NUMBER_ID, message: { id, to: from, timestamp: Math.floor(now / 1000) + seconds, type: 'text', text: { body }, kapso: { direction: 'outbound', origin: 'business_app' } } });
 
-function setup(website) {
+function setup(website, { inboxFails = 0 } = {}) {
   const sent = [], alerts = [], calls = [], inbox = [];
   const brain = {
     settings: () => ({}), business: () => ({ momoNetwork: 'MTN', momoNumber: '0551234567', momoName: 'Redox DesignX' }),
     customer: async () => { throw new Error('no memory here'); }, chatSave: () => {}, chatsSince: async () => [], chatsPrune: async () => {},
-    inboxOpen: async item => { inbox.push(item); return { id: 41, ...item }; }, inboxTouch: async () => {}, inboxUpdate: async (id, patch) => { inbox.push({ id, ...patch }); return { id }; }, inboxGet: async id => ({ id }),
+    inboxOpen: async item => { if (inboxFails-- > 0) throw new Error('database down'); inbox.push(item); return { id: 41, ...item }; }, inboxTouch: async () => {}, inboxUpdate: async (id, patch) => { inbox.push({ id, ...patch }); return { id }; }, inboxGet: async id => ({ id }),
   };
   // The customer reaches the order summary and says yes: the order waits for the team's go-ahead.
   const answer = async ({ session, text }) => {
@@ -43,7 +43,7 @@ function setup(website) {
       paused: true, pauseReason: 'order', handedOff: 'order', orderPending: true });
     return 'Thanks! Our team will check your order and send the payment details here.';
   };
-  const bot = openKapso(config, env, { now: () => now, debounceMs: 0, staffWaitMs: 0, markRead: async () => {}, reminders: false, brain, answer, readMedia: null,
+  const bot = openKapso(config, env, { now: () => now, debounceMs: 0, staffWaitMs: 0, markRead: async () => {}, reminders: false, brain, answer, readMedia: null, orderRetryMs: 5,
     notify: async a => alerts.push(a),
     request: async (_, path, body) => { calls.push({ path, body }); return website(body); },
     send: async (_, to, msg) => { sent.push(typeof msg === 'string' ? msg : msg.text); return 'out-' + sent.length; } });
@@ -104,5 +104,71 @@ test('an admin-panel reply with the instruction works the same way', async () =>
   await t.bot.idle();
   assert.equal(t.calls.at(-1).body.paymentMethod, 'BANK');
   assert.equal(t.sent.at(-1), 'Your order number is *RD-7*.');
+  await t.bot.close();
+});
+
+test('typos, a bare "Confirmed" and a quick reply sent seconds later still move the order on', async () => {
+  for (const text of ['Received', 'reeived', 'ok recieved thanks', 'Payment recieved ✅', 'momo rcvd', 'Received, thanks boss', 'we have recived the payment']) {
+    assert.equal(staffInstruction(text)?.kind, 'paid', text);
+  }
+  assert.deepEqual(staffInstruction('Confirmed ✅'), { kind: 'confirm' });
+  assert.equal(staffInstruction('received your order, will deliver tomorrow'), null);
+  const t = setup(() => ({ ok: true, orderRef: 'RD-9', message: 'Your order number is *RD-9*.', paymentMethod: 'MOMO', momoNetwork: 'MTN' }));
+  post(t.bot, customer('c1', 'yes place it'));
+  await t.bot.idle();
+  // "Confirmed" while the order waits for the go-ahead: the payment details go out.
+  post(t.bot, fromPhone('s1', 'Confirmed ✅'), 'sent');
+  await t.bot.idle();
+  assert.match(t.sent.at(-1), /Your order is confirmed ✅[^]*0551234567/);
+  assert.equal(t.bot.chat(from).awaitingPayment, 41);
+  // "Go ahead" to a customer who asks whether to pay now is never taken as "paid".
+  post(t.bot, fromPhone('s1b', 'Go ahead 👍', 100), 'sent');
+  await t.bot.idle();
+  assert.equal(t.calls.filter(c => c.body.action === 'whatsapp-paid').length, 0);
+  // The customer says they paid; a team member answers with a quick reply three seconds later.
+  // That speed looks like the WhatsApp Business app's automatic greeting, but an instruction is never ignored.
+  post(t.bot, { ...customer('c2', 'I have paid'), message: { ...customer('c2', 'I have paid').message, timestamp: Math.floor(now / 1000) + 200 } });
+  await t.bot.idle();
+  post(t.bot, fromPhone('s2', 'Payment reeived ✅ thank you, we are processing your order now', 203), 'sent');
+  await t.bot.idle();
+  assert.equal(t.calls.at(-1).body.action, 'whatsapp-paid');
+  assert.equal(t.sent.at(-1), 'Your order number is *RD-9*.');
+  // "Received" again once the order is done: nothing more is created and no one is bothered.
+  const alerts = t.alerts.length;
+  post(t.bot, fromPhone('s3', 'Received, thanks', 300), 'sent');
+  await t.bot.idle();
+  assert.equal(t.calls.filter(c => c.body.action === 'whatsapp-paid').length, 1);
+  assert.equal(t.alerts.length, alerts);
+  await t.bot.close();
+});
+
+test('"received" in a chat with no order tells the team rather than leaving them waiting', async () => {
+  const t = setup(() => ({ ok: true }));
+  post(t.bot, customer('c1', 'hi'));
+  await t.bot.idle();
+  post(t.bot, fromPhone('s1', 'Payment received'), 'sent');
+  await t.bot.idle();
+  assert.equal(t.calls.length, 0);
+  assert.equal(t.alerts.at(-1).kind, 'undone');
+  assert.match(t.alerts.at(-1).text, /no order the bot put together[^]*admin panel/);
+  await t.bot.close();
+});
+
+test('a website that is slow to wake is tried again, and a missing inbox item is made first', async () => {
+  let tries = 0;
+  const t = setup(() => { if (++tries === 1) throw new TypeError('fetch failed'); return { ok: true, orderRef: 'RD-12', message: 'Your order number is *RD-12*.', paymentMethod: 'MOMO', momoNetwork: 'MTN' }; }, { inboxFails: 1 });
+  // Saving the order to the admin inbox failed (a database hiccup): the order has no inbox item.
+  post(t.bot, customer('c1', 'yes place it'));
+  await t.bot.idle();
+  assert.ok(t.bot.chat(from).orderData);
+  assert.equal(t.bot.chat(from).orderItem, undefined);
+  // The team says it is paid: the item is made now, and the website is asked again until it answers.
+  post(t.bot, fromPhone('s1', 'Payment received'), 'sent');
+  await t.bot.idle();
+  assert.equal(t.inbox[0].kind, 'order');
+  assert.equal(tries, 2);
+  assert.deepEqual(t.calls.at(-1).body, { action: 'whatsapp-paid', inboxId: 41, phone: from });
+  assert.equal(t.sent.at(-1), 'Your order number is *RD-12*.');
+  assert.match(t.alerts.at(-1).text, /Order RD-12 created as paid/);
   await t.bot.close();
 });

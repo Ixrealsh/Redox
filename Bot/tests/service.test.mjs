@@ -16,8 +16,10 @@ test('independent bot process serves authenticated MCP tools using website HTTP 
   const child = spawn(process.execPath, ['--import', './tests/fake-telegram.mjs', 'server.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, RENDER: '', PORT: '0', BOT_ENABLED: 'true', BOT_ACCESS_SECRET: 'b'.repeat(40), STORE_INTEGRATION_SECRET: 's'.repeat(40), STORE_URL: `http://127.0.0.1:${store.address().port}`, BOT_STATE_FILE: './data/service-test.json', BRAIN_STATE_FILE: ':memory:', DATABASE_URL: '', TELEGRAM_BOT_TOKEN: 'fake', TELEGRAM_ADMIN_IDS: '7', STORE_BOT_SECRET: 's'.repeat(40), AI_MODEL: 'configured-model', AI_PROVIDER: 'claude', ANTHROPIC_API_KEY: 'test-key' }, stdio: ['ignore', 'pipe', 'pipe'] });
   const client = new Client({ name: 'test', version: '1' });
   try {
-    const [chunk] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(10000) });
-    const port = Number(/listening on (\d+)/.exec(chunk.toString())?.[1]);
+    // Other start-up lines (Telegram, memory) may come first.
+    let out = '';
+    while (!/listening on \d+/.test(out)) out += (await once(child.stdout, 'data', { signal: AbortSignal.timeout(10000) }))[0];
+    const port = Number(/listening on (\d+)/.exec(out)[1]);
     const url = new URL(`http://127.0.0.1:${port}/mcp`);
     assert.equal((await fetch(url, { method: 'POST' })).status, 401);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: `Bearer ${'b'.repeat(40)}` } } }));

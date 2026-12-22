@@ -30,11 +30,16 @@ await check('Bot memory database (DATABASE_URL, or a local file)', async () => {
 await check('Website catalogue and read secret', () => searchStore(config));
 await check('Website admin tools for the bot', () => storeRequest(config, '/api/integrations/admin?view=orders&range=today&limit=1'));
 await check('Website integration and write secret', () => storeRequest(config, '/api/integrations/info'));
-await check('Telegram token and polling mode', async () => {
+await check('Telegram token and mode', async () => {
   for (const method of ['getMe', 'getWebhookInfo']) {
     const r = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { signal: AbortSignal.timeout(15000) });
     const result = await r.json();
-    if (!result.ok || (method === 'getWebhookInfo' && result.result.url)) throw new Error('Telegram configuration');
+    if (!result.ok) throw new Error('Telegram configuration');
+    // A webhook means the server copy (Render) owns Telegram: fine there, but this computer must not poll.
+    if (method === 'getWebhookInfo' && result.result.url) {
+      if (!process.env.RENDER && process.env.TELEGRAM_MODE !== 'webhook') throw new Error('Telegram is in webhook mode (the Render bot owns it). Do not start Telegram on this computer.');
+      if (result.result.last_error_message) throw new Error('Telegram webhook error: ' + result.result.last_error_message);
+    }
   }
 });
 if (process.env.KAPSO_ENABLED === 'true' || process.env.KAPSO_API_KEY) {

@@ -24,7 +24,7 @@ const PICKUP_BUTTON = { id: 'pickup', title: 'Pick up at store' };
 const orderWords = /^(?:(?:i(?:'d| would)? (?:like|want) to |can i |let me |how (?:do|can) i )?(?:place (?:an |my |a new )?order|make (?:an |a )?order|order(?: now)?|buy(?: now)?|checkout|check out)|i want to (?:order|buy))[.!? ]*$/i;
 // "I have paid", "sent", "payment done": only while we wait for this customer's payment.
 const paidClaim = /\b(?:i(?:'ve| have)? (?:just |already )?(?:paid|sent (?:it|the money|the payment|you the money)|made (?:the )?payment|transferred(?: it| the money)?)|(?:payment|momo|money|transfer) (?:is |has been )?(?:done|made|sent|completed?)|(?:already|just) paid|done paying|have paid)\b|^(?:paid|sent|payment (?:done|sent|made))[.!🙏👍✅ ]*$/iu;
-const payQuestion = /\b(?:how (?:do|can|should|will|to) (?:i |we )?(?:pay|make (?:the )?payment)|payment (?:details?|method|options?|number|info)|(?:momo|mobile money|account|bank) (?:number|details?|no\.?|name)|where (?:do|should|can|will) (?:i|we) (?:pay|send (?:the )?money)|(?:send|give) (?:me )?(?:your|the) (?:momo|account|payment|bank)|can i pay|pay (?:by|with|via) (?:momo|mobile money|bank|transfer))\b/i;
+const payQuestion = /\b(?:how (?:do|can|should|will|to) (?:i |we )?(?:pay|make (?:the )?payment)|payment (?:details?|method|options?|number|info)|(?:momo|mobile money|account|bank) (?:number|details?|no\.?|name)|where (?:do|should|can|will) (?:i|we) (?:pay|send (?:the )?money)|(?:send|give) (?:me )?(?:your|the) (?:momo|account|payment|bank)|can i pay|pay (?:by|with|via) (?:momo|mobile money|bank|transfer)|(?:send|give|drop|share|forward|text) (?:me |us )?(?:your |the |ur )?(?:momo|mobile money|account|payment|bank|merchant)(?: (?:number|details?|no\.?|name|info))?|how (?:do|can|should|will) (?:i|we) (?:send|transfer) (?:the |you |u )?(?:money|payment|cash|momo)|(?:i'?m|i am|am) ready to (?:pay|make (?:the )?payment)|i (?:want|wanna|would like) to (?:pay|make (?:the )?payment)|let me (?:pay|make (?:the )?payment)|(?:number|account) (?:to|i can|i should|we can) (?:pay|send)|what(?:'s| is) (?:your|the|ur) (?:momo|mobile money|account|payment|merchant|bank)|where (?:do|should|can|will) i send (?:it|the money|the payment|money))\b/i;
 export const PAYMENT_THANKS = 'Thank you! 🙏 Our team is confirming your payment now. You’ll get your order number right here once it’s confirmed.';
 const pickupWord = /^(?:i(?:'ll| will)? )?(?:pick ?up|pickup|store pickup|pick up at (?:the |your )?store|collect(?:ion)?|i(?:'ll| will) (?:come|pass) (?:for|to pick) (?:it|them))[.! ]*$/i;
 // Things a person should handle, caught without any AI call.
@@ -280,7 +280,8 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     return PAYMENT_THANKS;
   }
   // Payment details come word for word from the admin panel, never from the AI.
-  if (payQuestion.test(text)) {
+  // "Can I pay on delivery?" is a question about how we work, for the AI with the shop's rules, not a request for the numbers.
+  if (payQuestion.test(text) && !/\b(?:on delivery|after delivery|when (?:it|i|they) (?:arrives?|receive|get)|cash on|pay later|half|part payment|installments?)\b/i.test(text)) {
     // Approve mode: payment details only after the team has checked the order.
     if (s.orderPending && settings.orders !== 'auto') return 'Your order is with our team for a quick check ✅ You’ll get the payment details right here as soon as it’s approved.';
     const answer = paymentMessage(brain?.business?.() || {}, { total: s.awaitingPayment ? s.orderData?.total : undefined });

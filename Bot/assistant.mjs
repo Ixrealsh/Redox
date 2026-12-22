@@ -52,7 +52,7 @@ export async function storeRequest(config, path, body) {
   if (!result) throw new BotError('STORE_RESPONSE', 'The website did not return store data. Check STORE_URL and deploy the website integration routes.');
   if ([401, 403].includes(response.status)) throw new BotError('STORE_AUTH', 'The bot and website secrets do not match. Check STORE_BOT_SECRET on both services.');
   if (response.status === 404 && body) throw new BotError('STORE_ROUTE', 'The website order route is missing. Deploy the updated website first.');
-  if (!response.ok) throw new BotError(result.code || 'STORE_REQUEST', result.error || 'The store is unavailable. Send /retry.');
+  if (!response.ok) throw Object.assign(new BotError(result.code || 'STORE_REQUEST', result.error || 'The store is unavailable. Send /retry.'), { status: response.status });
   return result;
 }
 
@@ -403,4 +403,20 @@ export async function summarizeChat(turns, previous = '', generate = generateRep
   const raw = await generate({ message: transcript, history: [], systemPrompt: SUMMARY_PROMPT, storeContext: { previousSummary: previous || 'none' }, lenient: true, maxTokens: 200 });
   const action = parseAction(raw);
   return String(action?.reply || plainReply(raw) || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+}
+
+// A WhatsApp message the team asked for ("tell her the hoodie is back", or a follow-up), written in the shop's
+// voice from the chat so far. The team sees it before it goes. One small, capped call.
+const WRITER_PROMPT = `You write ONE WhatsApp message from REDOX, a clothing shop in Ghana, to a customer. You are a friendly person on the shop's team, never a bot or an AI.
+Follow the team's instruction exactly. Use the chat so far for context: their name, what they wanted, what is still open.
+Warm, short and natural (1 to 4 short sentences), like a real shop assistant typing on their phone. Plain text; *bold* only for a price or an order number.
+Never invent prices, stock, dates, discounts or promises that are not in the instruction, the chat or the shop facts. Never ask them to resend anything.
+Return ONLY {"action":"reply","reply":"the message"}.\n`;
+export const FOLLOW_UP = 'Follow up naturally on where the chat stopped: answer or move forward whatever is still open, or check in kindly on what they wanted. Do not repeat what the shop already said.';
+export async function writeForCustomer({ history = [], instruction, name, facts = '', generate = generateReply }) {
+  const transcript = history.slice(-16).map(m => (m.role === 'user' ? 'Customer: ' : 'Shop: ') + String(m.content).slice(0, 400)).join('\n').slice(-5000);
+  const raw = await generate({ message: `Team instruction: ${String(instruction || FOLLOW_UP).slice(0, 800)}`, history: [], systemPrompt: WRITER_PROMPT,
+    storeContext: { customerName: name || 'unknown', chatSoFar: transcript || 'no messages yet', shopFacts: facts || 'none' }, lenient: true, maxTokens: 300 });
+  const action = parseAction(raw);
+  return String(action?.reply || plainReply(raw) || '').trim().slice(0, 1500);
 }

@@ -2,12 +2,53 @@ import { communityAddress, correctedAddress, separateFee, deliveryStep } from '.
 import { aiStatus } from './ai-provider.mjs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { assist, storeRequest } from './assistant.mjs';
 import { describeError, errorMessage, logError } from './errors.mjs';
 import { createAdminCommands, ADMIN_HELP } from './admin-commands.mjs';
 import { humanize } from './voice.mjs';
 import { liveShelf, searchStore } from './store-client.mjs';
+import { alertKeyboard, createPanel, MENU_KEYBOARD, phoneInCard } from './telegram-panel.mjs';
+import { publicBaseUrl } from './admin-api.mjs';
+import { webhookUrl } from './kapso-api.mjs';
+
+export const TELEGRAM_PATH = '/telegram/webhook';
+// Telegram sends this with every webhook call, so only Telegram can post updates to the bot.
+export const telegramSecret = secret => createHmac('sha256', String(secret || '')).update('telegram-webhook').digest('hex');
+// The panel's state is kept in the database too: on a host without a disk it survives restarts.
+const STATE_KEY = 'telegram:state';
+
+const START_TEXT = [
+  'REDOX control panel 👋',
+  'Use the buttons under the message box anytime:',
+  '💬 Chats: customers who need you',
+  '🛒 Orders & drafts: orders in WhatsApp chats',
+  '🔎 Find a number: open any customer (or just send their number here)',
+  '☰ Menu: website orders, sales, questions, teaching, bot on/off',
+  '',
+  'In a chat: 🤖 Bot, take over lets the bot handle that customer and answer what is waiting. ✍️ Reply sends your own message. 🧠 Tell the bot what to say has it write one for you to check.',
+  'Reply to any alert or chat card to answer that customer on WhatsApp.',
+  '',
+  'To prepare an order here, paste or type the customer’s details. Reply to an earlier message to continue that customer’s chat. 📖 All commands is in the menu.',
+].join('\n');
+const helpText = whatsapp => 'Send any question or order ID or name.\nReply to an earlier message to continue that customer’s chat.\n/newcustomer + message: another customer\n/ai: models and limits\n/retry: retry a failed request\n/draft: review delivery details\n/separate: pay station delivery separately\n/included: include the station fee\n/copy: last reply\n/cancel: cancel draft\n/reset: clear conversation\n\nConfirm the customer’s delivery location and your payment receipt before saving.' + (whatsapp ? '\n\nWhatsApp (the buttons do all of this too):\n/menu: the control panel\nSend a number: open that customer\n/wa: recent chats\n/wa number: copy a chat here to prepare an order\n/wasay number message: answer on WhatsApp\nReply to a WhatsApp alert: answer that customer\n/wabot number: hand the chat back to the bot\n/wahold number: pause the bot for that chat\n/wastatus: webhook and delivery health' : '') + '\n\n' + ADMIN_HELP;
+
+/** Keeps the saved state small: the last few hundred message links, and only the conversations they use. */
+export function tidyState(state) {
+  for (const map of [state.waAlerts, state.waAlertQuestions]) {
+    const keys = Object.keys(map || {});
+    for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete map[k];
+  }
+  for (const u of Object.values(state.users || {})) {
+    const threads = Object.keys(u.messageThreads || {});
+    for (const k of threads.slice(0, Math.max(0, threads.length - 150))) delete u.messageThreads[k];
+    const keep = new Set([u.activeThread, ...Object.values(u.messageThreads || {})]);
+    for (const k of Object.keys(u.conversations || {})) if (!keep.has(k)) delete u.conversations[k];
+    for (const c of Object.values(u.conversations || {})) if (c.history?.length > 30) c.history = c.history.slice(-30);
+  }
+  if (state.recentUpdates?.length > 200) state.recentUpdates = state.recentUpdates.slice(-200);
+  return state;
+}
 
 // Telegram shows *bold* through HTML. Everything else is escaped.
 const escapeHtml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -47,8 +88,9 @@ export function previewText(p) {
   ].join('\n');
 }
 
-export function createTelegramHandler({ state, save, api, config, adminIds, whatsapp, brain, assistant = assist, request = storeRequest }) {
+export function createTelegramHandler({ state, save, api, config, adminIds, whatsapp, brain, assistant = assist, request = storeRequest, writer }) {
   const admin = createAdminCommands({ brain, whatsapp, request, config, shelf: () => liveShelf(config, searchStore, 0) });
+  const panel = createPanel({ api, state, save, whatsapp, brain, admin, writer, help: () => helpText(whatsapp) });
   const send = async (chat, text, keyboard, replyTo, remember = async () => {}) => {
     // Same voice as WhatsApp. "Copy reply" keeps *bold* so it pastes straight into WhatsApp.
     const chunks = splitReply(humanize(text) || String(text));
@@ -82,6 +124,39 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       const done = await admin.callback(callback.data);
       return send(chat, done.text);
     }
+    // Copies a WhatsApp chat here, to prepare an order for that customer with the order tools.
+    async function importChat(phone, replyTo) {
+      const s = whatsapp.chat(phone);
+      if (!s.history?.length) return send(chat, 'No recent messages for this number.');
+      const key = randomBytes(8).toString('hex');
+      owner.activeThread = key;
+      owner.conversations[key] = { history:s.history, draft:s.draft, selectedLocation:s.selectedLocation };
+      if (replyTo) owner.messageThreads[replyTo] = key;
+      await save();
+      const recent = s.history.slice(-6).map(m => (m.role === 'user' ? 'Customer' : 'Shop') + ' — ' + m.content.slice(0,350));
+      return send(chat, ['WhatsApp ' + phone + (s.name ? ' · ' + s.name : '') + ' · private copy', ...recent,
+        'Check existing orders and payment before saving. ' + (s.selectedLocation ? 'Use /draft to review.' : 'Continue here to prepare the order.'),
+        `To answer them on WhatsApp: /wasay ${phone} your message`].join('\n'),
+        undefined, replyTo, async mid => { owner.messageThreads[mid] = key; await save(); });
+    }
+    // The control panel's buttons.
+    if (callback && /^p:/.test(callback.data || '')) {
+      await api('answerCallbackQuery', { callback_query_id: callback.id }).catch(() => {});
+      const out = await panel.callback(chat, callback);
+      if (out?.prep && whatsapp) return importChat(out.prep);
+      if (out?.mydraft) {
+        const s = owner.conversations[owner.activeThread];
+        if (!s?.pending) return send(chat, 'No order is being prepared here right now.');
+        return send(chat, previewText(s.pending.preview), [[{ text: 'Customer confirmed all details', callback_data: `customer:${s.pending.nonce}` }], [{ text: 'Cancel', callback_data: `cancel:${s.pending.nonce}` }]]);
+      }
+      return;
+    }
+    if (!callback && /^\/(?:start|help)(?:@\w+)?$/i.test(text || '')) {
+      await panel.clearMode(chat);
+      await api('sendMessage', { chat_id: chat, text: START_TEXT, reply_markup: MENU_KEYBOARD, link_preview_options: { is_disabled: true } });
+      await panel.show(chat, undefined, await panel.menuView());
+      return;
+    }
     if (!callback && text?.startsWith('/')) {
       const done = await admin.handle(text);
       if (done) return send(chat, done.text, done.keyboard);
@@ -91,12 +166,16 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       const relay = async (phone, body) => {
         try {
           await whatsapp.sendTo(phone, body);
-          return note(`✅ Sent to WhatsApp +${phone}.\nThe bot stays quiet in this chat until you send /wabot ${phone}.`);
+          return api('sendMessage', { chat_id: chat, text: `✅ Sent to WhatsApp +${phone}.\nThe bot keeps helping in this chat. Tap ⏸ Pause bot if it should stay quiet.`, link_preview_options: { is_disabled: true },
+            reply_markup: { inline_keyboard: [[{ text: '👀 Open chat', callback_data: 'p:c:' + phone }, { text: '⏸ Pause bot', callback_data: 'p:h:' + phone }]] } });
         } catch (error) { return note(`❌ Not sent to +${phone}: ${error.message}`); }
       };
-      // Replying to a WhatsApp alert answers that customer directly.
-      const alertPhone = message.reply_to_message && state.waAlerts?.[message.reply_to_message.message_id];
+      // Replying to a WhatsApp alert or chat card answers that customer directly. After a restart the
+      // link may be gone; the alert's own text still says who it is about.
+      const replied = message.reply_to_message;
+      const alertPhone = replied && (state.waAlerts?.[replied.message_id] || (!owner.messageThreads[replied.message_id] && phoneInCard(replied.text)));
       if (alertPhone && !text.startsWith('/')) {
+        await panel.clearMode(chat);
         await relay(alertPhone, text);
         // The customer asked something the bot could not answer: offer to teach it.
         const questionId = state.waAlertQuestions?.[message.reply_to_message.message_id];
@@ -129,21 +208,17 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       if (!phone) {
         const label = s => s.needsReview ? '⚠️ delivery issue' : s.paused ? (s.pauseReason === 'order' ? '🛒 order to finish' : '🙋 with staff') : '🤖 bot';
         const rows = whatsapp.list().map(({phone,session:s}) => `${s.name ? s.name + ' · ' : ''}${phone} · ${label(s)}`);
-        return send(chat, rows.length ? rows.join('\n') + '\nOpen with /wa followed by the number. Answer with /wasay number message.' : 'No WhatsApp chats in the last week.');
+        return send(chat, rows.length ? rows.join('\n') + '\nSend a number to open that chat with buttons, or tap 💬 Chats.' : 'No WhatsApp chats in the last week.');
       }
       if (!/^\d{7,15}$/.test(phone)) return send(chat, 'Use /wa followed by the number with country code.');
-      const s = whatsapp.chat(phone);
-      if (!s.history?.length) return send(chat, 'No recent messages for this number.');
-      const key = randomBytes(8).toString('hex');
-      owner.activeThread = key;
-      owner.conversations[key] = { history:s.history, draft:s.draft, selectedLocation:s.selectedLocation };
-      owner.messageThreads[message.message_id] = key;
-      await save();
-      const recent = s.history.slice(-6).map(m => (m.role === 'user' ? 'Customer' : 'Shop') + ' — ' + m.content.slice(0,350));
-      return send(chat, ['WhatsApp ' + phone + (s.name ? ' · ' + s.name : '') + ' · private copy', ...recent,
-        'Check existing orders and payment before saving. ' + (s.selectedLocation ? 'Use /draft to review.' : 'Continue here to prepare the order.'),
-        `To answer them on WhatsApp: /wasay ${phone} your message`].join('\n'),
-        undefined, message.message_id, async mid => { owner.messageThreads[mid] = key; await save(); });
+      return importChat(phone, message.message_id);
+    }
+    // The panel: the menu keyboard, a step started with a button, or a customer's number.
+    // A reply to a message of an order being prepared here stays with that order.
+    if (!callback && text && !(message.reply_to_message && owner.messageThreads[message.reply_to_message.message_id])) {
+      const preparing = owner.conversations[owner.activeThread];
+      const phoneWanted = !!preparing?.history?.length && /\bphone\b/i.test(preparing.lastReply || '');
+      if (await panel.message(chat, message, { phoneWanted })) return;
     }
     // Old mixed-customer history cannot safely identify a particular customer.
     delete owner.session;
@@ -285,7 +360,7 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       if (!text) return say(chat, 'New customer. Send their message.');
     }
     if (!text) return say(chat, 'Please paste or forward the customer’s text. For a photo or voice note, type the important details.');
-    if (/^\/(start|help)(?:@\w+)?$/.test(text)) return say(chat, 'Send any question or order ID or name.\nReply to an earlier message to continue that customer’s chat.\n/newcustomer + message: another customer\n/ai: models and limits\n/retry: retry a failed request\n/draft: review delivery details\n/separate: pay station delivery separately\n/included: include the station fee\n/copy: last reply\n/cancel: cancel draft\n/reset: clear conversation\n\nConfirm the customer’s delivery location and your payment receipt before saving.' + (whatsapp ? '\n\nWhatsApp:\n/wa: recent chats\n/wa number: open a chat here\n/wasay number message: answer on WhatsApp\nReply to a WhatsApp alert: answer that customer\n/wabot number: hand the chat back to the bot\n/wahold number: pause the bot for that chat\n/wastatus: webhook and delivery health' : '') + '\n\n' + ADMIN_HELP);
+    if (/^\/(start|help)(?:@\w+)?$/.test(text)) return say(chat, helpText(whatsapp));
     if (text.startsWith('/customer ') || text === '/new') {
       return say(chat, 'No need to start or switch customers. Just send your question here.');
     }
@@ -397,10 +472,22 @@ export async function startTelegram(config, env = process.env, whatsapp, brain) 
   const file = resolve(env.BOT_STATE_FILE || './data/telegram-state.json');
   await mkdir(dirname(file), { recursive: true });
   let state;
-  try { state = JSON.parse(await readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; state = { offset: 0, users: {} }; }
-  // Saves are serialized: WhatsApp alerts and the poller can save at the same time.
+  try { state = JSON.parse(await readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  // On a host without a disk (Render's free plan) the file is gone after every restart: the database has a copy.
+  if (!state && brain?.chatGet) {
+    try { state = await brain.chatGet(STATE_KEY); if (state) console.log('[telegram] panel state restored from the database'); }
+    catch (error) { logError('telegram state', error); }
+  }
+  state ||= { offset: 0, users: {} };
+  state.users ||= {};
+  // Saves are serialized: WhatsApp alerts and button presses can save at the same time.
   let saving = Promise.resolve();
-  const write = async () => { await writeFile(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 }); await rename(`${file}.tmp`, file); };
+  const write = async () => {
+    tidyState(state);
+    await writeFile(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
+    await rename(`${file}.tmp`, file);
+    brain?.chatSave?.(STATE_KEY, state);
+  };
   const save = () => (saving = saving.then(write, write));
   const api = async (method, body) => {
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(35000) });
@@ -412,72 +499,115 @@ export async function startTelegram(config, env = process.env, whatsapp, brain) 
     }
     return result.result;
   };
-  let webhook;
-  for (let attempt = 1; !webhook; attempt++) {
-    try { webhook = await api('getWebhookInfo', {}); }
-    catch (error) {
-      if (attempt >= 4 || !(error instanceof TypeError || error.name === 'TimeoutError')) throw error;
-      logError('telegram startup retry', error);
-      await new Promise(resolve => setTimeout(resolve, 1500 * attempt));
+  // A network blip at boot is retried a few times before giving up.
+  const patiently = async (fn, what) => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await fn(); }
+      catch (error) {
+        if (attempt >= 4 || !(error instanceof TypeError || error.name === 'TimeoutError')) throw error;
+        logError(`telegram ${what} retry`, error);
+        await new Promise(r => setTimeout(r, 1500 * attempt));
+      }
     }
+  };
+  // Webhook on a server (Render): Telegram calls the bot, which also wakes a sleeping free instance.
+  // Polling on a computer without a public address. TELEGRAM_MODE=webhook or polling overrides.
+  const useWebhook = env.TELEGRAM_MODE ? env.TELEGRAM_MODE === 'webhook' : !!env.RENDER;
+  const hookUrl = useWebhook ? (env.TELEGRAM_WEBHOOK_URL || (publicBaseUrl(env, webhookUrl(env)) ? publicBaseUrl(env, webhookUrl(env)) + TELEGRAM_PATH : '')) : '';
+  if (useWebhook && !hookUrl) throw new Error('Telegram webhook mode needs the bot’s public address: set BOT_PUBLIC_URL (or TELEGRAM_WEBHOOK_URL).');
+  const secret = telegramSecret(env.STORE_BOT_SECRET || env.TELEGRAM_BOT_TOKEN);
+  if (!useWebhook) {
+    const webhook = await patiently(() => api('getWebhookInfo', {}), 'startup');
+    // A webhook means a server copy of the bot is running: a computer must not take its messages.
+    if (webhook.url) throw new Error('Remove the existing Telegram webhook before using polling. See Bot/README.md.');
   }
-  if (webhook.url) throw new Error('Remove the existing Telegram webhook before using polling. See Bot/README.md.');
   const adminIds = env.TELEGRAM_ADMIN_IDS.split(',').map(s => s.trim());
   const handle = createTelegramHandler({ state, save, api, config, whatsapp, brain, adminIds });
   await save();
   let stopped = false;
-  const run = async () => {
-    let failures = 0;
-    while (!stopped) {
-      let updates;
-      try {
-        updates = await api('getUpdates', { offset: state.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] });
-        if (failures) console.log(`[telegram] connected again after ${failures} failed attempt(s)`);
-        failures = 0;
-      } catch (error) {
-        failures++;
-        if (failures === 1 || failures % 20 === 0) {
-          logError('telegram', error.code === 'TELEGRAM_CONFLICT'
-            ? new Error('Another copy of this bot is polling the same Telegram token (409). Stop the other copy (local PC or Render) so only one runs.')
-            : error);
-        }
-        await new Promise(r => setTimeout(r, Math.min(60000, 2000 * 2 ** Math.min(failures - 1, 5))));
-        continue;
-      }
-      for (const update of updates) {
-        if (stopped) break;
-        // One bad update must not block or endlessly repeat the whole queue.
-        try { await handle(update); }
-        catch (error) {
-          logError('telegram update', error);
-          const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
-          if (chatId && adminIds.includes(String(chatId))) await api('sendMessage', { chat_id: chatId, text: `Something went wrong with that message (${describeError(error).slice(0, 200)}). Send it again or /retry.` }).catch(() => {});
-        }
-        state.offset = update.update_id + 1;
-        await save();
-      }
+  // One update at a time, in order. One bad update must not block or endlessly repeat the whole queue.
+  const runUpdate = async update => {
+    try { await handle(update); }
+    catch (error) {
+      logError('telegram update', error);
+      const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+      if (chatId && adminIds.includes(String(chatId))) await api('sendMessage', { chat_id: chatId, text: `Something went wrong with that (${describeError(error).slice(0, 200)}). Try again, or /retry.` }).catch(() => {});
     }
   };
-  void run();
-  // WhatsApp alerts. Replying to one in Telegram answers that customer on WhatsApp.
-  // Every admin gets every alert. Replies map back to the customer (and their training question).
-  const notify = async (text, phone, questionId) => {
+  let webhook;
+  if (useWebhook) {
+    await patiently(() => api('setWebhook', { url: hookUrl, secret_token: secret, allowed_updates: ['message', 'callback_query'], max_connections: 5 }), 'webhook');
+    console.log('[telegram] admin panel on, webhook mode:', new URL(hookUrl).host + TELEGRAM_PATH);
+    const seen = new Set(state.recentUpdates || []);
+    let queue = Promise.resolve();
+    webhook = async (req, res) => {
+      if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+      const given = Buffer.from(String(req.headers['x-telegram-bot-api-secret-token'] || ''));
+      const want = Buffer.from(secret);
+      if (given.length !== want.length || !timingSafeEqual(given, want)) { res.writeHead(401).end(); return; }
+      const chunks = [];
+      let length = 0;
+      for await (const chunk of req) {
+        if ((length += chunk.length) > 1048576) { res.writeHead(413).end(); return; }
+        chunks.push(chunk);
+      }
+      let update;
+      try { update = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400).end(); return; }
+      // Answer Telegram at once; the work happens next, so a slow step never makes Telegram send it twice.
+      res.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
+      if (!Number.isSafeInteger(update?.update_id) || seen.has(update.update_id) || stopped) return;
+      seen.add(update.update_id);
+      state.recentUpdates = [...seen].slice(-200);
+      queue = queue.then(async () => { await runUpdate(update); await save(); }).catch(error => logError('telegram update', error));
+    };
+  } else {
+    console.log('[telegram] admin panel on, polling mode');
+    void (async () => {
+      let failures = 0;
+      while (!stopped) {
+        let updates;
+        try {
+          updates = await api('getUpdates', { offset: state.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] });
+          if (failures) console.log(`[telegram] connected again after ${failures} failed attempt(s)`);
+          failures = 0;
+        } catch (error) {
+          failures++;
+          if (failures === 1 || failures % 20 === 0) {
+            logError('telegram', error.code === 'TELEGRAM_CONFLICT'
+              ? new Error('Another copy of this bot is polling the same Telegram token (409). Stop the other copy (local PC or Render) so only one runs.')
+              : error);
+          }
+          await new Promise(r => setTimeout(r, Math.min(60000, 2000 * 2 ** Math.min(failures - 1, 5))));
+          continue;
+        }
+        for (const update of updates) {
+          if (stopped) break;
+          await runUpdate(update);
+          state.offset = update.update_id + 1;
+          await save();
+        }
+      }
+    })();
+  }
+  // WhatsApp alerts, with buttons for what the alert is about. Every admin gets every alert. Replying to one
+  // answers that customer on WhatsApp (and can teach the bot when it was a training question).
+  const notify = async (event, phoneArg, questionArg) => {
+    const { text, phone, questionId, kind } = event && typeof event === 'object' ? event : { text: event, phone: phoneArg, questionId: questionArg };
+    const keyboard = alertKeyboard(kind, phone);
     for (const id of adminIds) {
       try {
-        for (const part of splitReply(text)) {
-          const sent = await api('sendMessage', { chat_id: id, text: part, link_preview_options: { is_disabled: true } });
+        const parts = splitReply(text);
+        for (let n = 0; n < parts.length; n++) {
+          const sent = await api('sendMessage', { chat_id: id, text: parts[n], link_preview_options: { is_disabled: true }, ...(keyboard && n === parts.length - 1 ? { reply_markup: { inline_keyboard: keyboard } } : {}) });
           if (phone && sent?.message_id) (state.waAlerts ||= {})[sent.message_id] = phone;
           if (questionId && sent?.message_id) (state.waAlertQuestions ||= {})[sent.message_id] = questionId;
         }
       } catch (error) { logError('telegram alert', error); }
     }
-    for (const map of [state.waAlerts, state.waAlertQuestions]) {
-      const keys = Object.keys(map || {});
-      for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete map[k];
-    }
     await save();
   };
   const stop = () => { stopped = true; };
   stop.notify = notify;
+  stop.webhook = webhook;
   return stop;
 }

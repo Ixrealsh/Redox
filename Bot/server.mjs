@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { searchStore } from './store-client.mjs';
-import { startTelegram } from './telegram.mjs';
+import { startTelegram, TELEGRAM_PATH } from './telegram.mjs';
 import { configuredModels } from './ai-provider.mjs';
 import { describeError, logError } from './errors.mjs';
 import { conversationMessages, ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
@@ -46,18 +46,19 @@ if (process.env.BOT_ENABLED === 'true' || process.env.KAPSO_ENABLED === 'true') 
 // WhatsApp alerts go to the Telegram admins once Telegram is running.
 let notifyAdmins = async () => {};
 const whatsapp = process.env.KAPSO_ENABLED === 'true'
-  ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event.text, event.phone, event.questionId),
+  ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event),
     // A chat the bot has no record of is read back from WhatsApp, so it continues instead of starting over.
     fetchHistory: (phoneNumberId, phone) => conversationMessages(process.env, phoneNumberId, phone, 20) }) : undefined;
 let stopTelegram = () => {};
 // A Telegram outage at boot must not take WhatsApp down with it: retry in the background.
+// (Except when a server copy owns Telegram: a computer then leaves it alone.)
 async function bootTelegram() {
   try {
     stopTelegram = await startTelegram(config, process.env, whatsapp, brain);
     if (stopTelegram.notify) notifyAdmins = stopTelegram.notify;
   } catch (error) {
     logError('telegram startup', error);
-    if (!/webhook/i.test(error.message)) setTimeout(bootTelegram, 60000).unref();
+    if (!/Remove the existing Telegram webhook|needs the bot’s public address/.test(error.message)) setTimeout(bootTelegram, 60000).unref();
   }
 }
 if (process.env.BOT_ENABLED === 'true') await bootTelegram();
@@ -73,6 +74,12 @@ const server = createServer(async (req, res) => {
     // GET lets you check from a browser that the public URL reaches this bot.
     res.writeHead(whatsapp ? (req.method === 'POST' ? 405 : 200) : 503, { 'content-type': 'text/plain' });
     res.end(whatsapp ? 'REDOX WhatsApp webhook is ready.' : 'WhatsApp is switched off (KAPSO_ENABLED is not true).');
+    return;
+  }
+  // Telegram's admin panel (webhook mode). 503 until it is ready: Telegram tries again.
+  if (path === TELEGRAM_PATH) {
+    if (stopTelegram.webhook) return stopTelegram.webhook(req, res).catch(error => { logError('telegram webhook', error); if (!res.headersSent) res.writeHead(500).end(); });
+    res.writeHead(503).end();
     return;
   }
   if (path === '/health' && req.method === 'GET') { res.writeHead(200); res.end('ok'); return; }

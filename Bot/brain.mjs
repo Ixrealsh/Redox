@@ -417,6 +417,11 @@ export async function openBrain(env = process.env, { db, now = Date.now, flushMs
     }
     return out;
   }
+  /** One saved record (a chat, or the Telegram panel's state), or undefined. */
+  async function chatGet(chat) {
+    const [row] = await db.query('SELECT data FROM bot_chats WHERE chat=$1', [String(chat)]);
+    try { return row ? JSON.parse(row.data) : undefined; } catch { return undefined; }
+  }
   /** Drops chats quiet since a time. The learner's bookmark on a chat stays as long as the chat does. */
   async function chatsPrune(before) {
     await db.query("DELETE FROM bot_chats WHERE updated < $1 AND (chat NOT LIKE 'learned:%' OR substr(chat, 9) NOT IN (SELECT chat FROM bot_chats WHERE updated >= $1))", [Number(before) || 0]);
@@ -464,7 +469,7 @@ export async function openBrain(env = process.env, { db, now = Date.now, flushMs
     approve, similar, seenAgain, replaceInsights, setLearnerStatus, learnerStatus,
     ask, questions, question, answer, dismiss,
     customer, learnFrom, touch, flush, forgetCustomer, stats,
-    chatSave, chatFlush, chatsSince, chatsPrune,
+    chatSave, chatFlush, chatsSince, chatsPrune, chatGet,
     close: async () => { await flush(); await chatFlush(); await db.close(); },
   };
 }

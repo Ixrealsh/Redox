@@ -122,7 +122,7 @@ const INBOX_TITLE = {
   payment: 'Says they have paid',
   off: 'Message while the bot is off',
 };
-const PANEL_HINT = { order: 'Give the go-ahead in the admin panel: Bot → Inbox.', order_auto: 'Confirm the payment in the admin panel (Bot → Inbox) to create the order.', payment: 'Check your MoMo or bank, then confirm it in the admin panel (Bot → Inbox) to create the order.' };
+const PANEL_HINT = { order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
 
 export function alertText(kind, phone, s = {}, detail = '') {
   const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
@@ -132,9 +132,8 @@ export function alertText(kind, phone, s = {}, detail = '') {
     detail,
     recent.length ? 'Recent:\n' + recent.join('\n') : '',
     PANEL_HINT[kind] || '',
-    kind === 'order' ? `Or open it here with /wa ${phone}, then /draft to prepare the order.` : '',
     s.questionId && ATTENTION_KINDS.has(kind) ? `Training question #${s.questionId}: your reply can be saved so the bot answers it next time.` : '',
-    `Reply to this message to answer on WhatsApp. /wabot ${phone} hands the chat back to the bot.`,
+    'Reply to this message to answer them on WhatsApp, or use the buttons.',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -156,6 +155,8 @@ export function openKapso(config, env = process.env, {
   readMedia = createMediaReader({ env, config }),
   // The website, for what the team asks in a chat ("payment received, create the order").
   request = storeRequest,
+  // Pause between tries when the website does not answer an order request.
+  orderRetryMs = 2500,
   // (phoneNumberId, phone) => Kapso's latest messages with that customer, newest first. Rebuilds a chat the bot has no record of.
   fetchHistory,
 } = {}) {
@@ -197,7 +198,9 @@ export function openKapso(config, env = process.env, {
     db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(k, at, JSON.stringify(s));
     brain?.chatSave?.(k, s, at);
   };
-  const setState = (id, state) => db.prepare("UPDATE inbox SET state=?, text='' WHERE id=?").run(state, id);
+  // A message the bot has not answered yet ('paused') keeps its words, so the bot can answer it once the team
+  // hands the chat back. Everything else forgets them (the chat's history keeps what matters).
+  const setState = (id, state) => db.prepare(state === 'paused' ? 'UPDATE inbox SET state=? WHERE id=?' : "UPDATE inbox SET state=?, text='' WHERE id=?").run(state, id);
   const setMeta = (k, v) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(k, JSON.stringify(v));
   const getMeta = k => { const v = db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value; return v ? JSON.parse(v) : undefined; };
   const ours = id => !!db.prepare('SELECT 1 FROM outbox WHERE id=?').get(String(id));
@@ -421,6 +424,7 @@ export function openKapso(config, env = process.env, {
       } else if (s.awaitingPayment && shots.length && !shots.some(j => j.extra.seen?.kind === 'product')) {
         // A photo or file while we wait for their payment is almost always the payment screenshot.
         reply = PAYMENT_THANKS;
+        s.paymentClaimedAt = now();
         const details = paymentDetails();
         (s.events ||= []).push({ kind: 'payment', detail: details ? 'Their screenshot shows: ' + details : `Sent a ${shots[0].extra.media} (payment screenshot?). Open WhatsApp to see it.` });
       } else if (shots.some(j => j.extra.seen?.kind === 'payment')) {
@@ -621,7 +625,8 @@ export function openKapso(config, env = process.env, {
     if (!human) return;
     if (!digits.test(to) || !allowed(to)) return;
     const k = key(pid, to);
-    if (origin === 'business_app' && automaticAppMessage(k, to, m)) return;
+    // A quick reply the team reuses for every customer ("Payment received ✅ …") is still their instruction.
+    if (origin === 'business_app' && !staffInstruction(m.text?.body || m.kapso?.content) && automaticAppMessage(k, to, m)) return;
     const echo = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo');
     if (!echo.changes) return;
     const s = load(k);
@@ -714,29 +719,61 @@ export function openKapso(config, env = process.env, {
   // their order number; "send them the payment details" gives the go-ahead. Runs in the background.
   const following = new Set();
   function follow(k, pid, phone, text) {
-    const ask = staffInstruction(text);
+    let ask = staffInstruction(text);
     if (!ask || following.has(k)) return;
     const s = load(k);
-    const orderId = s.awaitingPayment || s.orderItem;
-    // Only when this chat has a WhatsApp order waiting for exactly that step.
-    if (!orderId || !s.orderData || (ask.kind === 'approve' && !s.orderPending)) return;
+    if (ask.kind === 'confirm') ask = s.awaitingPayment ? { kind: 'paid' } : s.orderPending ? { kind: 'approve' } : null;
+    if (!ask) return;
+    if (!s.orderData) {
+      // No order the bot put together in this chat: say so, so no one waits for an order that never comes.
+      // (Quiet when the order was just finished, by the bot or in the admin panel.)
+      if (ask.kind === 'paid' && !(s.lastOrder && now() - s.lastOrder.at < 2 * DAY)) {
+        void alert('undone', phone, s, 'You said the payment came in, but this chat has no order the bot put together, so there is nothing for it to create. Create it in the admin panel (Orders → New order) and send the customer their order number.');
+      }
+      return;
+    }
+    // "Send the payment details" only means something while the order waits for the go-ahead.
+    if (ask.kind === 'approve' && !s.orderPending) return;
     following.add(k);
-    const task = (ask.kind === 'paid' ? finishPaid(k, pid, phone, orderId, ask) : approve(k, pid, phone, orderId))
+    const task = orderStep(k, pid, phone, ask)
+      .then(done => alert(done.ok ? 'done' : 'undone', phone, load(k), done.text))
       .catch(error => console.warn('[whatsapp] could not follow the team in', maskPhone(phone), describeError(error)))
       .finally(() => { following.delete(k); running.delete('follow:' + k); });
     running.set('follow:' + k, task);
+  }
+  // The order's inbox item (the website creates the order from it). Made now if saving it failed earlier.
+  async function orderItemFor(k, phone) {
+    const s = load(k);
+    if (s.awaitingPayment || s.orderItem) return s.awaitingPayment || s.orderItem;
+    const item = await record('order', phone, s, { stage: s.orderPending ? 'review' : 'awaiting_payment' });
+    if (!item) return null;
+    const c = load(k);
+    c.orderItem = item.id;
+    save(k, c);
+    return item.id;
+  }
+  async function orderStep(k, pid, phone, ask) {
+    const orderId = await orderItemFor(k, phone);
+    if (!orderId) return { ok: false, text: 'The order could not be saved to the admin inbox (database problem), so it was not created. Try again in a minute, or create it in the admin panel.' };
+    return ask.kind === 'paid' ? finishPaid(k, pid, phone, orderId, ask) : approve(k, pid, phone, orderId);
   }
   const backToBot = c => {
     c.paused = false;
     for (const f of ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam']) delete c[f];
   };
+  // Both return { ok, text }: what happened, for the team.
   async function finishPaid(k, pid, phone, orderId, ask) {
     let done;
-    try {
-      done = await request(config, '/api/integrations/orders', { action: 'whatsapp-paid', inboxId: orderId, phone, ...(ask.paymentMethod ? { paymentMethod: ask.paymentMethod } : {}), ...(ask.momoNetwork ? { momoNetwork: ask.momoNetwork } : {}) });
-    } catch (error) {
-      await alert('undone', phone, load(k), `You said the payment came in, but the order could not be created: ${error.message}\nFinish it in the admin panel: Bot → Inbox → Payment received.`);
-      return;
+    for (let attempt = 1; !done; attempt++) {
+      try {
+        done = await request(config, '/api/integrations/orders', { action: 'whatsapp-paid', inboxId: orderId, phone, ...(ask.paymentMethod ? { paymentMethod: ask.paymentMethod } : {}), ...(ask.momoNetwork ? { momoNetwork: ask.momoNetwork } : {}) });
+      } catch (error) {
+        // A slow or waking website is tried again (it makes the same order only once, so that is safe);
+        // a clear refusal (wrong details, 4xx) is not.
+        const refused = ['STORE_AUTH', 'STORE_ROUTE'].includes(error.code) || (error.status >= 400 && error.status < 500);
+        if (attempt < 3 && !refused && !stopped) { await sleep(orderRetryMs * attempt); continue; }
+        return { ok: false, text: `The payment came in, but the order could not be created: ${error.message}\nTry again, or finish it in the admin panel: Bot → Inbox → Payment received.` };
+      }
     }
     const c = load(k);
     // The order is done: the chat goes back to normal, with the bot attending.
@@ -746,30 +783,34 @@ export function openKapso(config, env = process.env, {
     if (c.draft) delete c.draft.items;
     for (const f of ['orderData', 'orderSummary', 'review', 'ordering', 'fulfilment']) delete c[f];
     backToBot(c);
-    if (done.already) { save(k, c); await alert('done', phone, c, `Order ${done.orderRef} was already created for this chat, so nothing new was made.`); return; }
+    c.lastOrder = { ref: done.orderRef || '', at: now() };
+    if (done.already) { save(k, c); return { ok: true, text: `Order ${done.orderRef} was already created for this chat, so nothing new was made.`, orderRef: done.orderRef }; }
     if (done.message) c.history = [...(c.history || []), { role: 'assistant', content: done.message, bot: true }].slice(-30);
     save(k, c);
     const by = done.paymentMethod === 'MOMO' ? `${done.momoNetwork || ''} MoMo`.trim() : done.paymentMethod === 'BANK' ? 'bank transfer' : done.paymentMethod === 'CASH' ? 'cash' : 'payment';
     if (done.message && !stopped) {
       try { await deliver(pid, phone, done.message); }
-      catch (error) { await alert('undone', phone, c, `Order ${done.orderRef} was created, but its WhatsApp message did not send: ${error.message}`); return; }
+      catch (error) { return { ok: false, text: `Order ${done.orderRef} was created, but its WhatsApp message did not send: ${error.message}`, orderRef: done.orderRef }; }
     }
-    await alert('done', phone, c, done.orderRef
+    return { ok: true, orderRef: done.orderRef, text: done.orderRef
       ? `Order ${done.orderRef} created as paid (${by}). The customer got their order number${done.smsSent ? ' and an SMS' : ''}. If it was paid another way, change it in Orders.`
-      : 'The order was created as paid, but it has no order number yet. Check it in Orders and message the customer.');
+      : 'The order was created as paid, but it has no order number yet. Check it in Orders and message the customer.' };
   }
   async function approve(k, pid, phone, orderId) {
     const s = load(k);
     const text = paymentMessage(brain?.business?.() || {}, { total: s.orderData?.total, confirmed: true });
-    if (!text) { await alert('undone', phone, s, 'You asked for the payment details to be sent, but none are saved. Add them in the admin panel: Bot → Teach → Payment details.'); return; }
-    if (!stopped) await deliver(pid, phone, text);
+    if (!text) return { ok: false, text: 'The payment details could not be sent: none are saved. Add them in the admin panel: Bot → Teach → Payment details.' };
+    if (!stopped) {
+      try { await deliver(pid, phone, text); }
+      catch (error) { return { ok: false, text: 'The payment details did not send: ' + error.message }; }
+    }
     const c = load(k);
     c.awaitingPayment = orderId;
     delete c.orderPending;
     c.history = [...(c.history || []), { role: 'assistant', content: text, bot: true }].slice(-30);
     save(k, c);
     if (brain?.inboxUpdate) await brain.inboxUpdate(orderId, { stage: 'awaiting_payment', note: 'Approved in the WhatsApp chat. Payment details sent.' }).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
-    await alert('done', phone, c, 'Payment details sent. Once the money is in, say "payment received" in the chat (or press Payment received in the admin panel) and the bot creates the order.');
+    return { ok: true, text: 'Payment details sent. Once the money is in, say "payment received" in the chat (or press Payment received) and the bot creates the order.' };
   }
 
   // Staff replies from the admin panel (or Telegram). The bot reads them and keeps answering alongside the team.
@@ -792,6 +833,140 @@ export function openKapso(config, env = process.env, {
     save(found.k, c);
     follow(found.k, found.pid, phone, text);
     return found.pid;
+  }
+
+  // ── What the team's buttons in Telegram do ─────────────────────────────────
+  // Customer messages the bot has not answered: held back while it waited for the team, and not answered
+  // by anyone since (a team reply or a bot reply after them covers them).
+  const unanswered = k => db.prepare(`SELECT rowid AS seq, * FROM inbox WHERE sender=? AND state='paused' AND stamp>?
+    AND rowid > COALESCE((SELECT MAX(rowid) FROM inbox WHERE sender=? AND state IN ('echo','done','sending','failed')), 0) ORDER BY rowid`).all(k, now() - DAY, k);
+
+  /** One chat at a glance: who, what it is waiting for, any order, and whether WhatsApp still lets us write. */
+  function chatInfo(k, s = load(k), updated) {
+    const [pid, phone] = parts(k);
+    const waiting = unanswered(k).length;
+    const order = s.awaitingPayment ? (s.paymentClaimedAt ? 'claimed' : 'payment') : s.orderPending ? 'approve' : s.orderData ? 'review' : s.draft?.items?.length ? 'basket' : '';
+    const state = s.hold ? 'hold' : s.waitTeam || waiting ? 'waiting' : s.needsReview ? 'failed'
+      : s.paused && ATTENTION_KINDS.has(s.pauseReason) && !s.staffReplied ? 'attention' : 'bot';
+    const windowLeft = s.lastInboundAt ? Math.max(0, DAY - (now() - s.lastInboundAt)) : 0;
+    return { phone, pid, name: s.name || '', state, waiting, order, windowLeft, updated, lastInboundAt: s.lastInboundAt || 0,
+      note: s.waitTeam?.note || s.attentionNote || (s.needsReview ? s.lastError || '' : ''), orderSummary: s.orderSummary || '',
+      total: s.orderData?.total, items: s.draft?.items || [], history: s.history || [] };
+  }
+  /** Recent chats, newest first, each at a glance. */
+  function chats(limit = 60) {
+    return db.prepare('SELECT sender, data, updated FROM chats WHERE updated>? ORDER BY updated DESC LIMIT ?').all(now() - memory, limit)
+      .filter(r => ids.includes(parts(r.sender)[0])).map(r => chatInfo(r.sender, JSON.parse(r.data), r.updated));
+  }
+  const info = phone => { const f = find(onlyDigits(phone)); return f ? chatInfo(f.k) : null; };
+
+  /**
+   * "Bot, take over": the bot handles this chat again from now, and answers right away whatever the customer
+   * sent that no one has answered (voice notes and photos it could not read are tried again).
+   */
+  function takeOver(phone) {
+    const found = find(onlyDigits(phone));
+    if (!found) return null;
+    const { k } = found;
+    const s = load(k);
+    if (brain?.settings?.().whatsapp === 'off') return { ...chatInfo(k, s), botOff: true, answering: 0 };
+    backToBot(s);
+    // Answer now: no waiting for a team member who may be typing.
+    delete s.takeoverAt;
+    const rows = unanswered(k);
+    // Those messages are in the chat's history already (noted while the bot waited): they come out, so they
+    // are answered as new and never show twice. Older rows lost their words; the history still has them.
+    const history = s.history || [];
+    let tail = 0;
+    while (tail < history.length && history[history.length - 1 - tail].role === 'user') tail++;
+    const tailTurns = history.slice(history.length - tail);
+    const paired = Math.min(tail, rows.length);
+    let answering = 0;
+    rows.forEach((row, i) => {
+      const extra = JSON.parse(row.extra || '{}');
+      delete extra.unreadable;
+      const turn = tailTurns[tailTurns.length - rows.length + i];
+      const text = row.text || (!extra.media && turn ? String(turn.content).replace(/^\(voice note\) /, '') : '');
+      if (!text && !extra.media) { setState(row.id, 'done'); return; }
+      db.prepare("UPDATE inbox SET state='queued', text=?, extra=?, arrived=0 WHERE id=?").run(text.slice(0, 4096), JSON.stringify(extra), row.id);
+      answering++;
+    });
+    const windowOpen = s.lastInboundAt && now() - s.lastInboundAt < DAY;
+    const lastWord = !rows.length && tail && windowOpen;
+    if (lastWord) {
+      // Nothing held back, yet the customer has the last word: answer that.
+      db.prepare('INSERT INTO inbox (id,sender,stamp,text,state,extra,arrived) VALUES (?,?,?,?,?,?,?)')
+        .run(k + ':resume:' + randomUUID(), k, s.lastInboundAt, tailTurns.map(t => t.content).join('\n').slice(0, 4096), 'queued', JSON.stringify({ name: s.name }), 0);
+      answering = 1;
+    }
+    s.history = history.slice(0, history.length - (rows.length ? paired : lastWord ? tail : 0));
+    save(k, s);
+    if (answering) schedule(k);
+    return { ...chatInfo(k), answering };
+  }
+
+  /**
+   * The order in a chat, from the team's buttons: 'approve' sends the payment details for it, 'paid' creates it
+   * as paid ({ paymentMethod, momoNetwork }), 'decline' cancels it ({ text } goes to the customer first),
+   * 'details' sends the payment details. Returns { ok, text }.
+   */
+  async function orderAction(phone, action, { paymentMethod, momoNetwork, text } = {}) {
+    const found = find(onlyDigits(phone));
+    if (!found) return { ok: false, text: 'No recent WhatsApp chat with that number.' };
+    const { k, pid } = found;
+    phone = parts(k)[1];
+    const s = load(k);
+    const orderId = s.awaitingPayment || s.orderItem;
+    const windowOpen = s.lastInboundAt && now() - s.lastInboundAt <= DAY;
+    const closed = { ok: false, text: 'Their last message was over 24 hours ago, so WhatsApp only lets us write once they message again.' };
+    if (following.has(k)) return { ok: false, text: 'Still working on the last request for this chat. Give it a few seconds.' };
+    following.add(k);
+    try {
+      if (action === 'paid') {
+        if (!s.orderData) return { ok: false, text: 'There is no WhatsApp order the bot put together in this chat. Create it in the admin panel (Orders → New order).' };
+        return await orderStep(k, pid, phone, { kind: 'paid', paymentMethod, momoNetwork });
+      }
+      if (action === 'approve' || (action === 'details' && s.orderPending)) {
+        if (!s.orderData) return { ok: false, text: 'There is no WhatsApp order waiting for your go-ahead in this chat.' };
+        if (!windowOpen) return closed;
+        return await orderStep(k, pid, phone, { kind: 'approve' });
+      }
+      if (action === 'details') {
+        if (!windowOpen) return closed;
+        const message = paymentMessage(brain?.business?.() || {}, { total: s.orderData?.total });
+        if (!message) return { ok: false, text: 'No payment details are saved. Add them in the admin panel: Bot → Teach → Payment details.' };
+        await deliver(pid, phone, message);
+        const c = load(k);
+        c.history = [...(c.history || []), { role: 'assistant', content: message, bot: true }].slice(-30);
+        save(k, c);
+        return { ok: true, text: 'Payment details sent.' };
+      }
+      if (action === 'decline') {
+        if (!orderId && !s.orderData) return { ok: false, text: 'There is no order in this chat to cancel.' };
+        if (text) await sendTo(phone, text);
+        const c = load(k);
+        delete c.awaitingPayment; delete c.paymentClaimedAt; delete c.orderItem;
+        if (c.draft) delete c.draft.items;
+        for (const f of ['orderData', 'orderSummary', 'review', 'ordering', 'fulfilment']) delete c[f];
+        backToBot(c);
+        save(k, c);
+        if (orderId && brain?.inboxUpdate) await brain.inboxUpdate(orderId, { status: 'done', stage: 'declined', unread: 0, note: 'Cancelled in Telegram.' }).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
+        return { ok: true, text: 'Order cancelled' + (text ? ' and your message sent' : '') + '. The bot is handling the chat again.' };
+      }
+      return { ok: false, text: 'Unknown order action.' };
+    } catch (error) {
+      return { ok: false, text: error.message || describeError(error) };
+    } finally { following.delete(k); }
+  }
+
+  /** Waits (up to ms) until the bot has finished answering this chat. */
+  async function settle(phone, ms = 60000) {
+    const f = find(onlyDigits(phone));
+    const task = f && running.get(f.k);
+    if (!task) return;
+    let timer;
+    await Promise.race([task, new Promise(r => { timer = setTimeout(r, ms); timer.unref?.(); })]);
+    clearTimeout(timer);
   }
 
   // ── Learning from finished chats, a few at a time ─────────────────────────
@@ -845,6 +1020,7 @@ export function openKapso(config, env = process.env, {
       else { delete s.awaitingPayment; delete s.paymentClaimedAt; }
     }
     if (patch.clearBasket === true) {
+      if (s.orderData) s.lastOrder = { at: now() };
       if (s.draft) delete s.draft.items;
       for (const f of ['orderData', 'orderSummary', 'review', 'ordering', 'fulfilment']) delete s[f];
     }
@@ -878,6 +1054,7 @@ export function openKapso(config, env = process.env, {
     resume: phone => setPaused(phone, false),
     pause: phone => setPaused(phone, true),
     update, studyQueue, markStudied, activity,
+    chats, info, takeOver, orderAction, settle,
     status: () => ({
       numbers: ids, testSenders: allow.map(maskPhone),
       lastWebhook: getMeta('lastWebhook'), lastSendError: getMeta('lastSendError'),
