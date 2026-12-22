@@ -152,7 +152,7 @@ export function scoreProducts(products = [], message = '', history = []) {
 }
 
 export function isBrowse(text) {
-  return /\b(what (?:do you|have you) (?:have|got|sell)|what(?:'s| is) (?:available|new|in stock)|show me|catalog(?:ue)?|collection|new arrivals?|latest|options|menu|price ?list|everything|all (?:items|products))\b/i.test(text);
+  return /\b(what (?:do you|have you|do u|u) (?:have|got|sell)|what(?:['’]s| is|s) (?:available|new|in stock)|show me|catalog(?:ue)?|collection|new arrivals?|latest|options|menu|price ?list|everything|all (?:items|products))\b/i.test(text);
 }
 
 const line = (p, i) => {
@@ -187,6 +187,17 @@ export function priceAnswer(products = [], message = '', history = []) {
   const range = sizes.length > 2 ? `${sizes[0]} to ${sizes.at(-1)}` : sizes.join(' and ');
   const shades = colours.length > 4 ? colours.slice(0, 4).join(', ') + ' and more' : colours.length > 1 ? colours.slice(0, -1).join(', ') + ' and ' + colours.at(-1) : colours[0];
   return `The *${name}* is *GHS ${p.price}*. We have it in ${shades.toLowerCase()}, ${range}. Which colour and size would you like?`;
+}
+
+// "What do you have?": everything in stock, from the live shelf. Exact, instant and free.
+export function shelfReply(shelf, limit = 15) {
+  if (!shelf || shelf.unavailable) return;
+  const products = (shelf.products || []).filter(p => (p.stock || []).length && Number.isFinite(Number(p.price)));
+  if (!products.length) return;
+  const shown = products.slice(0, limit);
+  return ['Here’s what we have in stock right now:', ...shown.map(line),
+    ...(products.length > shown.length ? [`And ${products.length - shown.length} more. Tell me what you’re looking for and I’ll check.`] : []),
+    'Which one catches your eye? Tell me the colour and size too.'].join('\n');
 }
 
 // A complete, honest answer built only from the live shelf. Used when no model

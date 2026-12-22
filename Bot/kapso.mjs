@@ -59,6 +59,24 @@ export function inboundContent(m) {
   return typeof content === 'string' && content.trim() ? { text: content.trim() } : {};
 }
 
+// Kapso's record of a chat (newest first) as conversation turns, oldest first: what the customer said,
+// what the bot said, and what the team typed in the WhatsApp Business app (staff).
+export function rebuildHistory(messages, { skip = new Set(), since = 0, limit = 20 } = {}) {
+  const at = m => Number(m.timestamp) * 1000 || 0;
+  const turns = [];
+  for (const m of [...(messages || [])].reverse().sort((a, b) => at(a) - at(b))) {
+    if (!m || skip.has(m.id) || (at(m) && at(m) < since) || ['reaction', 'system', 'ephemeral', 'unsupported'].includes(m.type)) continue;
+    const inbound = m.kapso?.direction ? m.kapso.direction === 'inbound' : !m.to;
+    const c = inboundContent(m);
+    const said = c.text || m.interactive?.body?.text?.trim() || (typeof m.kapso?.content === 'string' ? m.kapso.content.trim() : '');
+    const content = said || (c.media ? (inbound ? `[sent a ${c.media}]` : `[${c.media}]`) : '');
+    if (!content) continue;
+    const staff = !inbound && ['business_app', 'history_sync'].includes(m.kapso?.origin);
+    turns.push({ role: inbound ? 'user' : 'assistant', content: content.slice(0, 600), ...(staff && { staff: true }) });
+  }
+  return turns.slice(-limit);
+}
+
 const ALERT_HEAD = {
   human: '🔔 ADMIN NEEDED: a customer asked for a person',
   attention: '🔔 ADMIN NEEDED: the bot is asking you to attend to a customer',
@@ -109,6 +127,8 @@ export function openKapso(config, env = process.env, {
   brain,
   summarize = summarizeChat,
   reminders = true,
+  // (phoneNumberId, phone) => Kapso's latest messages with that customer, newest first. Rebuilds a chat the bot has no record of.
+  fetchHistory,
 } = {}) {
   const ids = phoneNumberIds(env);
   const secret = env.KAPSO_WEBHOOK_SECRET;
@@ -142,7 +162,12 @@ export function openKapso(config, env = process.env, {
     if (row && row.updated <= now() - DAY) for (const f of ['choices', 'choice', 'extra', 'askTown', 'tracking', 'review']) delete s[f];
     return s;
   };
-  const save = (k, s) => db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(k, now(), JSON.stringify(s));
+  // Every chat is mirrored to the database (write-behind), so a restart, or a host without a disk, never loses it.
+  const save = (k, s) => {
+    const at = now();
+    db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(k, at, JSON.stringify(s));
+    brain?.chatSave?.(k, s, at);
+  };
   const setState = (id, state) => db.prepare("UPDATE inbox SET state=?, text='' WHERE id=?").run(state, id);
   const setMeta = (k, v) => db.prepare('INSERT OR REPLACE INTO meta VALUES(?,?)').run(k, JSON.stringify(v));
   const getMeta = k => { const v = db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value; return v ? JSON.parse(v) : undefined; };
@@ -153,6 +178,33 @@ export function openKapso(config, env = process.env, {
       .get(...ids.map(id => key(id, phone)), now() - memory);
     return row && { k: row.sender, pid: parts(row.sender)[0] };
   };
+  // After a restart (on Render without a disk, the chat file starts empty), bring back the recent chats
+  // and the learner's bookmarks from the database before answering anyone.
+  const bootAt = now();
+  const ready = (async () => {
+    if (!brain?.chatsSince) return;
+    try {
+      let restored = 0;
+      // Old, quiet chats go first; what is left is recent chats and the learner's bookmarks on them.
+      await brain.chatsPrune?.(now() - memory).catch(error => console.warn('[whatsapp] could not tidy old chats:', describeError(error)));
+      for (const { chat, data, updated } of await brain.chatsSince(0)) {
+        if (chat.startsWith('learned:')) { if (!getMeta(chat)) setMeta(chat, data); continue; }
+        if (!ids.includes(parts(chat)[0]) || updated <= now() - memory) continue;
+        const local = db.prepare('SELECT data, updated FROM chats WHERE sender=?').get(chat);
+        if (!local || (local.updated < bootAt && updated > local.updated)) {
+          db.prepare('INSERT OR REPLACE INTO chats VALUES(?,?,?)').run(chat, updated, JSON.stringify(data));
+          restored++;
+        } else if (local.updated >= bootAt) {
+          // A message came in while this was loading: the earlier chat first, then what just happened.
+          const mine = JSON.parse(local.data);
+          db.prepare('UPDATE chats SET data=? WHERE sender=?').run(JSON.stringify({ ...data, ...mine, history: [...(data.history || []), ...(mine.history || [])].slice(-30) }), chat);
+          restored++;
+        }
+      }
+      if (restored) console.log(`[whatsapp] restored ${restored} chat(s) from the database`);
+    } catch (error) { console.warn('[whatsapp] could not restore chats from the database:', describeError(error)); }
+  })();
+
   const running = new Map();
   let stopped = false;
   let lastArrival = 0;
@@ -208,6 +260,7 @@ export function openKapso(config, env = process.env, {
 
   async function work(k) {
     const [pid, from] = parts(k);
+    await ready;
     while (!stopped) {
       const jobs = db.prepare("SELECT * FROM inbox WHERE sender=? AND state='queued' ORDER BY rowid LIMIT 20").all(k);
       if (!jobs.length) return;
@@ -226,6 +279,13 @@ export function openKapso(config, env = process.env, {
       if (!live.length) continue;
       const s = load(k);
       s.phoneNumberId = pid;
+      // No record of this chat (new to the bot, or lost): read it back from WhatsApp once, so we continue it instead of starting over.
+      if (!s.history?.length && fetchHistory && !s.reconciledAt) {
+        s.reconciledAt = now();
+        try { s.history = rebuildHistory(await fetchHistory(pid, from), { skip: new Set(live.map(j => j.wamid).filter(Boolean)), since: now() - memory }); }
+        catch (error) { console.warn('[whatsapp] could not read earlier messages for', maskPhone(from), describeError(error)); }
+        if (!s.history?.length) delete s.history;
+      }
       const name = live.findLast(j => j.extra.name)?.extra.name;
       if (name) s.name = String(name).slice(0, 60);
       s.lastInboundAt = Math.max(...live.map(j => j.stamp), s.lastInboundAt || 0);
@@ -265,6 +325,7 @@ export function openKapso(config, env = process.env, {
       const wasPaused = !!s.paused;
       let reply;
       let degraded;
+      let unanswered = false;
       if (resume) {
         Object.assign(s, { paused: false });
         for (const f of ['pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f];
@@ -288,9 +349,11 @@ export function openKapso(config, env = process.env, {
             brain.touch(from);
           }
           if (reply && typeof reply === 'object' && reply.degraded) degraded = reply.error || true;
+          if (reply && typeof reply === 'object' && reply.unanswered) unanswered = true;
         } catch (error) {
           console.warn('[whatsapp] answer failed for', maskPhone(from), describeError(error));
           degraded = error;
+          unanswered = true;
           reply = 'Sorry, I couldn’t check that just now. Please send it again in a moment, or type human to chat with our team.';
         }
       }
@@ -306,7 +369,8 @@ export function openKapso(config, env = process.env, {
       if (live.some(j => j.stamp <= now() - DAY)) { for (const j of live) setState(j.id, 'expired'); continue; }
       const message = typeof reply === 'string' ? { text: reply } : reply?.text ? reply : { text: String(reply?.reply || '') };
       if (!message.text?.trim()) { save(k, { ...s, history: [...(s.history || []), ...turns].slice(-30) }); for (const j of live) setState(j.id, 'done'); continue; }
-      s.history = [...(s.history || []), ...turns, { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message) }].slice(-30);
+      // A holding reply is marked, so the next answer also covers what was left open.
+      s.history = [...(s.history || []), ...turns, { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message), ...(unanswered && { unanswered: true }) }].slice(-30);
       const handoff = !!s.paused && !wasPaused;
       if (handoff) { s.pausedAt = now(); delete s.staffReplied; delete s.reminded; }
       save(k, s);
@@ -592,7 +656,8 @@ export function openKapso(config, env = process.env, {
     }
     return out.sort((a, b) => b.shop - a.shop).slice(0, limit);
   }
-  const markStudied = (chat, last) => setMeta('learned:' + chat, { last, at: now() });
+  // Bookmarks live in the database too: after a restart the learner never studies (and pays for) a chat twice.
+  const markStudied = (chat, last) => { const mark = { last, at: now() }; setMeta('learned:' + chat, mark); brain?.chatSave?.('learned:' + chat, mark, mark.at); };
   const activity = () => ({ busy: running.size > 0, lastArrival, queued: db.prepare("SELECT COUNT(*) n FROM inbox WHERE state='queued'").get().n });
 
   // Session changes the admin panel may make: the order now waiting for payment, or a finished basket.

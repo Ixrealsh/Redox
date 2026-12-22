@@ -127,11 +127,13 @@ On the website's admin page, open **Bot** (it shows a red count when something w
 - Basket, delivery town (with confirm buttons or a pick list), landmark, name, and the customer's own WhatsApp number offered for delivery calls. Then a priced summary with *Yes, place it* / *Change something*. The order lands in the admin panel's Inbox for your go-ahead, or, with orders set to *Send payment details at once*, the bot sends your payment details itself and tells you when the customer says they've paid.
 - Order status by RD number, shown only to the phone number on that order.
 - Voice notes (Kapso transcript), photo captions and location pins. Photos without words get a polite request to describe them.
-- **Fast replies**: if the first AI hasn't answered within `AI_HEDGE_MS`, the next one is asked too and the first good answer wins.
+- **One AI, retried**: with `AI_PROVIDER=modelflare` only ModelFlare is used. A slow, busy or failed call is tried again (up to 3 times) within `WHATSAPP_AI_BUDGET_MS`; a busy signal waits as long as ModelFlare asks. With several AIs (`claude` or `gemini`), the next one is asked as well after `AI_HEDGE_MS` and the first good answer wins.
+- **It never forgets a chat**: every chat is also saved in the database (`bot_chats`), so a restart, a deploy or a host without a disk brings it straight back. A chat the bot has no record of is read back from WhatsApp (Kapso) once, including what staff typed on the phone, so it continues instead of starting over.
+- **Picks up after a hiccup**: if the AI could only send a holding reply, the next answer also covers the question that was left open.
 - **When every AI provider fails or is slow (20 s budget)**, customers still get an accurate answer built from live stock, and you get an alert.
 - Complaints, refunds, exchanges, wrong, late or damaged orders and payment problems go straight to an admin, with no AI call: *"I've connected you to an admin. They'll attend to you within a few minutes 🙏"* (change it with `/set handoff`).
 - It talks like a person: no dashes, no bullet points, no "Certainly!" or "As an AI". The one to three things that matter (price, total, order number) are in **bold**. It only talks about REDOX DESIGNX and politely steers anything else back to the shop. If someone sincerely asks whether it is a bot, it says so honestly.
-- **Saves AI credits:** prices, stock, sizes, browsing, tracking and anything you have taught it are answered instantly without the AI. When the AI is needed it gets only the best-matching products, your relevant notes, the customer's memory and the last 10 messages. The catalogue is downloaded at most once a minute (`STORE_CACHE_SECONDS`).
+- **Saves AI credits:** prices, stock, sizes, browsing, tracking and anything you have taught it are answered instantly without the AI. When the AI is needed it gets only the best-matching products, your relevant notes, the customer's memory and the last 24 messages (older ones arrive summarised). Shop facts and policies sit at the start of the prompt so ModelFlare can reuse them from its cache. The catalogue is downloaded at most once a minute (`STORE_CACHE_SECONDS`).
 
 The bot only ever gives the payment details saved in Bot → Teach. It never confirms a payment, offers discounts or creates a paid order: a person checks the money arrived and presses **Payment received**.
 
@@ -161,6 +163,8 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `WHATSAPP_AI_BUDGET_MS` | `20000` | Longest wait for the AI before answering from live stock. |
 | `AI_HEDGE_MS` | `6000` | After this long without an answer, the next AI is asked as well (`0` = one at a time). |
 | `AI_TIMEOUT_MS` | `15000` | Longest a single AI call may take. |
+| `AI_PROVIDER` | `gemini` | `modelflare` = ModelFlare only. |
+| `MODELFLARE_REASONING` | `minimal` | ModelFlare thinking effort; `off` = its default (slower, more tokens). |
 | `KAPSO_BASE_URL` | `https://api.kapso.ai` | Kapso API address. |
 | `LEARN_EVERY_MS` | `300000` | How often the bot studies a few finished chats (minimum 1 minute). |
 | `LEARN_BATCH` | `2` | Chats studied per step (1 to 5). |

@@ -409,5 +409,5 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     delete s.ordering;
     return { text: result.reply + (asked ? '' : '\n\nShould we deliver it, or will you pick it up at our store?'), buttons: [DELIVERY_BUTTON, PICKUP_BUTTON] };
   }
-  return result.degraded ? { text: result.reply, degraded: true, error: result.error } : result.reply;
+  return result.degraded ? { text: result.reply, degraded: true, error: result.error, ...(result.unanswered ? { unanswered: true } : {}) } : result.reply;
 }

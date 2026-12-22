@@ -135,6 +135,10 @@ export const listWebhooks = async (env, id, fetcher) =>
 export const recentMessages = async (env, id, limit = 10, fetcher) =>
   (await kapsoFetch(env, `/platform/v1/whatsapp/messages?limit=${limit}&phone_number_id=${id}`, { fetcher }))?.data || [];
 
+// One customer's latest messages on a number (both directions), newest first. Quick or nothing: it only adds context.
+export const conversationMessages = async (env, id, phone, limit = 20, fetcher) =>
+  (await kapsoFetch(env, `/platform/v1/whatsapp/messages?limit=${Number(limit) || 20}&phone_number_id=${encodeURIComponent(id)}&phone_number=${encodeURIComponent(phone)}`, { fetcher, timeout: 5000 }))?.data || [];
+
 export function webhookUrl(env = process.env) {
   const explicit = String(env.KAPSO_WEBHOOK_URL || '').trim();
   if (explicit) return explicit;

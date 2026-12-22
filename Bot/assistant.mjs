@@ -4,7 +4,7 @@ import { paymentLines } from './brain.mjs';
 import { searchStore, liveShelf, directOptions, cachedRequest } from './store-client.mjs';
 import { BotError } from './errors.mjs';
 import { freshLocation } from './delivery.mjs';
-import { catalogueReply, compactProduct, extractFacts, inferItems, isBrowse, matchItem, parseAction, plainReply, priceAnswer, rankProducts, sizeAdvice, tokens } from './smart.mjs';
+import { catalogueReply, compactProduct, extractFacts, inferItems, isBrowse, matchItem, parseAction, plainReply, priceAnswer, rankProducts, shelfReply, sizeAdvice, tokens } from './smart.mjs';
 
 const PROMPT = `Write the exact WhatsApp message REDOXDESIGNX should send back. The person pasting the message runs the shop. Speak straight to the shopper as "we" and "you". No internal notes, labels, summaries of what the shopper asked, handoffs or promises to ask someone. Do the lookup silently. Never tell them to ask an admin, call the store or wait for staff confirmation. Answer honestly if asked who you are.
 Match their tone in plain, relaxed English. A greeting deserves a greeting. A price question usually needs just the price. Use contractions. Skip canned openings, sales pitches, markdown, repeated greetings and routine closing questions. One or two sentences is usually enough. Ask only what helps next, using details they already gave. For a shortlist or order, use short lines. Examples of tone only:
@@ -41,7 +41,7 @@ preview order fields: customerName, customerPhone, customerEmail (optional), ite
 
 For delivery, use location to match the customer's town/area against the store, Relay and map lists. Never silently correct a spelling, assume a region, or choose a similarly named town. The bot shows choices and asks the admin to relay the customer's confirmation. selectedLocation is authoritative only when confirmed:true. If the destination changes, search location again. Collect a street/landmark or receiving station, and optional GhanaPost GPS for Relay. Ask for city if it helps distinguish places; never invent one. Pickup needs no location search. Delivery previews require a confirmed location. Use selectedLocation.deliveryMode.
 
-Approved information and live tool results follow:\n`;
+Approved information follows; live tool results come as LIVE DATA with each message:\n`;
 
 export async function storeRequest(config, path, body) {
   const response = await fetch(new URL(path, config.storeUrl), {
@@ -83,7 +83,7 @@ const CUSTOMER_PROMPT = `You work on the REDOX DESIGNX sales team (a Ghanaian st
 HOW YOU WRITE: like a friendly, sharp shop attendant texting from a phone. Short, warm, natural and specific, usually 1 to 3 short lines. Match their tone; simple Pidgin or slang is fine if they use it. Use their name now and then, not every time. At most one emoji, only when it fits. Answer the question first, then give one helpful next step or ask one question.
 Never use dashes or hyphens as punctuation, bullet points, markdown, headings or tables. Use commas, full stops and short lines; for a list put each item on its own numbered line. Put *single asterisks* around the one to three things they need most (a price, a total, a product name, an order number) and nothing else. No robotic phrases such as "Certainly", "I'd be happy to help", "As an AI", "Feel free to" or "I hope this helps". If they sincerely ask whether you are a bot, be honest that you are the shop's assistant and a team member can join anytime.
 TOPIC: only REDOX DESIGNX, meaning our products, prices, stock, sizes, custom printing, orders, delivery, pickup, the payment process and the brand. For anything else (homework, news, coding, other businesses, personal advice) say kindly that you can only help with REDOX DESIGNX, then offer something useful from the shop.
-FACTS: use only the data below. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge and shopFacts hold facts from the team (hours, contact, delivery times, returns, custom printing, payment); trust them fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Payment details: give only shopFacts.payment, copied exactly, and never any other phone, MoMo or account number; if shopFacts.payment is missing, say our team will send the payment details. Never accept or confirm payment, offer discounts, or say an order is placed. Never ask for PINs, passwords or OTPs.
+FACTS: use only the shop facts below and the LIVE DATA sent with each message. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge and shopFacts hold facts from the team (hours, contact, delivery times, returns, custom printing, payment); trust them fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. The chat so far is the conversation history: continue it, never restart it or greet again mid chat. unansweredEarlier, when present, is what they asked just before a technical hiccup that only got a holding reply: answer it now together with the new message, naturally, without a long apology (if it needs a person, hand off with that earlier question as "question"). Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Payment details: give only shopFacts.payment, copied exactly, and never any other phone, MoMo or account number; if shopFacts.payment is missing, say our team will send the payment details. Never accept or confirm payment, offer discounts, or say an order is placed. Chat never reserves stock: never offer to hold or set aside an item, ordering secures it. Never promise to check something and get back later: answer from the data, or hand off. Never ask for PINs, passwords or OTPs.
 ORDERING: help them choose, then ask delivery or pickup. For delivery use the location action with their town; after they confirm the place, ask for a landmark, then name and phone. Our team confirms payment and finishes the order.
 WHEN A PERSON IS NEEDED use the handoff action: they ask for a person; they complain, want a refund or exchange, or report a wrong, late or damaged order or a payment problem; they want a custom printing or bulk quote that knowledge does not cover; or you do not know the answer. Put the exact unanswered question in "question" so the team can teach you. Never guess instead of handing off.
 Return ONLY one JSON object, one of:
@@ -99,13 +99,36 @@ Customer: "2 please" -> {"action":"reply","reply":"Nice, 2 black 230gsm tees in 
 Customer: "deliver to Kasoa" -> {"action":"location","query":"Kasoa","region":""}
 Customer: "my order came torn" -> {"action":"handoff","reason":"Damaged order complaint","question":""}
 Customer: "can you help with my maths homework" -> {"action":"reply","reply":"Haha, I can only help with REDOX DESIGNX stuff 😅 Want to see what's new in stock?"}
-Data follows:\n`;
+Shop facts follow (LIVE DATA comes with each message):\n`;
 
 const BROWSE_ONLY = /^(?:show|catalog|catalogue|collection|new|arrivals?|latest|options|menu|list|everything|products?|stuff|sell|available|whats|all)$/;
+// "What do you have?", "what's in stock now?" (and the menu's own button): the whole shelf, no particular item,
+// colour, size or budget. The live shelf answers that exactly, instantly and for free.
+export function generalBrowse(message, products = []) {
+  const text = String(message || '').trim();
+  if (!isBrowse(text) || text.length > 80) return false;
+  if (tokens(text).every(t => BROWSE_ONLY.test(t))) return true;
+  const f = extractFacts(text);
+  if (f.colours?.length || f.sizes?.length || f.budget || f.chestInches || f.quantity > 1) return false;
+  return !rankProducts(products, text, [], 1).length;
+}
+// How many recent turns the AI reads. Older turns are folded into customerMemory, so nothing falls in between.
+const CUSTOMER_TURNS = 24;
+/** What the customer asked just before the bot could only send a holding reply, to answer it now. */
+export function unansweredBefore(history = []) {
+  const last = history.findLastIndex(m => m.role === 'assistant');
+  if (last < 0 || !history[last].unanswered) return [];
+  const out = [];
+  for (let i = last - 1; i >= 0 && history[i].role === 'user' && out.length < 3; i--) out.unshift(String(history[i].content).slice(0, 500));
+  return out;
+}
 const CUSTOMER_TROUBLE = 'Sorry, I’m having a little trouble checking that right now. Could you send it again in a moment? Or type human to chat with our team.';
 // A reply that admits it does not know, or defers to staff, is a job for a person.
 const UNSURE = /\b(?:i (?:don'?t|do not) (?:know|have (?:that|this|any|the) (?:info|information|details))|i'?m not (?:sure|certain)|not sure (?:about|if|whether)|i can'?t (?:confirm|say|tell you)|(?:no|don'?t have) (?:information|details) (?:on|about)|(?:isn'?t|is not|not) (?:listed|in (?:my|our|the) (?:data|information)))\b/i;
-const DEFERS = /\b(admin(?:istrator)?|merchant|shop owner|customer (?:requested|asked|wants)|(?:ask|contact|check with|confirm with|confirm from|forward to|reach out to) (?:the |our )?(?:team|staff|manager|owner|store|support))\b/i;
+const DEFERS = /\b(admin(?:istrator)?|merchant|shop owner|customer (?:requested|asked|wants)|(?:ask|contact|check with|confirm with|confirm from|forward to|reach out to) (?:the |our )?(?:team|staff|manager|owner|store|support)|(?:i'?ll|i will|we'?ll|we will) (?:come|get) back to you)\b/i;
+// Chat never reserves stock, whatever the model offers: an offer to hold an item becomes an offer to order it.
+const HOLD_OFFER = /[^.!?\n]*\b(?:hold|reserve|(?:set|put)\b[^.!?\n]*\baside|keep\b[^.!?\n]*\bfor you)\b[^.!?\n]*\?/gi;
+export const noHoldOffer = reply => reply.replace(HOLD_OFFER, m => (/^\s/.test(m) ? ' ' : '') + 'Want to order one?').replace(/(Want to order one\?)(?:\s*Want to order one\?)+/g, '$1');
 const ADMIN_VIEWS = { orders: 'orders', summary: 'summary' };
 const STATUSES = ['Awaiting Payment', 'Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Payment Failed'];
 let policiesText;
@@ -165,8 +188,8 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     if (ownFacts.chestInches && !/\b(order|buy|take)\b/i.test(message)) return { reply: sizeAdvice(ownFacts.chestInches, new URL('/size-guide', config.storeUrl).href) };
     const taught = brain?.directAnswer?.(message);
     if (taught) return { reply: taught, taught: true };
-    if (!shelf.unavailable && isBrowse(message) && tokens(message).every(t => BROWSE_ONLY.test(t))) {
-      const listing = catalogueReply(shelf, message, history);
+    if (!shelf.unavailable && generalBrowse(message, products)) {
+      const listing = shelfReply(shelf);
       if (listing) return { reply: listing };
     }
     const price = !shelf.unavailable && priceAnswer(products, message, history);
@@ -176,10 +199,12 @@ export async function assist({ message, history = [], selectedLocation, draft, c
   const shopFacts = factsFrom(brain?.business?.());
   const knowledge = brain?.relevant?.(recentText) || [];
   const relevant = rankProducts(products, message, history);
+  const unanswered = customer ? unansweredBefore(history) : [];
   // Most relevant products first: small models read the top of the context best.
   const context = customer ? {
     relevantProducts: relevant.map(compactProduct),
     customerFacts: facts,
+    ...(unanswered.length ? { unansweredEarlier: unanswered } : {}),
     ...(customerName ? { customerName } : {}),
     ...(knowledge.length ? { knowledge } : {}),
     ...(shopFacts ? { shopFacts } : {}),
@@ -202,17 +227,22 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     // Links stay on relevantProducts; repeating them for the whole shelf only costs tokens.
     liveShelf: shelf.products ? { ...shelf, products: shelf.products.map(({ url, currency, ...p }) => p) } : shelf, results: []
   };
-  const fallback = () => ({ reply: catalogueReply(shelf, message, history) || (shelf.unavailable ? "I can't check stock right now. Could you try again shortly?" : 'Which item are you looking for? Tell me the colour and size too.'), degraded: true });
+  const fallback = () => {
+    const listing = catalogueReply(shelf, message, history);
+    // A holding reply leaves the question open: the next answer picks it up (unansweredEarlier).
+    return listing ? { reply: listing, degraded: true }
+      : { reply: shelf.unavailable ? "I can't check stock right now. Could you try again shortly?" : 'Which item are you looking for? Tell me the colour and size too.', degraded: true, unanswered: true };
+  };
   const handoff = (reason, question) => ({ handoff: { reason: String(reason || 'The customer needs a person').slice(0, 200), question: String(question || '').slice(0, 500) } });
   // A shopper should not wait minutes while providers fail one by one.
   const deadline = customer ? Date.now() + aiBudgetMs : Infinity;
-  // Customers: the last few turns are enough; older chats arrive as customerMemory.
-  const turns = customer ? history.slice(-10) : history;
+  // Customers: the recent chat word for word; anything older arrives summarized as customerMemory.
+  const turns = customer ? history.slice(-CUSTOMER_TURNS) : history;
   for (let step = 0; step < 8; step++) {
     let raw;
     try {
       // Shoppers get a good plain-text answer at once rather than a slower JSON retry.
-      const call = generate({ message, history: turns, systemPrompt: customer ? CUSTOMER_PROMPT : PROMPT, storeContext: context, ...(customer ? { lenient: true, maxTokens: 500 } : {}) });
+      const call = generate({ message, history: turns, systemPrompt: customer ? CUSTOMER_PROMPT : PROMPT, storeContext: context, ...(customer ? { lenient: true, maxTokens: 500, deadline } : {}) });
       if (deadline === Infinity) raw = await call;
       else {
         let timer;
@@ -225,7 +255,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
       // A shopper must never be left without an answer when every model is down.
       if (!customer) throw error;
       const answer = catalogueReply(shelf, message, history);
-      return { reply: answer || CUSTOMER_TROUBLE, degraded: true, error };
+      return { reply: answer || CUSTOMER_TROUBLE, degraded: true, error, ...(answer ? {} : { unanswered: true }) };
     }
     let action = parseAction(raw);
     if (!action) {
@@ -237,14 +267,15 @@ export async function assist({ message, history = [], selectedLocation, draft, c
       }
       action = { action: 'reply', reply: plain };
     }
-    if (customer && action.action === 'handoff') return handoff(action.reason, action.question);
+    if (customer && action.action === 'handoff') return handoff(action.reason, action.question || unanswered.join('\n'));
     if (customer && !['reply','search','info','location'].includes(action.action)) {
       return { reply: 'To order, send the item, colour, size and quantity you want. To track an order, send your RD number, or type human for help.' };
     }
     if (action.action === 'reply' && typeof action.reply === 'string') {
-      const reply = action.reply.replace(/^(?:customer(?: reply)?|reply|answer)\s*:\s*/i, '').trim();
-      // Customers: an answer that admits not knowing, or defers to staff, goes to a person.
-      if (customer && reply && (UNSURE.test(reply) || DEFERS.test(reply))) return handoff('The bot could not answer this', message);
+      let reply = action.reply.replace(/^(?:customer(?: reply)?|reply|answer)\s*:\s*/i, '').trim();
+      // Customers: an answer that admits not knowing, or defers to staff, goes to a person (with what was really asked).
+      if (customer && reply && (UNSURE.test(reply) || DEFERS.test(reply))) return handoff('The bot could not answer this', [...unanswered, message].join('\n'));
+      if (customer) reply = noHoldOffer(reply);
       if (reply && !DEFERS.test(reply)) {
         // Exact live variants only, tolerant of case and size spelling.
         const matched = Array.isArray(action.items) ? action.items.map(i => matchItem(products, i)) : [];

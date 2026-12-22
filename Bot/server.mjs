@@ -8,7 +8,7 @@ import { searchStore } from './store-client.mjs';
 import { startTelegram } from './telegram.mjs';
 import { configuredModels } from './ai-provider.mjs';
 import { describeError, logError } from './errors.mjs';
-import { ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
+import { conversationMessages, ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
 import { openBrain } from './brain.mjs';
 import { ADMIN_PATH, adminHandler, publicBaseUrl } from './admin-api.mjs';
 import { startLearner } from './learner.mjs';
@@ -23,10 +23,11 @@ if (process.env.RENDER && !process.env.BOT_STATE_FILE?.startsWith('/var/data/'))
 if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) throw new Error('STORE_URL must use HTTPS except on localhost');
 if (process.env.BOT_ENABLED === 'true') {
   const provider = (process.env.AI_PROVIDER || '').toLowerCase();
-  if (!['claude', 'gemini'].includes(provider)) throw new Error('Set AI_PROVIDER=claude or AI_PROVIDER=gemini.');
+  if (!['claude', 'gemini', 'modelflare'].includes(provider)) throw new Error('Set AI_PROVIDER=modelflare, claude or gemini.');
   if (provider === 'claude' && !process.env.ANTHROPIC_API_KEY) throw new Error('Set ANTHROPIC_API_KEY for Claude.');
   if (provider === 'gemini' && !process.env.GEMINI_API_KEY) throw new Error('Set GEMINI_API_KEY for Gemini.');
-  for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_ADMIN_IDS', 'STORE_BOT_SECRET', 'AI_MODEL']) if (!process.env[name]) throw new Error(`Set ${name} to enable Telegram.`);
+  if (provider === 'modelflare' && !process.env.MODELFLARE_API_KEY) throw new Error('Set MODELFLARE_API_KEY for ModelFlare.');
+  for (const name of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_ADMIN_IDS', 'STORE_BOT_SECRET', ...(provider === 'modelflare' ? [] : ['AI_MODEL'])]) if (!process.env[name]) throw new Error(`Set ${name} to enable Telegram.`);
   if (!/^\d+(,\s*\d+)*$/.test(process.env.TELEGRAM_ADMIN_IDS)) throw new Error('TELEGRAM_ADMIN_IDS must contain numeric user IDs.');
   if (config.botSecret.length < 32) throw new Error('STORE_BOT_SECRET must be at least 32 characters.');
 }
@@ -45,7 +46,9 @@ if (process.env.BOT_ENABLED === 'true' || process.env.KAPSO_ENABLED === 'true') 
 // WhatsApp alerts go to the Telegram admins once Telegram is running.
 let notifyAdmins = async () => {};
 const whatsapp = process.env.KAPSO_ENABLED === 'true'
-  ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event.text, event.phone, event.questionId) }) : undefined;
+  ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event.text, event.phone, event.questionId),
+    // A chat the bot has no record of is read back from WhatsApp, so it continues instead of starting over.
+    fetchHistory: (phoneNumberId, phone) => conversationMessages(process.env, phoneNumberId, phone, 20) }) : undefined;
 let stopTelegram = () => {};
 // A Telegram outage at boot must not take WhatsApp down with it: retry in the background.
 async function bootTelegram() {

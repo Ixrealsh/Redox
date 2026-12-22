@@ -5,6 +5,10 @@ const SYSTEM_PROMPT = `You are the REDOXDESIGNX admin shopping assistant. Write 
 
 const lastResults = new Map();
 function routes(env) {
+  // AI_PROVIDER=modelflare: ModelFlare alone. No other AI is ever called, in turn or alongside.
+  if (env.AI_PROVIDER?.toLowerCase() === 'modelflare') {
+    return env.MODELFLARE_API_KEY ? [{ label: 'ModelFlare', provider: 'modelflare', key: env.MODELFLARE_API_KEY, model: env.MODELFLARE_MODEL || 'deepseek-v4.1-flash' }] : [];
+  }
   const entries = env.AI_PROVIDER?.toLowerCase() === 'claude'
     ? [['Claude', 'claude', env.ANTHROPIC_API_KEY, env.AI_MODEL]]
     : [['Gemini', 'gemini', env.GEMINI_API_KEY, env.AI_MODEL],
@@ -29,21 +33,39 @@ export function aiStatus(env = process.env) {
   }).join('\n');
 }
 
-/** Longest one AI call may take before the next provider gets its turn. */
+/** Longest one AI call may take before it is retried (or the next provider gets its turn). */
 const attemptTimeoutMs = env => Math.max(3000, Number(env.AI_TIMEOUT_MS) || 15000);
 /** How long the first provider has alone before the next one is asked as well (0 = one at a time). */
 const hedgeDelayMs = env => (env.AI_HEDGE_MS === undefined || env.AI_HEDGE_MS === '' ? 6000 : Math.max(0, Number(env.AI_HEDGE_MS) || 0));
+/** ModelFlare's thinking effort. "minimal" answers about twice as fast with a third of the output tokens. */
+const modelflareReasoning = env => { const v = String(env.MODELFLARE_REASONING ?? 'minimal').trim().toLowerCase(); return v === 'off' ? '' : v; };
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function generateAttempt({ message, history = [], storeContext, systemPrompt, fetchImpl = fetch, lenient = false, maxTokens = 1200, abort, timeoutMs = 15000, format = 'action' }, {provider, model, key}) {
+// Facts that rarely change ride in the system prompt, so the provider can reuse (cache) it and the
+// chat history behind it. The live data for this one message travels with the message itself.
+const STABLE_KEYS = new Set(['policies', 'shopFacts', 'shopStyle', 'supportContact', 'shop', 'sizeGuide', 'contact', 'tracking']);
+export function splitContext(context = {}) {
+  const stable = {}, live = {};
+  for (const [k, v] of Object.entries(context || {})) if (v !== undefined) (STABLE_KEYS.has(k) ? stable : live)[k] = v;
+  return { stable, live };
+}
+const FORMAT_REMINDER = 'OUTPUT FORMAT: exactly one JSON object and nothing else, for example {"action":"reply","reply":"..."}';
+
+async function generateAttempt({ message, history = [], storeContext, systemPrompt, fetchImpl = fetch, lenient = false, maxTokens = 1200, abort, timeoutMs = 15000, format = 'action', reasoning = '' }, {provider, model, key}) {
   // Only role and text go to a provider; chats carry extra markers (such as staff) for the bot itself.
-  history = history.slice(-30).map(({ role, content }) => ({ role, content }));
+  history = history.slice(-30).map(({ role, content }) => ({ role, content: String(content ?? '').slice(0, 1500) }));
   // format 'json': the caller's own JSON shape (the learner), not a chat action.
   const dataMode = format === 'json';
   const jsonMode = Boolean(systemPrompt);
-  // Weak models follow what they read last, and the store data is long: restate the format at the end.
-  const system = dataMode
-    ? `${systemPrompt}${storeContext ? '\n' + JSON.stringify(storeContext) : ''}`
-    : `${systemPrompt || SYSTEM_PROMPT}${JSON.stringify(storeContext)}${systemPrompt ? '\n\nOUTPUT FORMAT: exactly one JSON object and nothing else, for example {"action":"reply","reply":"..."}' : ''}`;
+  let system, prompt = message;
+  if (dataMode) system = `${systemPrompt}${storeContext ? '\n' + JSON.stringify(storeContext) : ''}`;
+  else {
+    const { stable, live } = splitContext(storeContext);
+    system = `${systemPrompt || SYSTEM_PROMPT}${JSON.stringify(stable)}`;
+    // Weak models follow what they read last: the live data, the message, then the format.
+    const data = Object.keys(live).length ? `LIVE DATA for this message: ${JSON.stringify(live)}\n\nMESSAGE: ` : '';
+    prompt = `${data}${message}${jsonMode ? '\n\n' + FORMAT_REMINDER : ''}`;
+  }
   // Cut off a hung provider, or one whose answer is no longer needed because another won.
   const timeout = abort ? AbortSignal.any([AbortSignal.timeout(timeoutMs), abort]) : AbortSignal.timeout(timeoutMs);
   let response;
@@ -53,8 +75,10 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
     response = await fetchImpl('https://modelflare.dev/v1/chat/completions', {
       method: 'POST', signal: timeout, redirect: 'error',
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
-      body: JSON.stringify({ model, max_completion_tokens: maxTokens,
-        messages: [{role: 'system', content: system}, ...history, {role: 'user', content: message}],
+      // Its thinking counts toward the cap, and a cut-off reply costs a whole second call: leave room.
+      body: JSON.stringify({ model, max_completion_tokens: Math.max(maxTokens, 1000),
+        messages: [{role: 'system', content: system}, ...history, {role: 'user', content: prompt}],
+        ...(reasoning ? { reasoning_effort: reasoning } : {}),
         ...(jsonMode ? { response_format: { type: 'json_object' } } : {}) })
     });
     const data = await response.json().catch(() => ({}));
@@ -65,7 +89,7 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
     response = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST', signal: timeout,
       headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [...history, { role: 'user', content: message }] }),
+      body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [...history, { role: 'user', content: prompt }] }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw providerError(response, data, 'Claude');
@@ -77,7 +101,7 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
-        contents: [...history, { role: 'user', content: message }].map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', parts: [{ text: typeof item.content === 'string' ? item.content : item.content.map(part => part.text || '').join('') }] })),
+        contents: [...history, { role: 'user', content: prompt }].map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', parts: [{ text: typeof item.content === 'string' ? item.content : item.content.map(part => part.text || '').join('') }] })),
         generationConfig: { maxOutputTokens: 2200, ...(['gemini-4-hydrogen', 'gemini-3.8-flash'].includes(model) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}), ...(model === 'gemini-3.1-flash-lite' ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}), temperature: 0.2, ...(jsonMode ? { responseMimeType: 'application/json' } : {}) },
       }),
     });
@@ -132,25 +156,44 @@ export async function generateReply(args) {
   configured.sort((a, b) => Number(failed(a)) - Number(failed(b)));
   const winner = new AbortController();
   const timeoutMs = attemptTimeoutMs(env);
+  // The caller's time budget (a customer waiting on WhatsApp). No retry starts once it is spent.
+  const deadline = Number.isFinite(args.deadline) ? args.deadline : Infinity;
+  // With one AI there is nowhere else to go: a slow, busy or failed call is simply tried again.
+  const single = configured.length === 1;
+  const maxAttempts = single ? 3 : 2;
+  const reasoning = modelflareReasoning(env);
+  const FORMAT = new Set(['AI_JSON', 'AI_EMPTY', 'AI_TRUNCATED']);
+  const TRANSIENT = new Set(['AI_UNAVAILABLE', 'TIMEOUT', 'CONNECTION', 'AI_RATE_LIMIT']);
 
-  // One provider, with one retry for a malformed reply. Resolves with the reply, or with null once it gave up.
+  // One provider, retried for a malformed reply (and, when it is the only AI, for a slow or busy one).
+  // Resolves with the reply, or with null once it gave up.
   async function tryRoute(route) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    let lastCode = '';
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const left = deadline - Date.now();
+      if (left < 2000) {
+        failures.push({ label: route.label, error: new BotError('AI_SLOW', 'The AI took too long.'), code: 'TIMEOUT' });
+        return null;
+      }
       try {
-        const input = attempt && args.systemPrompt ? {
+        const input = FORMAT.has(lastCode) && args.systemPrompt ? {
           ...args, lenient: true, systemPrompt: 'Respond with exactly one JSON action. No commentary or code fences.\n' + args.systemPrompt
         } : args;
-        const reply = await generateAttempt({ ...input, abort: winner.signal, timeoutMs }, route);
+        const reply = await generateAttempt({ ...input, abort: winner.signal, timeoutMs: Math.min(timeoutMs, left), reasoning: route.provider === 'modelflare' ? reasoning : '' }, route);
         states.set(route.label, 'OK');
         return reply;
       } catch (error) {
         // Stopped because another provider already answered: not this provider's fault.
         if (winner.signal.aborted) return null;
         const code = error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'CONNECTION';
+        lastCode = code;
         states.set(route.label, code);
-        console.warn('[AI]', route.label, code, code === 'CONNECTION' ? describeError(error) : '');
-        if (!attempt && (['AI_JSON', 'AI_EMPTY', 'AI_TRUNCATED'].includes(code)
-            || (configured.length === 1 && code === 'AI_UNAVAILABLE'))) continue;
+        console.warn('[AI]', route.label, code, code === 'CONNECTION' ? describeError(error) : '', `(attempt ${attempt + 1})`);
+        if (attempt + 1 < maxAttempts && (FORMAT.has(code) || (single && TRANSIENT.has(code)))) {
+          // Busy: wait as long as the provider asks (briefly); otherwise a short pause, then again.
+          const pause = code === 'AI_RATE_LIMIT' ? Math.min(4000, Math.max(500, (error.retryAfter || 1) * 1000)) : 300 * (attempt + 1);
+          if (deadline - Date.now() > pause + 2000) { await sleep(pause); continue; }
+        }
         failures.push({ label: route.label, error, code });
         return null;
       }
