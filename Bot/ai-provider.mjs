@@ -5,9 +5,17 @@ const SYSTEM_PROMPT = `You are the REDOXDESIGNX admin shopping assistant. Write 
 
 const lastResults = new Map();
 function routes(env) {
-  // AI_PROVIDER=modelflare: ModelFlare alone. No other AI is ever called, in turn or alongside.
+  // AI_PROVIDER=modelflare: ModelFlare alone. No other AI service is ever called.
   if (env.AI_PROVIDER?.toLowerCase() === 'modelflare') {
-    return env.MODELFLARE_API_KEY ? [{ label: 'ModelFlare', provider: 'modelflare', key: env.MODELFLARE_API_KEY, model: env.MODELFLARE_MODEL || 'deepseek-v4.1-flash' }] : [];
+    if (!env.MODELFLARE_API_KEY) return [];
+    const main = { label: 'ModelFlare', provider: 'modelflare', key: env.MODELFLARE_API_KEY, model: env.MODELFLARE_MODEL || 'deepseek-v4.1-flash' };
+    // The second ModelFlare key (the one for voice notes and photos) also answers when the first is slow
+    // or failing: a fast Gemini model, still on ModelFlare. MODELFLARE_BACKUP_MODEL=off turns it off.
+    const backupKey = String(env.MODELFLARE_BACKUP_KEY || env.MODELFLARE_MEDIA_KEY || '').trim();
+    const backupModel = String(env.MODELFLARE_BACKUP_MODEL ?? 'gemini-3.5-flash-lite').trim();
+    const backup = backupKey && backupModel && backupModel !== 'off' && (backupKey !== main.key || backupModel !== main.model)
+      ? [{ label: 'ModelFlare backup', provider: 'modelflare', key: backupKey, model: backupModel }] : [];
+    return [main, ...backup];
   }
   const entries = env.AI_PROVIDER?.toLowerCase() === 'claude'
     ? [['Claude', 'claude', env.ANTHROPIC_API_KEY, env.AI_MODEL]]
@@ -158,9 +166,13 @@ export async function generateReply(args) {
   const timeoutMs = attemptTimeoutMs(env);
   // The caller's time budget (a customer waiting on WhatsApp). No retry starts once it is spent.
   const deadline = Number.isFinite(args.deadline) ? args.deadline : Infinity;
-  // With one AI there is nowhere else to go: a slow, busy or failed call is simply tried again.
-  const single = configured.length === 1;
-  const maxAttempts = single ? 3 : 2;
+  // With one AI there is nowhere else to go: a slow, busy or failed call is simply tried again,
+  // up to AI_ATTEMPTS times (5) while the caller's time budget lasts. ModelFlare with its backup key
+  // keeps trying both (3 each, racing); other providers move on to the next after a failure.
+  const attempts = Math.min(8, Math.max(1, Number(env.AI_ATTEMPTS) || 5));
+  const persistent = configured.every(route => route.provider === 'modelflare');
+  const single = configured.length === 1 || persistent;
+  const maxAttempts = configured.length === 1 ? attempts : persistent ? Math.ceil(attempts / 2) + 1 : 2;
   const reasoning = modelflareReasoning(env);
   const FORMAT = new Set(['AI_JSON', 'AI_EMPTY', 'AI_TRUNCATED']);
   const TRANSIENT = new Set(['AI_UNAVAILABLE', 'TIMEOUT', 'CONNECTION', 'AI_RATE_LIMIT']);

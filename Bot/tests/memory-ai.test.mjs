@@ -14,6 +14,26 @@ test('AI_PROVIDER=modelflare uses ModelFlare alone, never another AI', () => {
   assert.deepEqual(configuredModels({ ...MF, MODELFLARE_API_KEY: '' }), []);
 });
 
+test('the second ModelFlare key backs up a slow first one with a fast Gemini model, still only ModelFlare', async () => {
+  const BK = { ...MF, MODELFLARE_MEDIA_KEY: 'mk', AI_HEDGE_MS: '50' };
+  assert.deepEqual(configuredModels(BK), [{ label: 'ModelFlare', model: 'deepseek-v4.1-flash' }, { label: 'ModelFlare backup', model: 'gemini-3.5-flash-lite' }]);
+  assert.equal(configuredModels({ ...BK, MODELFLARE_BACKUP_MODEL: 'off' }).length, 1);
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push([url, init.headers.authorization, body.model]);
+    // DeepSeek hangs; the backup answers.
+    if (body.model === 'deepseek-v4.1-flash') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+    return ok('{"action":"reply","reply":"Yes, we have it."}');
+  };
+  const began = Date.now();
+  const reply = await generateReply({ env: BK, fetchImpl, message: 'Any tees?', systemPrompt: 'RULES\n', deadline: Date.now() + 20000 });
+  assert.equal(JSON.parse(reply).reply, 'Yes, we have it.');
+  assert.ok(Date.now() - began < 3000);
+  assert.ok(seen.every(([url]) => url === 'https://modelflare.dev/v1/chat/completions'));
+  assert.deepEqual(seen.find(([, , model]) => model === 'gemini-3.5-flash-lite').slice(1), ['Bearer mk', 'gemini-3.5-flash-lite']);
+});
+
 test('ModelFlare: minimal thinking, steady facts in the system prompt, live data with the message, retried when slow or busy', async () => {
   const calls = [];
   let n = 0;
@@ -189,18 +209,60 @@ test('rebuildHistory keeps the bot\'s own buttons and caps long chats', () => {
     [{ role: 'assistant', content: 'Pick one', bot: true }]);
 });
 
-test('when the AI fails, the holding reply is marked so the next answer covers the earlier question', async () => {
+test('when the AI cannot answer, the bot never asks to resend: it waits quietly until the team replies', async () => {
   let calls = 0;
-  const t = setup({ answer: async ({ session }) => {
+  const alerts = [];
+  const t = setup({ notify: async a => alerts.push(a), answer: async ({ text }) => {
     calls++;
     if (calls === 1) throw new Error('AI down');
-    return 'History: ' + unansweredBefore(session.history).join(' | ');
+    if (calls === 2) return { waitTeam: true, note: 'The bot could not answer this' };
+    return 'Reply to ' + text;
   } });
   post(t.bot, event('f1', 'Do you deliver to Kumasi?'));
   await t.bot.idle();
-  assert.equal(t.bot.chat(from).history.at(-1).unanswered, true);
+  assert.equal(t.sent.length, 0);
+  assert.ok(t.bot.chat(from).waitTeam);
+  assert.equal(t.bot.chat(from).paused, true);
+  assert.equal(alerts.at(-1).kind, 'attention');
+  assert.match(alerts.at(-1).text, /waiting for you/);
+  // More messages while it waits: still quiet (the team is told), no AI spent.
   post(t.bot, event('f2', 'hello?'));
   await t.bot.idle();
-  assert.equal(t.sent.at(-1), 'History: Do you deliver to Kumasi?');
+  assert.equal(t.sent.length, 0);
+  assert.equal(calls, 1);
+  assert.equal(alerts.at(-1).kind, 'message');
+  assert.deepEqual(t.bot.chat(from).history.map(m => m.content), ['Do you deliver to Kumasi?', 'hello?']);
+  // Someone on the team replies: the bot attends to the customer again.
+  await t.bot.sendTo(from, 'Yes, we deliver to Kumasi in 2 days.');
+  assert.equal(t.bot.chat(from).waitTeam, undefined);
+  post(t.bot, event('f3', 'How much is it?'));
+  await t.bot.idle();
+  assert.equal(calls, 2);
+  assert.equal(t.sent.length, 1);
+  assert.ok(t.bot.chat(from).waitTeam);
+  // A reply typed on the shop's phone counts too.
+  const sent = { phone_number_id: env.KAPSO_PHONE_NUMBER_ID, message: { id: 'phone1', to: from, timestamp: Math.floor(now / 1000) + 60, type: 'text', text: { body: 'It is GHS 30.' }, kapso: { direction: 'outbound', origin: 'business_app' } } };
+  const raw = Buffer.from(JSON.stringify(sent));
+  t.bot.accept(raw, { 'x-webhook-event': 'whatsapp.message.sent', 'x-webhook-signature': createHmac('sha256', env.KAPSO_WEBHOOK_SECRET).update(raw).digest('hex') });
+  assert.equal(t.bot.chat(from).waitTeam, undefined);
+  post(t.bot, event('f4', 'Thanks, I will order'));
+  await t.bot.idle();
+  assert.equal(t.sent.at(-1), 'Reply to Thanks, I will order');
+  await t.bot.close();
+});
+test('a wait for the team ends by itself when no one replies in time', async () => {
+  let clock = now;
+  const t = setup({ now: () => clock, teamWaitMs: 30 * 60000, answer: async ({ text }) => (text === 'first' ? { waitTeam: true, note: 'x' } : 'Reply to ' + text) });
+  post(t.bot, event('t1', 'first'));
+  await t.bot.idle();
+  assert.equal(t.sent.length, 0);
+  post(t.bot, event('t2', 'still there?'));
+  await t.bot.idle();
+  assert.equal(t.sent.length, 0);
+  clock += 31 * 60000;
+  post(t.bot, event('t3', 'anyone?'));
+  await t.bot.idle();
+  assert.equal(t.sent.at(-1), 'Reply to anyone?');
+  assert.equal(t.bot.chat(from).waitTeam, undefined);
   await t.bot.close();
 });

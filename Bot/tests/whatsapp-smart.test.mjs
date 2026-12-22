@@ -132,22 +132,26 @@ test('rejects bad signatures; answers probes; reads voice transcripts, captions,
   assert.equal(t.bot.accept(raw, { 'x-webhook-signature': 'f'.repeat(64) }), 401);
   assert.equal(t.bot.accept(raw, { 'x-webhook-signature': sign(raw), 'x-webhook-event': 'kapso.probe' }), 200);
   assert.equal(t.bot.accept(raw, { 'x-webhook-signature': 'sha256=' + sign(raw), 'x-webhook-event': 'kapso.probe' }), 200);
-  assert.deepEqual(inboundContent({ type: 'audio', kapso: { transcript: { text: 'Do you have hoodies', confidence: 0.9 } } }), { text: 'Do you have hoodies', voice: true });
-  assert.deepEqual(inboundContent({ type: 'audio', kapso: { transcript: { text: 'mumble', confidence: 0.2 } } }), { media: 'voice note' });
-  assert.deepEqual(inboundContent({ type: 'image', image: { caption: 'this one in L' } }), { text: 'this one in L', media: 'photo' });
+  // Voice notes and photos come with their file, for the bot's own AI to read. Kapso's transcript is only a fallback.
+  assert.deepEqual(inboundContent({ type: 'audio', audio: { id: 'm1', mime_type: 'audio/ogg; codecs=opus', voice: true }, kapso: { media_url: 'https://api.kapso.ai/media/m1', transcript: { text: 'Do you have hoodies', confidence: 0.9 } } }),
+    { media: 'voice note', file: { url: 'https://api.kapso.ai/media/m1', id: 'm1', mime: 'audio/ogg; codecs=opus' }, transcript: 'Do you have hoodies' });
+  assert.deepEqual(inboundContent({ type: 'audio', kapso: { transcript: { text: 'mumble', confidence: 0.2 } } }), { media: 'voice note', file: {} });
+  assert.deepEqual(inboundContent({ type: 'image', image: { id: 'p1', caption: 'this one in L' } }), { text: 'this one in L', media: 'photo', file: { id: 'p1' } });
   assert.deepEqual(inboundContent({ type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: 'track', title: 'Track my order' } } }), { text: 'Track my order', buttonId: 'track' });
   assert.equal(inboundContent({ type: 'location', location: { latitude: 5.6, longitude: -0.2, name: 'Accra Mall' } }).location.name, 'Accra Mall');
   assert.deepEqual(inboundContent({ type: 'reaction', reaction: { emoji: '👍' } }), {});
   post(t.bot, event('img', '', '111111', { type: 'image', image: { id: 'm1' }, text: undefined }));
   await t.bot.idle();
-  assert.match(t.sent[0].msg.text || t.sent[0].msg, /Thanks for the photo/);
+  // No media AI here: the photo goes to the team quietly, never "I can't open photos".
+  assert.equal(t.sent.length, 0);
+  assert.ok(t.bot.chat(from).waitTeam);
   await t.bot.close();
 });
 
 test('customer flow: buttons, size advice, phone suggestion and pickup handoff', async () => {
   const session = {};
   const ask = async (text, extra = {}) => customerReply({ session, text, from, config, assistant: async () => ({ reply: 'ok' }), request: async () => { throw new Error('offline'); }, ...extra });
-  assert.match((await ask('', { buttonId: 'track' })), /RD order number/);
+  assert.match((await ask('', { buttonId: 'track' })), /order number\? It starts with RD/);
   const sizeHelp = await ask('what size should I get?');
   assert.match(sizeHelp, /chest measurement/);
   session.draft = { items: [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }] };
@@ -221,7 +225,7 @@ test('Place an order: asks what to send, then offers delivery or free store pick
   assert.match(await customerReply({ session: s2, text: 'pickup', from, config, request: off }), /isn’t available right now/);
   assert.equal(s2.askTown, true);
   // Tracking still works by typing.
-  assert.match(await customerReply({ session: {}, text: 'track my order', from, config }), /RD order number/);
+  assert.match(await customerReply({ session: {}, text: 'track my order', from, config }), /order number\? It starts with RD/);
 });
 
 test('chest measurements give a chart-based size with no model involved', async () => {

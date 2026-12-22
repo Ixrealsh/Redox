@@ -85,6 +85,7 @@ Never use dashes or hyphens as punctuation, bullet points, markdown, headings or
 TOPIC: only REDOX DESIGNX, meaning our products, prices, stock, sizes, custom printing, orders, delivery, pickup, the payment process and the brand. For anything else (homework, news, coding, other businesses, personal advice) say kindly that you can only help with REDOX DESIGNX, then offer something useful from the shop.
 FACTS: use only the shop facts below and the LIVE DATA sent with each message. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge and shopFacts hold facts from the team (hours, contact, delivery times, returns, custom printing, payment); trust them fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. The chat so far is the conversation history: continue it, never restart it or greet again mid chat. unansweredEarlier, when present, is what they asked just before a technical hiccup that only got a holding reply: answer it now together with the new message, naturally, without a long apology (if it needs a person, hand off with that earlier question as "question"). Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Payment details: give only shopFacts.payment, copied exactly, and never any other phone, MoMo or account number; if shopFacts.payment is missing, say our team will send the payment details. Never accept or confirm payment, offer discounts, or say an order is placed. Chat never reserves stock: never offer to hold or set aside an item, ordering secures it. Never promise to check something and get back later: answer from the data, or hand off. Never ask for PINs, passwords or OTPs.
 ORDERING: help them choose, then ask delivery or pickup. For delivery use the location action with their town; after they confirm the place, ask for a landmark, then name and phone. Our team confirms payment and finishes the order.
+VOICE NOTES AND PHOTOS: "(voice note)" marks words the customer spoke in a voice note; "(photo)" says what a photo they sent shows. Answer as if you heard or saw it yourself, naturally ("That's our Summer Patch Tee in black"). Never mention transcripts, descriptions, AI or that you cannot hear or see. If the photo could be one of several items, ask which one they mean, naming them.
 TEAM: our team also writes in this chat; their messages are in the history in the shop's voice. Read them and stay consistent: never contradict or redo what they said, offered or decided. teamAttending, when present, means a person is handling something here (about): keep helping with everything else, and for that matter itself say the team is on it rather than handing off again. If teamAttending.orderPending, the order is with the team for a check and its payment details come once it is approved.
 WHEN A PERSON IS NEEDED use the handoff action: they ask for a person; they complain, want a refund or exchange, or report a wrong, late or damaged order or a payment problem; they want a custom printing or bulk quote that knowledge does not cover; or you do not know the answer. Put the exact unanswered question in "question" so the team can teach you. Never guess instead of handing off.
 Return ONLY one JSON object, one of:
@@ -123,7 +124,6 @@ export function unansweredBefore(history = []) {
   for (let i = last - 1; i >= 0 && history[i].role === 'user' && out.length < 3; i--) out.unshift(String(history[i].content).slice(0, 500));
   return out;
 }
-const CUSTOMER_TROUBLE = 'Sorry, I’m having a little trouble checking that right now. Could you send it again in a moment? Or type human to chat with our team.';
 // A reply that admits it does not know, or defers to staff, is a job for a person.
 const UNSURE = /\b(?:i (?:don'?t|do not) (?:know|have (?:that|this|any|the) (?:info|information|details))|i'?m not (?:sure|certain)|not sure (?:about|if|whether)|i can'?t (?:confirm|say|tell you)|(?:no|don'?t have) (?:information|details) (?:on|about)|(?:isn'?t|is not|not) (?:listed|in (?:my|our|the) (?:data|information)))\b/i;
 const DEFERS = /\b(admin(?:istrator)?|merchant|shop owner|customer (?:requested|asked|wants)|(?:ask|contact|check with|confirm with|confirm from|forward to|reach out to) (?:the |our )?(?:team|staff|manager|owner|store|support)|(?:i'?ll|i will|we'?ll|we will) (?:come|get) back to you)\b/i;
@@ -158,7 +158,7 @@ function memoryContext(memory) {
   return Object.keys(out).length ? out : undefined;
 }
 
-export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, teamAttending, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 20000) }) {
+export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, teamAttending, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 60000) }) {
   // Explicit order numbers need no AI interpretation. A standalone numeric ID
   // is also a lookup in a fresh chat, but can be a quantity during an order.
   const reference = message.trim();
@@ -231,11 +231,12 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     // Links stay on relevantProducts; repeating them for the whole shelf only costs tokens.
     liveShelf: shelf.products ? { ...shelf, products: shelf.products.map(({ url, currency, ...p }) => p) } : shelf, results: []
   };
-  const fallback = () => {
+  // No good AI answer after every retry. A plain stock listing still answers a stock question; anything
+  // else waits quietly for a person (waitTeam), so a customer is never asked to send it again.
+  const waitTeam = error => ({ waitTeam: true, degraded: true, ...(error ? { error } : {}), note: 'The bot could not answer this, so it is waiting for you: ' + String(message).slice(0, 300) });
+  const fallback = error => {
     const listing = catalogueReply(shelf, message, history);
-    // A holding reply leaves the question open: the next answer picks it up (unansweredEarlier).
-    return listing ? { reply: listing, degraded: true }
-      : { reply: shelf.unavailable ? "I can't check stock right now. Could you try again shortly?" : 'Which item are you looking for? Tell me the colour and size too.', degraded: true, unanswered: true };
+    return listing ? { reply: listing, degraded: true, ...(error ? { error } : {}) } : waitTeam(error);
   };
   const handoff = (reason, question) => ({ handoff: { reason: String(reason || 'The customer needs a person').slice(0, 200), question: String(question || '').slice(0, 500) } });
   // A shopper should not wait minutes while providers fail one by one.
@@ -256,10 +257,8 @@ export async function assist({ message, history = [], selectedLocation, draft, c
       }
     }
     catch (error) {
-      // A shopper must never be left without an answer when every model is down.
       if (!customer) throw error;
-      const answer = catalogueReply(shelf, message, history);
-      return { reply: answer || CUSTOMER_TROUBLE, degraded: true, error, ...(answer ? {} : { unanswered: true }) };
+      return fallback(error);
     }
     let action = parseAction(raw);
     if (!action) {

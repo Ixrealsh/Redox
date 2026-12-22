@@ -4,10 +4,10 @@ import { SIZE_CHART } from './smart.mjs';
 import { cachedRequest } from './store-client.mjs';
 import { officialNumbers, paymentLines } from './brain.mjs';
 import { DEFAULT_HANDOFF } from './voice.mjs';
+import { lookUpOrder, orderNumberIn, TRACK_WORDS } from './order-status.mjs';
 
 const yes = /^(?:yes|yh|yeah|yep|yup|ya|sure|ok|okay|alright|correct|confirmed?|that'?s right|right|perfect|go ahead|proceed|yes please|yes,? (?:that'?s )?(?:right|correct|it))[.!👍 ]*$/iu;
 const no = /^(?:no|nope|nah|not really|wrong|incorrect|no,? (?:that'?s )?wrong)[.! ]*$/i;
-const phone = value => String(value || '').replace(/\D/g, '').replace(/^0(?=\d{9}$)/, '233');
 const ghanaPhone = /^(?:\+?233|0)\d{9}$/;
 const greeting = /^(?:h+i+|hey+|hello+|helo|hiya|yo|sup|howdy|good (?:morning|afternoon|evening|day)|morning|afternoon|evening)(?:\s+(?:there|boss|chale|bro|sis|redox(?: designx?)?|team|guys|all|dear))?[!.,👋🙏😊 ]*$/iu;
 const thanks = /^(?:thanks?|thank you(?: (?:so|very) much)?|thx|tnx|tnks|ty|much appreciated|ok(?:ay)? thanks?|alright thanks?|cool(?: thanks?)?|great|nice|bye|good ?bye|see you|later)[.!👍🙏😊 ]*$/iu;
@@ -32,7 +32,7 @@ const ATTENTION = [
   [/\b(?:refund|money back|return (?:it|them|my)|exchange (?:it|them|my|for))\b/i, 'Refund or exchange request'],
   [/\b(?:complain|complaint|scam|fraud|cheat(?:ed)?|disappointed|annoyed|angry|nonsense|useless|rubbish|worst)\b/i, 'Unhappy customer'],
   [/\b(?:wrong (?:item|size|colou?r|order)|damaged|torn|ripped|faded|fading|shrunk|stain(?:s|ed)?|holes?|defect(?:ive)?|spoilt|spoiled|missing items?|bad quality|poor quality|(?:came|arrived) (?:with|bad|broken|damaged))\b/i, 'Problem with an order'],
-  [/\b(?:(?:not|never|haven'?t|didn'?t) (?:received|arrived|delivered|come|get)|still (?:waiting|not)|delay(?:ed)?|late delivery|where is my (?:order|package|parcel))\b/i, 'Delivery problem'],
+  [/\b(?:(?:not|never|haven'?t|didn'?t) (?:received|arrived|delivered|come|get)|still (?:waiting|not)|delay(?:ed)?|late delivery)\b/i, 'Delivery problem'],
   [/\b(?:paid but|payment (?:failed|issue|problem|not)|double (?:charged|payment)|debited|deducted)\b/i, 'Payment problem'],
 ];
 export function needsAttention(text) {
@@ -58,7 +58,7 @@ async function storePickup(config, request) {
   finally { clearTimeout(timer); }
 }
 /** The exact payment details from the admin panel, with the amount when an order is waiting. */
-function paymentMessage(business, { total, confirmed = false } = {}) {
+export function paymentMessage(business, { total, confirmed = false } = {}) {
   const lines = paymentLines(business);
   if (!lines.length) return '';
   return [
@@ -84,7 +84,7 @@ function choose(s, i) {
 // Handing over never silences the bot: the team is alerted and gets an inbox item ("paused" marks a chat
 // the team is attending), and the bot keeps answering everything else alongside them.
 const TEAM_ON_IT = 'Our team has this too and will reply right here shortly 🙏 Anything else I can help with meanwhile?';
-function handoff(s, reason, text = DEFAULT_HANDOFF, note = '') {
+export function handoff(s, reason, text = DEFAULT_HANDOFF, note = '') {
   const already = !!s.paused;
   s.paused = true;
   s.pauseReason = reason;
@@ -200,6 +200,17 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
   text = String(text || '').trim();
   if (humanWord.test(text) || humanPhrase.test(text)) return handoff(s, 'human', handoffText);
   const trouble = !s.review && needsAttention(text);
+  // An order number always gets its status, from any WhatsApp number. A complaint about it still goes to the team.
+  const orderNumber = orderNumberIn(text, { asked: !!s.tracking });
+  if (orderNumber) {
+    delete s.tracking;
+    const found = await lookUpOrder(orderNumber, { request, config });
+    if (found.text) return trouble ? handoff(s, 'attention', found.text + '\n\n' + handoffText, trouble + ' (order RD-' + orderNumber + ')') : found.text;
+    if (found.missing) return trouble ? handoff(s, 'attention', handoffText, trouble + ' (they mentioned RD-' + orderNumber + ', not found)')
+      : 'I can’t find an order with the number RD-' + orderNumber + '. Could you check it again? It’s in the confirmation message or receipt you got after paying.';
+    // The website did not answer after a few tries: a person picks it up, quietly.
+    return { waitTeam: true, note: 'Order status check for RD-' + orderNumber + ': the website lookup failed (' + (found.error?.message || 'no answer') + ')' };
+  }
   if (trouble) return handoff(s, 'attention', handoffText, trouble);
   if (/^\/?reset$/i.test(text)) {
     for (const k of Object.keys(s)) if (!['name', 'phoneNumberId', 'lastInboundAt'].includes(k)) delete s[k];
@@ -207,22 +218,9 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
   }
   if (text.startsWith('/')) return 'Send your question or type human for help.';
 
-  const ref = /\bRD[- ]?(\d{1,12})\b/i.exec(text);
-  if (ref || (s.tracking && /^#?\d{1,12}$/.test(text))) {
-    delete s.tracking;
-    const id = ref?.[1] || text.replace('#', '');
-    const unavailable = 'I couldn’t match that order to this WhatsApp number. Check the RD number, or type human and we’ll help.';
-    try {
-      const { order } = await request(config, '/api/integrations/orders?reference=RD-' + id);
-      // Only confirmed orders have a public number (RD-…), and it is not the internal id.
-      const number = String(order?.orderNumber || '').replace(/^#?RD-/i, '');
-      if (!order || phone(order.customerPhone) !== from || !number || number !== id) return unavailable;
-      return 'RD-' + id + ' · ' + order.status + '\nPayment: ' + order.paymentStatus + '\nTotal: GHS ' + order.price;
-    } catch { return unavailable; }
-  }
-  if (/\b(track|order status|where is my order|check my order|status of my order)\b/i.test(text) && !s.review) {
+  if (TRACK_WORDS.test(text) && !s.review) {
     s.tracking = true;
-    return 'Sure. What’s your RD order number? It looks like RD-123.';
+    return 'Sure! What’s the order number? It starts with RD, like RD-123.';
   }
   delete s.tracking;
 
@@ -414,6 +412,8 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     if (question) s.questionId = question.id;
     return handoff(s, 'attention', handoffText, result.handoff.reason + (result.handoff.question ? `\nQuestion: ${result.handoff.question}` : ''));
   }
+  // The AI could not answer, even after several tries: a person answers instead. The customer is never asked to send it again.
+  if (result.waitTeam) return { waitTeam: true, degraded: true, error: result.error, note: result.note || 'The bot could not answer this' };
   if (!result.reply || /\b(?:payment (?:confirmed|received)|order (?:placed|saved|created)|send \/retry)\b/i.test(result.reply)) return handoff(s, 'unsupported', handoffText);
   // A phone, MoMo or account number the team never gave the bot must never reach a customer.
   const business = brain?.business?.() || {};
