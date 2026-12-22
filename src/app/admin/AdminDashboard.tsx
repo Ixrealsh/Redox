@@ -26,6 +26,7 @@ import { CreateOrderModal, type CreatedOrderResult } from './CreateOrderModal';
 import { PhonePayment } from './PhonePayment';
 import { isPhonePayment } from '@/lib/in-person-payment';
 import { SmsOrderEditor } from './SmsOrderEditor';
+import { BotPanel } from './BotPanel';
 import { DeliverySettingsPanel } from './DeliverySettingsPanel';
 import { RelayOrderCell } from './RelayOrderCell';
 import { ProductOrderPanel } from './ProductOrderPanel';
@@ -321,7 +322,7 @@ export function AdminDashboard({
   initialHeroPicks,
   openHomepagePicture = false
 }: AdminDashboardProps) {
-  const [activeTab, setActiveTab] = useState<'products' | 'drops' | 'collections' | 'lookbooks' | 'waitlist' | 'orders' | 'delivery'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'drops' | 'collections' | 'lookbooks' | 'waitlist' | 'orders' | 'bot' | 'delivery'>('products');
   const [products, setProducts] = useState<Product[]>(initialProducts);
   const [drops, setDrops] = useState<Drop[]>(initialDrops);
   const [collections, setCollections] = useState<Collection[]>(initialCollections);
@@ -1722,7 +1723,7 @@ export function AdminDashboard({
   }, []);
   const activeSection: AdminSection = overviewInView
     ? 'overview'
-    : activeTab === 'orders' || activeTab === 'delivery' ? activeTab : 'products';
+    : activeTab === 'orders' || activeTab === 'bot' || activeTab === 'delivery' ? activeTab : 'products';
 
   const scrollToId = (id: string, block: ScrollLogicalPosition = 'start') => {
     // Wait a frame so a freshly switched tab has rendered.
@@ -1944,6 +1945,7 @@ export function AdminDashboard({
       {/* Sections are switched from the admin navbar; this marks where they start. */}
       <div aria-hidden="true" className={styles.sectionAnchor} id="admin-sections" />
 
+      {activeTab === 'bot' && <BotPanel />}
       {activeTab === 'delivery' && <DeliverySettingsPanel />}
 
       {/* Products Tab View */}

@@ -3,6 +3,7 @@ import { authorizeBot } from '@/lib/bot-integration';
 import { getDbOrderById, getDbOrderStats, getDbRecentOrders, getVisibleDbProducts, setDbVariantInventory } from '@/lib/catalog-db';
 import { revenueWindow, type RevenueRange } from '@/lib/admin-metrics';
 import { applyOrderStatus } from '@/lib/order-status';
+import { getShopInsights } from '@/lib/bot-insights';
 import { ORDER_STATUSES } from '@/types/product';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,11 @@ const reply = (body: unknown, status = 200) => Response.json(body, { status, hea
 export async function GET(request: Request) {
   const denied = authorizeBot(request); if (denied) return denied;
   const params = new URL(request.url).searchParams;
+  // What the shop's paid orders say (best sellers, sizes, colours): the bot studies this daily.
+  if (params.get('view') === 'insights') {
+    try { return reply({ insights: await getShopInsights(90) }); }
+    catch { return reply({ error: 'Order insights are unavailable right now.' }, 503); }
+  }
   const rangeName = params.get('range') || 'today';
   const range = RANGES[rangeName];
   if (!range) return reply({ error: 'Range must be today, week, last30 or all.' }, 400);

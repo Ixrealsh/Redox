@@ -219,7 +219,7 @@ export function matchItem(products = [], item) {
   if (!p) return;
   const row = (p.stock || []).find(([c, s]) => normalize(c) === normalize(item.color) && canonicalSize(s) === canonicalSize(item.size));
   if (!row) return;
-  return { productSlug: p.slug, color: row[0], size: row[1], quantity: item.quantity };
+  return { productSlug: p.slug, productName: String(p.name || '').trim() || undefined, color: row[0], size: row[1], quantity: item.quantity };
 }
 
 // "2 black in L" right after we discussed one product means that product. Only
@@ -246,7 +246,7 @@ export function inferItems(products = [], message = '', history = []) {
   const row = p.stock.find(([c, s]) => normalize(c).includes(normalize(colour)) && canonicalSize(s) === canonicalSize(size));
   const quantity = facts.quantity || 1;
   if (!row || (row[2] != null && row[2] < quantity)) return;
-  return [{ productSlug: p.slug, color: row[0], size: row[1], quantity }];
+  return [{ productSlug: p.slug, productName: String(p.name || '').trim() || undefined, color: row[0], size: row[1], quantity }];
 }
 
 const ALIASES = {

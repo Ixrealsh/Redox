@@ -15,11 +15,12 @@ import {
   StorefrontIcon,
   TruckIcon,
   TShirtIcon,
+  WhatsappIcon,
   XIcon
 } from '@/components/ui/Icons';
 import styles from './AdminNavbar.module.css';
 
-export type AdminSection = 'overview' | 'products' | 'orders' | 'delivery';
+export type AdminSection = 'overview' | 'products' | 'orders' | 'bot' | 'delivery';
 
 /** Something the admin can do straight from search: "new order", "sync"… */
 export interface AdminCommand {
@@ -64,6 +65,7 @@ const SECTIONS: { id: AdminSection; label: string; keywords: string; Icon: typeo
   { id: 'overview', label: 'Overview', keywords: 'dashboard home revenue stats summary', Icon: DashboardIcon },
   { id: 'products', label: 'Products', keywords: 'catalog catalogue stock items shirts inventory', Icon: TShirtIcon },
   { id: 'orders', label: 'Orders', keywords: 'sales customers payments receipts', Icon: ReceiptIcon },
+  { id: 'bot', label: 'Bot', keywords: 'whatsapp inbox chat messages teach learn payment number questions', Icon: WhatsappIcon },
   { id: 'delivery', label: 'Delivery', keywords: 'shipping relay towns places riders fees', Icon: TruckIcon }
 ];
 
@@ -135,6 +137,7 @@ export function AdminNavbar({
   const listRef = useRef<HTMLDivElement>(null);
 
   const attentionOrders = useMemo(() => orders.filter(isAttention), [orders, isAttention]);
+  const botWaiting = useBotWaiting();
 
   useEffect(() => {
     setIsMac(/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent));
@@ -360,6 +363,7 @@ export function AdminNavbar({
                 {id === 'orders' && attention > 0 && (
                   <span aria-label={`${attention} need checking`} className={styles.alertDot} role="img" />
                 )}
+                {id === 'bot' && botWaiting > 0 && <span aria-label={`${botWaiting} waiting for you`} className={styles.count}>{botWaiting}</span>}
               </button>
             ))}
           </div>
@@ -481,7 +485,7 @@ export function AdminNavbar({
         {SECTIONS.slice(2).map(({ id, label, Icon }) => (
           <DockButton
             active={activeSection === id}
-            badge={id === 'orders' && attention > 0 ? attention : undefined}
+            badge={id === 'orders' && attention > 0 ? attention : id === 'bot' && botWaiting > 0 ? botWaiting : undefined}
             icon={<Icon size={22} />}
             key={id}
             label={label}
@@ -491,6 +495,27 @@ export function AdminNavbar({
       </nav>
     </>
   );
+}
+
+/** How many WhatsApp inbox items and bot questions wait for the team. The Bot panel announces fresher numbers as it loads. */
+function useBotWaiting(): number {
+  const [waiting, setWaiting] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      void fetch('/api/admin/bot?summary=1', { cache: 'no-store' })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((body) => { if (!cancelled && typeof body?.waiting === 'number') setWaiting(body.waiting); })
+        .catch(() => undefined);
+    };
+    const onPanel = (event: Event) => { const n = (event as CustomEvent<number>).detail; if (typeof n === 'number') setWaiting(n); };
+    check();
+    const timer = window.setInterval(check, 60000);
+    window.addEventListener('redox:bot-waiting', onPanel);
+    return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener('redox:bot-waiting', onPanel); };
+  }, []);
+  return waiting;
 }
 
 function DockButton({ active, badge, icon, label, onClick }: { active: boolean; badge?: number; icon: ReactNode; label: string; onClick: () => void }) {

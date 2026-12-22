@@ -10,6 +10,9 @@ import { configuredModels } from './ai-provider.mjs';
 import { describeError, logError } from './errors.mjs';
 import { ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
 import { openBrain } from './brain.mjs';
+import { ADMIN_PATH, adminHandler, publicBaseUrl } from './admin-api.mjs';
+import { startLearner } from './learner.mjs';
+import { storeRequest } from './assistant.mjs';
 
 const config = { storeUrl: process.env.STORE_URL, storeSecret: process.env.STORE_INTEGRATION_SECRET, botSecret: process.env.STORE_BOT_SECRET };
 const accessSecret = process.env.BOT_ACCESS_SECRET;
@@ -55,8 +58,13 @@ async function bootTelegram() {
   }
 }
 if (process.env.BOT_ENABLED === 'true') await bootTelegram();
+// The website's admin panel (Bot → Inbox, Teach, Settings) reaches the bot here, signed with STORE_BOT_SECRET.
+// Self-learning: a couple of finished chats every few minutes when quiet, plus the website's order data daily.
+const learner = startLearner({ brain, whatsapp, config, request: storeRequest });
+const admin = adminHandler({ secret: config.botSecret, whatsapp, brain, learner });
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname.replace(/\/+$/, '') || '/';
+  if (path === ADMIN_PATH) return admin(req, res).catch(error => { logError('admin api', error); if (!res.headersSent) res.writeHead(500).end(); });
   if (path === WEBHOOK_PATH) {
     if (req.method === 'POST' && whatsapp) return whatsapp.webhook(req, res);
     // GET lets you check from a browser that the public URL reaches this bot.
@@ -85,7 +93,17 @@ server.listen(Number(process.env.PORT || 3200), process.env.RENDER ? '0.0.0.0' :
   console.log('REDOX bot service listening on', server.address().port);
   if (brain) console.log('[brain] memory and knowledge:', brain.label);
   if (whatsapp) void registerWebhook();
+  void announceAddress();
 });
+
+// Tells the admin panel where this bot answers. Only the bot that handles WhatsApp does,
+// so a second copy (for example one running Telegram only) never takes the chats' address.
+async function announceAddress() {
+  const base = publicBaseUrl(process.env, webhookUrl(process.env));
+  if (!brain || !whatsapp || !base) return;
+  try { await brain.setBotUrl(base); console.log('[admin] admin panel can reach this bot at', new URL(base).host); }
+  catch (error) { console.warn('[admin] could not save the bot address for the admin panel:', describeError(error)); }
+}
 
 // Keeps the Kapso receiver pointed at this service, so a new deploy or tunnel URL just works.
 async function registerWebhook() {
@@ -103,6 +121,7 @@ async function registerWebhook() {
 }
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, async () => {
   stopTelegram();
+  learner.stop();
   server.close();
   await whatsapp?.close();
   await brain?.close().catch(() => {});

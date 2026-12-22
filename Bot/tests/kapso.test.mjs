@@ -38,7 +38,7 @@ test('raw signature, phone, direction, test sender and 24h window gate every rep
   assert.equal(sent.length,1);
   assert.equal(sent[0].to,from);
   assert.match(sent[0].text,/Welcome to REDOX DESIGNX/);
-  assert.deepEqual(sent[0].buttons.map(b=>b.id),['browse','track','human']);
+  assert.deepEqual(sent[0].buttons.map(b=>b.id),['browse','order','human']);
   await bot.close();
 });
 test('app replies take over even during a lookup, no echo loop, resume works', async()=>{

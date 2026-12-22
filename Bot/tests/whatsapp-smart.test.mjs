@@ -111,7 +111,8 @@ test('interactive replies fall back to text, retryable errors retry, long replie
   post(t.bot, event('1', 'hello'));
   await t.bot.idle();
   assert.equal(typeof calls[1], 'string');
-  assert.match(calls[2], /Welcome[\s\S]*Track my order/);
+  assert.match(calls[2], /Welcome[\s\S]*RD number[\s\S]*Place an order/);
+  assert.doesNotMatch(calls[2], /Track my order/);
   assert.equal(t.bot.chat(from).needsReview, undefined);
   assert.deepEqual(splitText('a'.repeat(5000) + '\nb', 4096).map(c => c.length), [4096, 906]);
   await t.bot.close();
@@ -137,15 +138,17 @@ test('rejects bad signatures; answers probes; reads voice transcripts, captions,
 
 test('customer flow: buttons, size advice, phone suggestion and pickup handoff', async () => {
   const session = {};
-  const ask = async (text, extra = {}) => customerReply({ session, text, from, config, assistant: async () => ({ reply: 'ok' }), ...extra });
+  const ask = async (text, extra = {}) => customerReply({ session, text, from, config, assistant: async () => ({ reply: 'ok' }), request: async () => { throw new Error('offline'); }, ...extra });
   assert.match((await ask('', { buttonId: 'track' })), /RD order number/);
   const sizeHelp = await ask('what size should I get?');
   assert.match(sizeHelp, /chest measurement/);
   session.draft = { items: [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }] };
+  // Store pickup is a real order too: name, number, then a priced summary.
   const pickup = await ask('pickup');
-  assert.match(pickup, /2 × plain tee 230 \(Black, L\)/);
-  assert.equal(session.paused, true);
-  assert.equal(session.pauseReason, 'order');
+  assert.match(pickup, /Store pickup it is/);
+  assert.equal(session.awaiting, 'name');
+  assert.equal(session.fulfilment, 'pickup');
+  delete session.awaiting;
   const s2 = { awaiting: 'name', draft: { shippingAddress: 'Mall' }, selectedLocation: { town: 'Tema', region: 'Greater Accra', confirmed: true, token: 't' } };
   assert.equal(typeof await customerReply({ session: { ...s2, draft: { ...s2.draft } }, text: 'do you have caps', from, config, assistant: async () => ({ reply: 'Yes, caps.' }) }), 'string', 'questions are not taken as names');
   const next = await customerReply({ session: s2, text: 'ama owusu', from, config, request: async () => assert.fail(), assistant: async () => assert.fail() });
@@ -161,6 +164,56 @@ test('customer flow: buttons, size advice, phone suggestion and pickup handoff',
   assert.deepEqual(summary.buttons.map(b => b.id), ['confirm', 'change']);
   assert.match(await customerReply({ session: s2, text: 'Yes, place it', buttonId: 'confirm', from, config }), /with our team/);
   assert.equal(s2.pauseReason, 'order');
+});
+
+test('Place an order: asks what to send, then offers delivery or free store pickup with the store address', async () => {
+  const pickup = { enabled: true, name: 'RedoxDesignX store', address: 'Christal Heights Street, Amasaman, Accra', hours: '', readyTime: 'Ready within 24 hours', mapUrl: 'https://www.google.com/maps/search/?api=1&query=redoxdesignx' };
+  const previews = [];
+  const request = async (_c, path, body) => {
+    if (body) { previews.push(body); return { input: { ...body.order, customerName: body.order.customerName, customerPhone: body.order.customerPhone }, items: [{ productName: '230gsm PLAIN TSHIRT', color: 'Black', size: 'L', quantity: 2, unitPrice: 55, lineTotal: 110 }], subtotal: 110, deliveryFee: 0, total: 110 }; }
+    assert.equal(path, '/api/integrations/info'); return { delivery: { storePickup: pickup } };
+  };
+  const session = {};
+  const start = await customerReply({ session, text: 'Place an order', buttonId: 'order', from, config, request, assistant: async () => assert.fail('no AI needed') });
+  assert.match(start.text, /item, colour, size and quantity/);
+  assert.match(start.text, /pick it up at our store for free/);
+  assert.match(start.text, /\/shop/);
+  assert.equal(session.ordering, true);
+  // The basket arrives: one tap to choose delivery or pickup.
+  const items = [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }];
+  const priced = await customerReply({ session, text: '2 black tees size L', from, config, request, assistant: async () => ({ reply: 'Got it: 2 Plain Tee 230, Black, L, GHS 110.', items }) });
+  assert.deepEqual(priced.buttons.map(b => b.id), ['delivery', 'pickup']);
+  assert.match(priced.text, /deliver it, or will you pick it up/);
+  session.name = 'Ama Mensah';
+  const collect = await customerReply({ session, text: 'Pick up at store', buttonId: 'pickup', from, config, request, assistant: async () => assert.fail() });
+  assert.match(collect.text, /Christal Heights Street, Amasaman/);
+  assert.match(collect.text, /google\.com\/maps/);
+  assert.match(collect.text, /What name should we put on the order/);
+  assert.deepEqual(collect.buttons.map(b => b.title), ['Use Ama Mensah']);
+  const number = await customerReply({ session, text: 'Use Ama Mensah', buttonId: 'usename', from, config, request, assistant: async () => assert.fail() });
+  assert.equal(session.draft.customerName, 'Ama Mensah');
+  assert.match(number.text, /0240000000\) for order updates/);
+  const summary = await customerReply({ session, text: 'yes', buttonId: 'yes', from, config, request, assistant: async () => assert.fail() });
+  assert.deepEqual(previews.at(-1).order.deliveryMode, 'pickup');
+  assert.equal(previews.at(-1).order.storePickup, true);
+  assert.match(summary.text, /Store pickup \(free\): RedoxDesignX store, Christal Heights Street/);
+  assert.match(summary.text, /Total: GHS 110/);
+  assert.doesNotMatch(summary.text, /Delivery: GHS/);
+  assert.equal(session.orderData.fulfilment, 'pickup');
+  assert.equal(session.orderData.total, 110);
+  const placed = await customerReply({ session, text: 'Yes, place it', buttonId: 'confirm', from, config, request, settings: {} });
+  assert.match(placed, /quick check/);
+  assert.equal(session.pauseReason, 'order');
+  assert.match(session.orderSummary, /Store pickup/);
+  // With a basket already, Place an order goes straight to the choice; pickup switched off offers delivery only.
+  const s2 = { draft: { items } };
+  const off = async () => ({ delivery: { storePickup: { ...pickup, enabled: false } } });
+  const choice = await customerReply({ session: s2, text: 'i want to order', from, config, request: off, assistant: async () => assert.fail() });
+  assert.deepEqual(choice.buttons.map(b => b.id), ['delivery']);
+  assert.match(await customerReply({ session: s2, text: 'pickup', from, config, request: off }), /isn’t available right now/);
+  assert.equal(s2.askTown, true);
+  // Tracking still works by typing.
+  assert.match(await customerReply({ session: {}, text: 'track my order', from, config }), /RD order number/);
 });
 
 test('chest measurements give a chart-based size with no model involved', async () => {
@@ -209,11 +262,11 @@ test('sloppy model output is repaired and model items are matched to exact live 
   assert.equal(parseAction('{"action":"reply","reply":"Line one\nLine two"}').reply, 'Line one\nLine two');
   assert.equal(parseAction('{}'), null);
   assert.equal(parseAction('no json here'), null);
-  assert.deepEqual(matchItem(shelf.products, { productSlug: 'PLAIN-TEE-230', color: 'black', size: 'l', quantity: 2 }), { productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 });
+  assert.deepEqual(matchItem(shelf.products, { productSlug: 'PLAIN-TEE-230', color: 'black', size: 'l', quantity: 2 }), { productSlug: 'plain-tee-230', productName: '230gsm PLAIN TSHIRT', color: 'Black', size: 'L', quantity: 2 });
   assert.equal(matchItem(shelf.products, { productSlug: 'plain-tee-230', color: 'Red', size: 'L', quantity: 1 }), undefined);
   const r = await assist({ customer: true, message: '2 black tees L', config, search,
     generate: async () => 'Okay! {"action":"reply","reply":"Got it, 2 black tees in L.","items":[{"productSlug":"plain-tee-230","color":"BLACK","size":"l","quantity":2}]}' });
-  assert.deepEqual(r.items, [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }]);
+  assert.deepEqual(r.items, [{ productSlug: 'plain-tee-230', productName: '230gsm PLAIN TSHIRT', color: 'Black', size: 'L', quantity: 2 }]);
 });
 
 test('the basket is inferred from the conversation when the model forgets it, never when ambiguous', async () => {
@@ -222,13 +275,13 @@ test('the basket is inferred from the conversation when the model forgets it, ne
     { slug: 'tee-320', name: '320gsm PLAIN TSHIRT', price: 90, stock: [['BLACK', 'L', 3], ['BLACK', 'XL', 1]] },
   ];
   const history = [{ role: 'user', content: 'how much be the 320 tee' }, { role: 'assistant', content: 'The 320gsm PLAIN TSHIRT is GHS 90. Black in XL is available. How many do you want?' }];
-  assert.deepEqual(inferItems(products, 'ok I want 2 black in L', history), [{ productSlug: 'tee-320', color: 'BLACK', size: 'L', quantity: 2 }]);
+  assert.deepEqual(inferItems(products, 'ok I want 2 black in L', history), [{ productSlug: 'tee-320', productName: '320gsm PLAIN TSHIRT', color: 'BLACK', size: 'L', quantity: 2 }]);
   assert.equal(inferItems(products, 'I want 2 black in L', [{ role: 'assistant', content: 'We have plain tshirts in 230gsm and 320gsm.' }]), undefined, 'two equally likely tees');
   assert.equal(inferItems(products, 'I want 5 black in L', history), undefined, 'only 3 left');
   assert.equal(inferItems(products, 'do you have black?', history), undefined, 'not buying yet');
   const searchTwo = async () => ({ total: 2, products: products.map(p => ({ ...p, stock: undefined, variants: p.stock.map(([color, size, quantity]) => ({ color, size, quantity, available: true })) })) });
   const r = await assist({ customer: true, message: 'ok I want 2 black in L', history, config, search: searchTwo, generate: async () => '{"action":"reply","reply":"Solid choice. Delivery or pickup?"}' });
-  assert.deepEqual(r.items, [{ productSlug: 'tee-320', color: 'BLACK', size: 'L', quantity: 2 }]);
+  assert.deepEqual(r.items, [{ productSlug: 'tee-320', productName: '320gsm PLAIN TSHIRT', color: 'BLACK', size: 'L', quantity: 2 }]);
 });
 
 test('a confirmed delivery place older than a day is re-signed instead of breaking every preview', async () => {

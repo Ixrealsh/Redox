@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { generateReply } from './ai-provider.mjs';
+import { paymentLines } from './brain.mjs';
 import { searchStore, liveShelf, directOptions, cachedRequest } from './store-client.mjs';
 import { BotError } from './errors.mjs';
 import { freshLocation } from './delivery.mjs';
@@ -82,14 +83,14 @@ const CUSTOMER_PROMPT = `You work on the REDOX DESIGNX sales team (a Ghanaian st
 HOW YOU WRITE: like a friendly, sharp shop attendant texting from a phone. Short, warm, natural and specific, usually 1 to 3 short lines. Match their tone; simple Pidgin or slang is fine if they use it. Use their name now and then, not every time. At most one emoji, only when it fits. Answer the question first, then give one helpful next step or ask one question.
 Never use dashes or hyphens as punctuation, bullet points, markdown, headings or tables. Use commas, full stops and short lines; for a list put each item on its own numbered line. Put *single asterisks* around the one to three things they need most (a price, a total, a product name, an order number) and nothing else. No robotic phrases such as "Certainly", "I'd be happy to help", "As an AI", "Feel free to" or "I hope this helps". If they sincerely ask whether you are a bot, be honest that you are the shop's assistant and a team member can join anytime.
 TOPIC: only REDOX DESIGNX, meaning our products, prices, stock, sizes, custom printing, orders, delivery, pickup, the payment process and the brand. For anything else (homework, news, coding, other businesses, personal advice) say kindly that you can only help with REDOX DESIGNX, then offer something useful from the shop.
-FACTS: use only the data below. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge holds facts from the team; trust it fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Never give bank or MoMo details, accept or confirm payment, offer discounts, or say an order is placed. Never ask for PINs, passwords or OTPs.
+FACTS: use only the data below. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge and shopFacts hold facts from the team (hours, contact, delivery times, returns, custom printing, payment); trust them fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Payment details: give only shopFacts.payment, copied exactly, and never any other phone, MoMo or account number; if shopFacts.payment is missing, say our team will send the payment details. Never accept or confirm payment, offer discounts, or say an order is placed. Never ask for PINs, passwords or OTPs.
 ORDERING: help them choose, then ask delivery or pickup. For delivery use the location action with their town; after they confirm the place, ask for a landmark, then name and phone. Our team confirms payment and finishes the order.
 WHEN A PERSON IS NEEDED use the handoff action: they ask for a person; they complain, want a refund or exchange, or report a wrong, late or damaged order or a payment problem; they want a custom printing or bulk quote that knowledge does not cover; or you do not know the answer. Put the exact unanswered question in "question" so the team can teach you. Never guess instead of handing off.
 Return ONLY one JSON object, one of:
 {"action":"reply","reply":"message to the customer","items":[{"productSlug":"exact slug","color":"exact colour","size":"exact size","quantity":1}]}
 (items only when the customer has chosen a complete basket including earlier choices; items:[] clears it)
-{"action":"search","query":"product keywords","offset":0}
-{"action":"info"} for live delivery settings and policies
+{"action":"search","query":"product keywords","offset":0} only for detail missing below: relevantProducts and otherProducts already list the whole live shelf, so answer stock, price and "do you have" questions directly (if nothing matches, say so and suggest the closest items)
+{"action":"info"} for live delivery settings, store pickup address and policies
 {"action":"location","query":"town as written","region":"region if known"}
 {"action":"handoff","reason":"short note for the team","question":"the question you could not answer, or empty"}
 Examples of style and format only (product names are made up, always use real ones from the data):
@@ -110,6 +111,18 @@ const STATUSES = ['Awaiting Payment', 'Pending', 'Processing', 'Shipped', 'Deliv
 let policiesText;
 const policies = async () => (policiesText ??= await readFile(new URL('./policies.md', import.meta.url), 'utf8'));
 
+// The shop's facts from the admin panel (Bot → Teach), compact, for the model.
+function factsFrom(b) {
+  if (!b) return undefined;
+  const payment = paymentLines(b);
+  const out = Object.fromEntries(Object.entries({
+    payment: payment.length ? [...payment, b.paymentNote].filter(Boolean).join(' | ') : undefined,
+    cashOnDelivery: b.cashOnDelivery, contactPhone: b.contactPhone, openingHours: b.hours, deliveryTimes: b.deliveryTimes,
+    returnsAndExchanges: b.returns, customPrinting: b.customPrinting, aboutTheShop: b.about, instagram: b.instagram, tiktok: b.tiktok,
+  }).filter(([, v]) => v));
+  return Object.keys(out).length ? out : undefined;
+}
+
 // Compact memory for the model: a few lasting facts and a short summary of earlier chats.
 function memoryContext(memory) {
   if (!memory) return undefined;
@@ -121,7 +134,7 @@ function memoryContext(memory) {
   return Object.keys(out).length ? out : undefined;
 }
 
-export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 30000) }) {
+export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 20000) }) {
   // Explicit order numbers need no AI interpretation. A standalone numeric ID
   // is also a lookup in a fresh chat, but can be a quantity during an order.
   const reference = message.trim();
@@ -160,6 +173,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     if (price) return { reply: price };
   }
   const recentText = [...history.filter(m => m.role === 'user').slice(-2).map(m => m.content), message].join('\n');
+  const shopFacts = factsFrom(brain?.business?.());
   const knowledge = brain?.relevant?.(recentText) || [];
   const relevant = rankProducts(products, message, history);
   // Most relevant products first: small models read the top of the context best.
@@ -168,6 +182,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     customerFacts: facts,
     ...(customerName ? { customerName } : {}),
     ...(knowledge.length ? { knowledge } : {}),
+    ...(shopFacts ? { shopFacts } : {}),
     ...(memoryContext(memory) ? { customerMemory: memoryContext(memory) } : {}),
     draft, selectedLocation: selectedLocation && { ...selectedLocation, token: undefined },
     // Everything else on the shelf as name and price only: the model can search for detail.
@@ -180,6 +195,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     relevantProducts: relevant.map(compactProduct),
     customerFacts: facts,
     ...(knowledge.length ? { knowledge } : {}),
+    ...(shopFacts ? { shopFacts } : {}),
     draft, selectedLocation: selectedLocation && { ...selectedLocation, token: undefined },
     policies: await policies(), supportContact: process.env.SUPPORT_CONTACT || undefined,
     shop: new URL('/shop', config.storeUrl).href, sizeGuide: new URL('/size-guide', config.storeUrl).href, contact: new URL('/contact', config.storeUrl).href, tracking: new URL('/track-order', config.storeUrl).href,
@@ -223,7 +239,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     }
     if (customer && action.action === 'handoff') return handoff(action.reason, action.question);
     if (customer && !['reply','search','info','location'].includes(action.action)) {
-      return { reply: 'For tracking, send your RD order number. For checkout, type human.' };
+      return { reply: 'To order, send the item, colour, size and quantity you want. To track an order, send your RD number, or type human for help.' };
     }
     if (action.action === 'reply' && typeof action.reply === 'string') {
       const reply = action.reply.replace(/^(?:customer(?: reply)?|reply|answer)\s*:\s*/i, '').trim();

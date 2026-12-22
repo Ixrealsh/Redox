@@ -102,21 +102,38 @@ The bot keeps a long-term brain in **Neon Postgres** (set `DATABASE_URL`) or, wi
 
 **Website tools from Telegram** (admins only; changes always ask you to press **Confirm**): `/orders`, `/orders pending`, `/orders today`, `/sales today|week|month`, `/lowstock`, `/ship 123`, `/setstatus 123 delivered`, `/stock productslug black L 12`. You can also just ask in words ("how much did we sell this week?", "mark RD-123 as shipped").
 
+## 5. The admin panel: Bot section
+
+On the website's admin page, open **Bot** (it shows a red count when something waits for you). Everything here works from a phone too.
+
+| Tab | What you do there |
+| --- | --- |
+| **Inbox** | New WhatsApp orders, payments to confirm, customers who asked for a person, and questions the bot couldn't answer. Orders go: **Give the go-ahead** (sends the total and your payment details) → the customer pays and sends a screenshot → **Payment received** (pick MoMo, bank or cash) creates the paid order, gives it its order number and messages the customer with the tracking link. **Reply** answers on WhatsApp; **Done, bot takes over** hands the chat back. Answering a question teaches the bot and can send the answer to everyone still waiting. |
+| **Teach** | Your MoMo numbers (with network and account name), bank account, payment instructions, and shop facts (hours, delivery times, returns, custom printing, socials). The bot gives customers these payment details word for word and **never any other number**: if an AI reply contains a number you didn't save, the bot sends your saved details or calls you instead. Also add, pin, edit or remove the notes the bot knows. |
+| **Learning** | Progress of learning from past chats, answers it learned waiting for your approval (approve, edit or reject), and what it knows from your sales. |
+| **Settings** | Bot on/off, whether you approve each order or the bot sends payment details at once, saving unanswered questions, the hand-off, away and style wording, reminders, and the connection status. |
+
+**How it connects.** The website reads and writes the bot's `bot_` tables in the shared Neon database, so teaching works even while the bot is off. Sending WhatsApp messages from the panel goes to the bot itself, signed with `STORE_BOT_SECRET` (it must be the same on the website and the bot). The bot tells the website its address when it starts: `BOT_PUBLIC_URL`, else the webhook address (Render or your tunnel). Set `BOT_URL` on the website only to override that.
+
+**How it learns, bit by bit.** Every `LEARN_EVERY_MS` (5 minutes) it studies `LEARN_BATCH` (2) finished chats where your team replied, starting with the ones with the most staff answers, and picks out answers worth reusing. It remembers where it stopped in each chat, so old chats are read once and new messages later. It never studies while a customer is chatting. Once a day it also reads your paid orders of the last 90 days (best sellers, popular sizes and colours, pickup or delivery). Choose in Learning whether learned answers wait for your review (default), are used at once, or learning from chats is off.
+
 ## What the bot handles by itself
 
 - Several quick messages in a row get **one** combined answer.
-- Greetings with tap buttons (*See what's in stock*, *Track my order*, *Talk to a person*), and thanks.
+- Greetings with tap buttons (*See what's in stock*, *Place an order*, *Talk to a person*), and thanks. Tracking still works by sending an RD number or the word *track*.
+- *Place an order*: the bot asks for item, colour, size and quantity (and links the website shop for instant MoMo/card payment), prices the basket, then offers *Deliver to me* / *Pick up at store*. Store pickup uses the store name, address and map link from the website's delivery settings, and only shows when pickup is switched on there.
 - Stock, prices, colours, sizes, alternatives when something is sold out, and Ghanaian casual phrasing ("u get black hoody for XL?").
 - Size advice from a chest measurement, using the website's size chart. No AI needed.
-- Basket, delivery town (with confirm buttons or a pick list), landmark, name, and the customer's own WhatsApp number offered for delivery calls. Then a priced summary with *Yes, place it* / *Change something*, handed to you to take payment.
+- Basket, delivery town (with confirm buttons or a pick list), landmark, name, and the customer's own WhatsApp number offered for delivery calls. Then a priced summary with *Yes, place it* / *Change something*. The order lands in the admin panel's Inbox for your go-ahead, or, with orders set to *Send payment details at once*, the bot sends your payment details itself and tells you when the customer says they've paid.
 - Order status by RD number, shown only to the phone number on that order.
 - Voice notes (Kapso transcript), photo captions and location pins. Photos without words get a polite request to describe them.
-- **When every AI provider fails or is slow (30 s budget)**, customers still get an accurate answer built from live stock, and you get an alert.
+- **Fast replies**: if the first AI hasn't answered within `AI_HEDGE_MS`, the next one is asked too and the first good answer wins.
+- **When every AI provider fails or is slow (20 s budget)**, customers still get an accurate answer built from live stock, and you get an alert.
 - Complaints, refunds, exchanges, wrong, late or damaged orders and payment problems go straight to an admin, with no AI call: *"I've connected you to an admin. They'll attend to you within a few minutes 🙏"* (change it with `/set handoff`).
 - It talks like a person: no dashes, no bullet points, no "Certainly!" or "As an AI". The one to three things that matter (price, total, order number) are in **bold**. It only talks about REDOX DESIGNX and politely steers anything else back to the shop. If someone sincerely asks whether it is a bot, it says so honestly.
 - **Saves AI credits:** prices, stock, sizes, browsing, tracking and anything you have taught it are answered instantly without the AI. When the AI is needed it gets only the best-matching products, your relevant notes, the customer's memory and the last 10 messages. The catalogue is downloaded at most once a minute (`STORE_CACHE_SECONDS`).
 
-The bot never takes payment, gives bank or MoMo details, offers discounts or claims an order is placed. A person always finishes checkout.
+The bot only ever gives the payment details saved in Bot → Teach. It never confirms a payment, offers discounts or creates a paid order: a person checks the money arrived and presses **Payment received**.
 
 ## Troubleshooting
 
@@ -138,10 +155,15 @@ The bot never takes payment, gives bank or MoMo details, offers discounts or cla
 | `KAPSO_TEST_FROM` | empty | Comma-separated numbers. If set, the bot answers only these (for private testing). |
 | `KAPSO_WEBHOOK_URL` | Render URL | Public `https://.../webhooks/kapso` address. |
 | `KAPSO_AUTO_WEBHOOK` | `true` | Register the webhook on start. |
-| `KAPSO_DEBOUNCE_MS` | `1500` | How long to wait for more quick messages before answering. |
+| `KAPSO_DEBOUNCE_MS` | `1000` | How long to wait for more quick messages before answering. |
 | `KAPSO_MEMORY_DAYS` | `7` | How long a customer's chat is remembered. |
 | `KAPSO_HANDOFF_HOURS` | `12` | Quiet hours after which a staff-handled chat returns to the bot. |
-| `WHATSAPP_AI_BUDGET_MS` | `30000` | Longest wait for the AI before answering from live stock. |
+| `WHATSAPP_AI_BUDGET_MS` | `20000` | Longest wait for the AI before answering from live stock. |
+| `AI_HEDGE_MS` | `6000` | After this long without an answer, the next AI is asked as well (`0` = one at a time). |
+| `AI_TIMEOUT_MS` | `15000` | Longest a single AI call may take. |
 | `KAPSO_BASE_URL` | `https://api.kapso.ai` | Kapso API address. |
+| `LEARN_EVERY_MS` | `300000` | How often the bot studies a few finished chats (minimum 1 minute). |
+| `LEARN_BATCH` | `2` | Chats studied per step (1 to 5). |
+| `BOT_PUBLIC_URL` | webhook address | Public address the admin panel uses to reach the bot. |
 
 Chats are stored in the SQLite file and contain customer data. Restrict access to the disk and backups. Messages are sent to the configured AI providers to produce replies.

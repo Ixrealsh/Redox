@@ -118,6 +118,8 @@ const adminOrderBaseSchema = z.object({
     'Enter a valid Ghanaian phone number.'
   ).optional().default(''),
   sendSmsNow: z.boolean().optional(),
+  /** Collection at the shop's own store (deliveryMode "pickup"): the store's address goes on the order. */
+  storePickup: z.boolean().optional(),
   customerEmail: z.union([z.string().trim().email().max(255), z.literal('')]).optional().default(''),
   shippingAddress: z.string().trim().max(500).optional().default(''),
   shippingCity: z.string().trim().max(255).optional().default(''),

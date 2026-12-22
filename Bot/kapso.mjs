@@ -1,8 +1,8 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { customerReply } from './whatsapp.mjs';
+import { customerReply, PAYMENT_THANKS } from './whatsapp.mjs';
 import { KapsoError, markRead as kapsoMarkRead, phoneNumberIds, plainText, sendMessage, splitText } from './kapso-api.mjs';
 import { describeError } from './errors.mjs';
 import { humanize, DEFAULT_AWAY } from './voice.mjs';
@@ -67,8 +67,21 @@ const ALERT_HEAD = {
   off: '💬 New WhatsApp message (the WhatsApp bot is OFF)',
   failed: '⚠️ A WhatsApp reply was not delivered',
   ai: '⚠️ AI unavailable, the customer got a fallback answer',
+  payment: '💰 PAYMENT TO CHECK: the customer says they have paid',
+  order_auto: '🛒 NEW ORDER: payment details sent, waiting for the customer to pay',
 };
-const ATTENTION_KINDS = new Set(['human', 'attention', 'order', 'unsupported']);
+const ATTENTION_KINDS = new Set(['human', 'attention', 'order', 'unsupported', 'payment']);
+// How each kind shows in the admin panel's inbox.
+const INBOX_TITLE = {
+  human: 'Wants to talk to a person',
+  attention: 'Needs your attention',
+  unsupported: 'The bot could not handle this',
+  order: 'New order: give the go-ahead',
+  order_auto: 'New order: waiting for payment',
+  payment: 'Says they have paid',
+  off: 'Message while the bot is off',
+};
+const PANEL_HINT = { order: 'Give the go-ahead in the admin panel: Bot → Inbox.', order_auto: 'Confirm the payment in the admin panel (Bot → Inbox) to create the order.', payment: 'Check your MoMo or bank, then confirm it in the admin panel (Bot → Inbox) to create the order.' };
 
 export function alertText(kind, phone, s = {}, detail = '') {
   const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
@@ -77,7 +90,8 @@ export function alertText(kind, phone, s = {}, detail = '') {
     `${ALERT_HEAD[kind] || ALERT_HEAD.human}\nWhatsApp ${who}`,
     detail,
     recent.length ? 'Recent:\n' + recent.join('\n') : '',
-    kind === 'order' ? `Open it with /wa ${phone}, then /draft to prepare the order.` : '',
+    PANEL_HINT[kind] || '',
+    kind === 'order' ? `Or open it here with /wa ${phone}, then /draft to prepare the order.` : '',
     s.questionId && ATTENTION_KINDS.has(kind) ? `Training question #${s.questionId}: your reply can be saved so the bot answers it next time.` : '',
     `Reply to this message to answer on WhatsApp. /wabot ${phone} hands the chat back to the bot.`,
   ].filter(Boolean).join('\n\n');
@@ -89,7 +103,7 @@ export function openKapso(config, env = process.env, {
   markRead = (vars, phoneNumberId, messageId) => kapsoMarkRead(vars, phoneNumberId, messageId),
   notify = async () => {},
   now = Date.now,
-  debounceMs = Number(env.KAPSO_DEBOUNCE_MS ?? 1500),
+  debounceMs = Number(env.KAPSO_DEBOUNCE_MS ?? 1000),
   brain,
   summarize = summarizeChat,
   reminders = true,
@@ -139,6 +153,19 @@ export function openKapso(config, env = process.env, {
   };
   const running = new Map();
   let stopped = false;
+  let lastArrival = 0;
+
+  // The admin panel's inbox. A database hiccup never blocks a customer's reply.
+  async function record(kind, phone, s, { stage = '', data, detail } = {}) {
+    if (!brain?.inboxOpen) return null;
+    try {
+      const note = s.attentionNote ? String(s.attentionNote).split('\n')[0] : '';
+      return await brain.inboxOpen({ kind: kind === 'order_auto' ? 'order' : kind, phone, name: s.name, stage,
+        title: kind === 'attention' && note ? note : INBOX_TITLE[kind] || INBOX_TITLE.human,
+        detail: detail ?? [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'), history: s.history,
+        data: data ?? (kind === 'order' || kind === 'order_auto' ? s.orderData || {} : {}) });
+    } catch (error) { console.warn('[brain] could not add to the admin inbox:', describeError(error)); return null; }
+  }
 
   async function alert(kind, phone, s, detail) {
     try { await notify({ kind, phone, questionId: ATTENTION_KINDS.has(kind) || kind === 'reminder' ? s.questionId : undefined, text: alertText(kind, phone, s, detail) }); }
@@ -204,6 +231,8 @@ export function openKapso(config, env = process.env, {
       const text = live.map(j => j.text).filter(Boolean).join('\n');
       const media = live.findLast(j => j.extra.media && !j.text)?.extra.media;
       const resume = live.some(j => RESUME.test(j.text || ''));
+      // Picks up what the team changed in the admin panel (one tiny read, at most every 30 s).
+      if (brain?.maybeReload) await brain.maybeReload().catch(error => console.warn('[brain] reload check failed:', describeError(error)));
       const settings = brain ? brain.settings() : {};
       if (s.paused && s.pausedAt && now() - s.pausedAt > handback) { s.paused = false; delete s.pauseReason; delete s.staffReplied; delete s.reminded; delete s.attentionNote; delete s.questionId; }
       // The team switched WhatsApp off: every message goes to them; the customer hears from us once.
@@ -214,6 +243,7 @@ export function openKapso(config, env = process.env, {
         save(k, s);
         for (const j of live) setState(j.id, 'paused');
         await alert('off', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
+        await record('off', from, s, { detail: turns.map(t => t.content).join('\n').slice(0, 1500) });
         if (away && !stopped) {
           try { await deliver(pid, from, settings.away || DEFAULT_AWAY); } catch (error) { console.warn('[whatsapp] away message to', maskPhone(from), 'failed:', describeError(error)); }
         }
@@ -224,6 +254,7 @@ export function openKapso(config, env = process.env, {
         save(k, s);
         for (const j of live) setState(j.id, 'paused');
         await alert('message', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
+        if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
         continue;
       }
       const lastWamid = live.findLast(j => j.wamid)?.wamid;
@@ -237,7 +268,9 @@ export function openKapso(config, env = process.env, {
         for (const f of ['pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f];
         reply = 'I’m back. How can I help?';
       } else if (!text && media) {
-        reply = mediaReply(media);
+        // A photo while we wait for their payment is almost always the payment screenshot.
+        if (s.awaitingPayment && media === 'photo') { reply = PAYMENT_THANKS; (s.events ||= []).push({ kind: 'payment', detail: 'Sent a photo (payment screenshot?). Open WhatsApp to see it.' }); }
+        else reply = mediaReply(media);
       } else if (text) {
         // Long-term memory for this customer. A database hiccup never blocks the reply.
         let memory;
@@ -292,10 +325,39 @@ export function openKapso(config, env = process.env, {
         console.warn('[whatsapp] reply to', maskPhone(from), 'failed:', describeError(error));
         await alert('failed', from, c, error.message);
       }
-      if (handoff) await alert(s.pauseReason || 'human', from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+      if (handoff) {
+        await alert(s.pauseReason || 'human', from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+        await record(s.pauseReason || 'human', from, s, { stage: s.pauseReason === 'order' ? 'review' : '' });
+      }
+      if (s.events?.length) await runEvents(k, from);
       if (degraded) {
         const last = getMeta('lastAiAlert') || 0;
         if (now() - last > 30 * 60000) { setMeta('lastAiAlert', now()); await alert('ai', from, s, typeof degraded === 'object' ? describeError(degraded) : ''); }
+      }
+    }
+  }
+
+  // Things the reply started that the team must know about: an order waiting for
+  // payment (automatic mode) or a customer saying they have paid.
+  async function runEvents(k, from) {
+    const s = load(k);
+    const events = s.events || [];
+    delete s.events;
+    save(k, s);
+    for (const event of events) {
+      if (event.kind === 'order') {
+        const item = await record('order_auto', from, s, { stage: 'awaiting_payment' });
+        if (item) { const c = load(k); c.awaitingPayment = item.id; save(k, c); }
+        await alert('order_auto', from, s, s.orderSummary || '');
+      } else if (event.kind === 'payment') {
+        const id = s.awaitingPayment;
+        if (id && brain?.inboxUpdate) {
+          try {
+            const item = await brain.inboxGet(id);
+            if (item) await brain.inboxUpdate(id, { status: 'open', stage: 'payment_claimed', history: s.history, unread: (item.unread || 0) + 1, data: { paymentClaimedAt: now(), paymentNote: event.detail || '' } });
+          } catch (error) { console.warn('[brain] inbox update failed:', describeError(error)); }
+        }
+        await alert('payment', from, s, [event.detail, s.orderSummary].filter(Boolean).join('\n\n'));
       }
     }
   }
@@ -372,7 +434,7 @@ export function openKapso(config, env = process.env, {
     if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo').changes) return;
     const s = load(k);
     const content = m.text?.body || m.kapso?.content;
-    if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content) }].slice(-30);
+    if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content), staff: true }].slice(-30);
     Object.assign(s, { paused: true, pausedAt: s.paused ? s.pausedAt : now(), pauseReason: s.paused ? s.pauseReason : 'staff', takeoverAt: Date.now(), staffReplied: true });
     save(k, s);
   }
@@ -403,7 +465,7 @@ export function openKapso(config, env = process.env, {
     const k = key(pid, from);
     const inserted = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state,wamid,extra,arrived) VALUES (?,?,?,?,?,?,?,?)')
       .run(k + ':' + m.id, k, stamp, (content.text || '').slice(0, 4096), 'queued', String(m.id), JSON.stringify(extra), Date.now());
-    if (inserted.changes) schedule(k);
+    if (inserted.changes) { lastArrival = now(); schedule(k); }
   }
 
   function accept(raw, headers) {
@@ -428,6 +490,7 @@ export function openKapso(config, env = process.env, {
     db.prepare('DELETE FROM inbox WHERE stamp <= ?').run(now() - 2 * DAY);
     db.prepare('DELETE FROM outbox WHERE stamp <= ?').run(now() - 2 * DAY);
     db.prepare('DELETE FROM chats WHERE updated <= ?').run(now() - memory);
+    db.prepare("DELETE FROM meta WHERE key LIKE 'learned:%' AND substr(key, 9) NOT IN (SELECT sender FROM chats)").run();
     return 200;
   }
 
@@ -460,12 +523,68 @@ export function openKapso(config, env = process.env, {
     }
     await deliver(found.pid, phone, String(text));
     const c = load(found.k);
-    c.history = [...(c.history || []), { role: 'assistant', content: String(text) }].slice(-30);
+    c.history = [...(c.history || []), { role: 'assistant', content: String(text), staff: true }].slice(-30);
     if (pause) Object.assign(c, { paused: true, pausedAt: c.pausedAt || now(), pauseReason: c.pauseReason || 'staff' });
     c.staffReplied = true;
     delete c.needsReview;
     save(found.k, c);
     return found.pid;
+  }
+
+  // ── Learning from finished chats, a few at a time ─────────────────────────
+  // Each chat keeps a bookmark (the last turn studied), so a chat is never read
+  // twice and the learner picks up exactly where it stopped, even after a restart.
+  const turnId = m => createHash('sha1').update(m.role + '\u0000' + m.content).digest('hex').slice(0, 16);
+  // Older chats have no staff marks: replies after a hand-off, until the bot is back, were the team's.
+  const HANDED_OFF = /connected you to an admin|with our team (?:now|for a quick check)|an admin will|team will (?:confirm|attend)/i;
+  function labelTurns(history) {
+    let team = false;
+    return history.map(m => {
+      if (m.role === 'user') return { who: 'CUSTOMER', content: m.content };
+      if (m.staff) return { who: 'SHOP', content: m.content };
+      const who = team && !/^I’m back/.test(m.content) ? 'SHOP' : 'BOT';
+      if (HANDED_OFF.test(m.content)) team = true;
+      if (/^I’m back/.test(m.content)) team = false;
+      return { who, content: m.content };
+    });
+  }
+  /** Settled chats with turns not yet studied, those with the team's own answers first. */
+  function studyQueue(limit = 2, { quietMs = 10 * 60000 } = {}) {
+    const rows = db.prepare('SELECT sender, data, updated FROM chats WHERE updated > ? AND updated < ? ORDER BY updated ASC LIMIT 200').all(now() - memory, now() - quietMs);
+    const out = [];
+    for (const row of rows) {
+      if (!ids.includes(parts(row.sender)[0])) continue;
+      const history = JSON.parse(row.data).history || [];
+      const mark = getMeta('learned:' + row.sender);
+      let from = 0;
+      if (mark?.last) { const at = history.findLastIndex(m => turnId(m) === mark.last); if (at >= 0) from = at + 1; }
+      const fresh = history.slice(from);
+      if (fresh.length < 2) continue;
+      const turns = labelTurns(history).slice(from);
+      const shop = turns.filter(t => t.who === 'SHOP').length;
+      out.push({ chat: row.sender, phone: parts(row.sender)[1], turns, shop, last: turnId(history.at(-1)) });
+    }
+    return out.sort((a, b) => b.shop - a.shop).slice(0, limit);
+  }
+  const markStudied = (chat, last) => setMeta('learned:' + chat, { last, at: now() });
+  const activity = () => ({ busy: running.size > 0, lastArrival, queued: db.prepare("SELECT COUNT(*) n FROM inbox WHERE state='queued'").get().n });
+
+  // Session changes the admin panel may make: the order now waiting for payment, or a finished basket.
+  function update(phone, patch = {}) {
+    const found = find(onlyDigits(phone));
+    if (!found) return false;
+    const s = load(found.k);
+    if ('awaitingPayment' in patch) {
+      const id = Number(patch.awaitingPayment);
+      if (Number.isSafeInteger(id) && id > 0) s.awaitingPayment = id;
+      else { delete s.awaitingPayment; delete s.paymentClaimedAt; }
+    }
+    if (patch.clearBasket === true) {
+      if (s.draft) delete s.draft.items;
+      for (const f of ['orderData', 'orderSummary', 'review', 'ordering', 'fulfilment']) delete s[f];
+    }
+    save(found.k, s);
+    return true;
   }
 
   function setPaused(phone, paused) {
@@ -492,6 +611,7 @@ export function openKapso(config, env = process.env, {
     remind,
     resume: phone => setPaused(phone, false),
     pause: phone => setPaused(phone, true),
+    update, studyQueue, markStudied, activity,
     status: () => ({
       numbers: ids, testSenders: allow.map(maskPhone),
       lastWebhook: getMeta('lastWebhook'), lastSendError: getMeta('lastSendError'),

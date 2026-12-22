@@ -323,6 +323,28 @@ test('rate limit switches Gemini keys, then network failure uses only ModelFlare
   assert.equal(JSON.parse(reply).reply, 'Hi');
 });
 
+test('a slow AI gets company: the next one answers first and the slow one is cut off', async () => {
+  const env = { AI_PROVIDER: 'gemini', AI_MODEL: 'gemini-4-hydrogen', GEMINI_API_KEY: 'slow', MODELFLARE_API_KEY: 'fast', AI_HEDGE_MS: '30' };
+  let slowAborted = false;
+  const started = Date.now();
+  const reply = await generateReply({ env, systemPrompt: 'JSON', message: 'Hi', fetchImpl: (url, options) => {
+    if (options.headers['x-goog-api-key'] === 'slow') return new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => { slowAborted = true; reject(options.signal.reason); });
+    });
+    return Promise.resolve(Response.json({ choices: [{ message: { content: '{"action":"reply","reply":"Fast hello"}' } }] }));
+  } });
+  assert.equal(JSON.parse(reply).reply, 'Fast hello');
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(slowAborted, true);
+  // The slow provider was stopped by us, not broken: it keeps its place next time.
+  const order = [];
+  await generateReply({ env: { ...env, AI_HEDGE_MS: '0' }, message: 'Hi', fetchImpl: async (_url, options) => {
+    order.push(options.headers['x-goog-api-key'] || 'modelflare');
+    return Response.json({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] });
+  } });
+  assert.equal(order[0], 'slow');
+});
+
 test('unmapped old text starts isolated context and links later replies', async () => {
   const t = setup();
   await t.message('Different customer');

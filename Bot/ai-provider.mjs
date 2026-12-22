@@ -29,11 +29,23 @@ export function aiStatus(env = process.env) {
   }).join('\n');
 }
 
-async function generateAttempt({ message, history = [], storeContext, systemPrompt, fetchImpl = fetch, lenient = false, maxTokens = 1200 }, {provider, model, key}) {
-  history = history.slice(-30);
+/** Longest one AI call may take before the next provider gets its turn. */
+const attemptTimeoutMs = env => Math.max(3000, Number(env.AI_TIMEOUT_MS) || 15000);
+/** How long the first provider has alone before the next one is asked as well (0 = one at a time). */
+const hedgeDelayMs = env => (env.AI_HEDGE_MS === undefined || env.AI_HEDGE_MS === '' ? 6000 : Math.max(0, Number(env.AI_HEDGE_MS) || 0));
+
+async function generateAttempt({ message, history = [], storeContext, systemPrompt, fetchImpl = fetch, lenient = false, maxTokens = 1200, abort, timeoutMs = 15000, format = 'action' }, {provider, model, key}) {
+  // Only role and text go to a provider; chats carry extra markers (such as staff) for the bot itself.
+  history = history.slice(-30).map(({ role, content }) => ({ role, content }));
+  // format 'json': the caller's own JSON shape (the learner), not a chat action.
+  const dataMode = format === 'json';
+  const jsonMode = Boolean(systemPrompt);
   // Weak models follow what they read last, and the store data is long: restate the format at the end.
-  const system = `${systemPrompt || SYSTEM_PROMPT}${JSON.stringify(storeContext)}${systemPrompt ? '\n\nOUTPUT FORMAT: exactly one JSON object and nothing else, for example {"action":"reply","reply":"..."}' : ''}`;
-  const timeout = AbortSignal.timeout(35000);
+  const system = dataMode
+    ? `${systemPrompt}${storeContext ? '\n' + JSON.stringify(storeContext) : ''}`
+    : `${systemPrompt || SYSTEM_PROMPT}${JSON.stringify(storeContext)}${systemPrompt ? '\n\nOUTPUT FORMAT: exactly one JSON object and nothing else, for example {"action":"reply","reply":"..."}' : ''}`;
+  // Cut off a hung provider, or one whose answer is no longer needed because another won.
+  const timeout = abort ? AbortSignal.any([AbortSignal.timeout(timeoutMs), abort]) : AbortSignal.timeout(timeoutMs);
   let response;
   let reply;
 
@@ -43,7 +55,7 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
       body: JSON.stringify({ model, max_completion_tokens: maxTokens,
         messages: [{role: 'system', content: system}, ...history, {role: 'user', content: message}],
-        ...(systemPrompt ? { response_format: { type: 'json_object' } } : {}) })
+        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}) })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw providerError(response, data, 'ModelFlare');
@@ -66,7 +78,7 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [...history, { role: 'user', content: message }].map(item => ({ role: item.role === 'assistant' ? 'model' : 'user', parts: [{ text: typeof item.content === 'string' ? item.content : item.content.map(part => part.text || '').join('') }] })),
-        generationConfig: { maxOutputTokens: 2200, ...(['gemini-4-hydrogen', 'gemini-3.8-flash'].includes(model) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}), ...(model === 'gemini-3.1-flash-lite' ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}), temperature: 0.2, ...(systemPrompt ? { responseMimeType: 'application/json' } : {}) },
+        generationConfig: { maxOutputTokens: 2200, ...(['gemini-4-hydrogen', 'gemini-3.8-flash'].includes(model) ? { thinkingConfig: { thinkingLevel: 'low' } } : {}), ...(model === 'gemini-3.1-flash-lite' ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}), temperature: 0.2, ...(jsonMode ? { responseMimeType: 'application/json' } : {}) },
       }),
     });
     const data = await response.json().catch(() => ({}));
@@ -76,6 +88,11 @@ async function generateAttempt({ message, history = [], storeContext, systemProm
   }
   const cleaned = String(reply || '').trim();
   if (!cleaned) throw new BotError('AI_EMPTY', 'The AI returned no reply. Your details are kept. Send /retry.');
+  if (dataMode) {
+    const body = cleaned.replace(/^```(?:json)?\s*|\s*```$/g, '');
+    try { return JSON.stringify(JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1))); }
+    catch { throw new BotError('AI_JSON', 'The AI returned unreadable data.'); }
+  }
   if (systemPrompt) {
     // Small models wrap JSON in prose or fences, or rename keys. Repair that
     // here so only genuinely unusable output costs a retry.
@@ -113,26 +130,68 @@ export async function generateReply(args) {
   const states = env === process.env ? lastResults : new Map();
   const failed = route => states.has(route.label) && states.get(route.label) !== 'OK';
   configured.sort((a, b) => Number(failed(a)) - Number(failed(b)));
-  for (const route of configured) {
+  const winner = new AbortController();
+  const timeoutMs = attemptTimeoutMs(env);
+
+  // One provider, with one retry for a malformed reply. Resolves with the reply, or with null once it gave up.
+  async function tryRoute(route) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const input = attempt && args.systemPrompt ? {
           ...args, lenient: true, systemPrompt: 'Respond with exactly one JSON action. No commentary or code fences.\n' + args.systemPrompt
         } : args;
-        const reply = await generateAttempt(input, route);
+        const reply = await generateAttempt({ ...input, abort: winner.signal, timeoutMs }, route);
         states.set(route.label, 'OK');
         return reply;
       } catch (error) {
+        // Stopped because another provider already answered: not this provider's fault.
+        if (winner.signal.aborted) return null;
         const code = error.name === 'TimeoutError' ? 'TIMEOUT' : error.code || 'CONNECTION';
         states.set(route.label, code);
         console.warn('[AI]', route.label, code, code === 'CONNECTION' ? describeError(error) : '');
         if (!attempt && (['AI_JSON', 'AI_EMPTY', 'AI_TRUNCATED'].includes(code)
             || (configured.length === 1 && code === 'AI_UNAVAILABLE'))) continue;
         failures.push({ label: route.label, error, code });
-        break;
+        return null;
       }
     }
+    return null;
   }
+
+  // Providers go in order. A failure moves straight to the next one; a slow
+  // provider gets company after the hedge delay, and the first good answer wins.
+  const hedgeMs = hedgeDelayMs(env);
+  const answer = await new Promise(resolve => {
+    const queue = [...configured];
+    let running = 0;
+    let settled = false;
+    let timer;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (value !== null) winner.abort();
+      resolve(value);
+    };
+    const launch = () => {
+      const route = queue.shift();
+      if (!route) return false;
+      running++;
+      tryRoute(route).then(reply => {
+        running--;
+        if (reply !== null) return finish(reply);
+        if (!settled && !launch() && running === 0) finish(null);
+      });
+      return true;
+    };
+    const hedge = () => {
+      if (settled || !launch()) return;
+      timer = setTimeout(hedge, hedgeMs);
+    };
+    launch();
+    if (hedgeMs > 0 && queue.length) timer = setTimeout(hedge, hedgeMs);
+  });
+  if (answer !== null) return answer;
   if (failures.length === 1) throw failures[0].error;
   const reasons = new Set(failures.map(f => ({
     AI_ACCESS: 'model access denied', AI_AUTH: 'access denied', AI_DAILY_QUOTA: 'daily quota used',

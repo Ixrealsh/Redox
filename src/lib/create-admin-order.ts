@@ -84,7 +84,10 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
 
     const draft = pricing.draft;
     const delivery: ServerDeliveryQuote = input.deliveryMode === 'pickup'
-      ? { method: 'none', fee: 0, shippingCity: input.shippingCity }
+      ? (input.storePickup
+          // Collected later at the store (e.g. a WhatsApp order): tracked as store pickup.
+          ? await quoteDeliveryForCheckout({ ...input, storePickup: true }, await getDeliverySettings())
+          : { method: 'none', fee: 0, shippingCity: input.shippingCity })
       : await quoteDeliveryForCheckout({
           ...input,
           outsideAccraStation: input.deliveryMode === 'outside-accra'
@@ -154,7 +157,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
         customerName: input.customerName || 'Walk-in customer',
         customerPhone: input.customerPhone,
         customerEmail: input.customerEmail,
-        shippingAddress: input.shippingAddress,
+        shippingAddress: delivery.shippingAddress || input.shippingAddress,
         shippingCity: delivery.shippingCity,
         deliveryMethod: delivery.method,
         deliveryFee: delivery.fee,

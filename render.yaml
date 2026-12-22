@@ -51,7 +51,7 @@ services:
       - key: AI_PROVIDER
         value: gemini
       - key: AI_MODEL
-        value: gemini-3.8-flash
+        value: gemini-4-hydrogen
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_BACKUP_API_KEY
@@ -60,7 +60,5 @@ services:
         value: deepseek-v4.1-flash
       - key: MODELFLARE_API_KEY
         sync: false
-      - key: AI_PREFERRED
-        value: modelflare
       - key: AI_BACKUP_MODEL
         value: gemini-4-hydrogen
