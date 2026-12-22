@@ -95,7 +95,13 @@ export async function connect(env = process.env) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
   return {
     kind: 'sqlite', label: 'Local file (' + (file === ':memory:' ? 'memory' : file) + ')',
-    query: async (text, params = []) => db.prepare(text.replace(/\$(\d+)/g, '?$1')).all(...params).map(row => ({ ...row })),
+    query: async (text, params = []) => {
+      // Postgres numbers its placeholders ($1, $2…, reused freely). Node 22's SQLite binds only plain ?,
+      // so each $n becomes ? with its value in the same order.
+      const values = [];
+      const statement = db.prepare(text.replace(/\$(\d+)/g, (_, n) => { values.push(params[Number(n) - 1]); return '?'; }));
+      return statement.all(...values).map(row => ({ ...row }));
+    },
     close: async () => db.close(),
   };
 }
