@@ -1,0 +1,28 @@
+# The bot on this computer, in Docker: docker compose up -d --build
+# Fill in .env first (copy .env.example). It won't start without STORE_URL and a STORE_INTEGRATION_SECRET
+# of 32+ characters; with BOT_ENABLED=false it starts paused and only answers /health.
+# Inside Docker, localhost is the container itself: to reach the real store, STORE_URL must be the public https site.
+# Render still deploys it from render.yaml; this file is for running it locally the same way every time.
+name: redox-bot
+
+services:
+  bot:
+    build: .
+    image: redox-bot
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3200"
+      BOT_STATE_FILE: /app/data/telegram-state.json
+      KAPSO_STATE_FILE: /app/data/whatsapp.sqlite
+      BRAIN_STATE_FILE: /app/data/brain.sqlite
+    # 3300 on this computer, because Merit's website uses 3200 when it runs.
+    ports: ["127.0.0.1:3300:3200"]
+    # Conversations, pending orders and memory live here and survive restarts and rebuilds.
+    volumes: ["data:/app/data"]
+
+volumes:
+  data:
