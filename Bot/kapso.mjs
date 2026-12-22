@@ -10,6 +10,8 @@ import { summarizeChat } from './assistant.mjs';
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
+// A WhatsApp Business app message this soon after the customer's is the app's automatic reply, not a person.
+const AUTO_REPLY_MS = 8000;
 const RECEIVED = 'whatsapp.message.received';
 const SENT = 'whatsapp.message.sent';
 const FAILED = 'whatsapp.message.failed';
@@ -421,16 +423,39 @@ export function openKapso(config, env = process.env, {
     return timingSafeEqual(Buffer.from(sig, 'hex'), createHmac('sha256', secret).update(raw).digest());
   }
 
+  // The WhatsApp Business app sends its own automatic messages (greeting, away message) from the
+  // shop's number, and they look exactly like a person replying on the phone. Two signs give them
+  // away: they leave within seconds of the customer's message, and the same longer text goes to
+  // every customer. Neither means the staff took the chat over.
+  function repeatedAppText(to, m) {
+    const text = String(m.text?.body || m.kapso?.content || '').trim();
+    if (text.length < 40) return false;
+    const id = 'apptext:' + createHash('sha1').update(text).digest('hex').slice(0, 20);
+    const seen = getMeta(id);
+    setMeta(id, { to: seen?.to || to, at: now() });
+    return !!seen && seen.to !== to;
+  }
+  function automaticAppMessage(k, to, m) {
+    const sent = Number(m.timestamp) * 1000;
+    const lastIn = db.prepare("SELECT MAX(stamp) AS at FROM inbox WHERE sender=? AND state NOT IN ('echo','failure')").get(k)?.at;
+    const quick = Number.isFinite(lastIn) && sent >= lastIn && sent - lastIn <= AUTO_REPLY_MS;
+    const repeated = repeatedAppText(to, m);
+    return quick || repeated;
+  }
+
   function handleSent(pid, m, item) {
     if (m.kapso?.direction && m.kapso.direction !== 'outbound') return;
     if (ours(m.id)) return;
     const origin = String(m.kapso?.origin || '');
+    const to = onlyDigits(m.to || item.conversation?.phone_number);
+    // Chats copied in when the number was connected: only learn the shop's standard texts from them.
+    if (origin === 'history_sync') { if (digits.test(to)) repeatedAppText(to, m); return; }
     // Only a clearly human origin pauses the bot; API sends (this bot, scripts) never do.
     const human = origin === 'business_app' || (/inbox|dashboard|manual|human|agent|app/i.test(origin) && !/cloud_api|^api$/i.test(origin));
     if (!human) return;
-    const to = onlyDigits(m.to || item.conversation?.phone_number);
     if (!digits.test(to) || !allowed(to)) return;
     const k = key(pid, to);
+    if (origin === 'business_app' && automaticAppMessage(k, to, m)) return;
     if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo').changes) return;
     const s = load(k);
     const content = m.text?.body || m.kapso?.content;
@@ -491,6 +516,7 @@ export function openKapso(config, env = process.env, {
     db.prepare('DELETE FROM outbox WHERE stamp <= ?').run(now() - 2 * DAY);
     db.prepare('DELETE FROM chats WHERE updated <= ?').run(now() - memory);
     db.prepare("DELETE FROM meta WHERE key LIKE 'learned:%' AND substr(key, 9) NOT IN (SELECT sender FROM chats)").run();
+    db.prepare("DELETE FROM meta WHERE key LIKE 'apptext:%' AND json_extract(value, '$.at') <= ?").run(now() - 30 * DAY);
     return 200;
   }
 

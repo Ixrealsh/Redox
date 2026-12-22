@@ -166,4 +166,6 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `LEARN_BATCH` | `2` | Chats studied per step (1 to 5). |
 | `BOT_PUBLIC_URL` | webhook address | Public address the admin panel uses to reach the bot. |
 
+**The shop phone keeps WhatsApp Business too.** When the number is connected as a WhatsApp Business App number, staff can still answer from the phone. A reply typed on the phone hands that chat to the staff until `KAPSO_HANDOFF_HOURS` pass, or until **Done, bot takes over** in the admin panel. The app's own automatic messages (greeting, away message) never do: a message that leaves within 8 seconds of the customer's, or the same longer text the app already sent to another customer, is treated as automatic. Turn the greeting and away messages off in the app anyway (Business tools), because the bot greets customers itself.
+
 Chats are stored in the SQLite file and contain customer data. Restrict access to the disk and backups. Messages are sent to the configured AI providers to produce replies.

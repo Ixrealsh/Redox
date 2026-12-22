@@ -95,7 +95,7 @@ test('failed deliveries are flagged and reported; our own sent echoes never paus
   assert.equal(t.alerts.at(-1).kind, 'failed');
   assert.match(t.alerts.at(-1).text, /24-hour/);
   assert.ok(t.bot.status().lastSendError);
-  post(t.bot, { ...ownEcho, message: { ...ownEcho.message, id: 'wamid.phone', kapso: { direction: 'outbound', origin: 'business_app' } } }, 'sent');
+  post(t.bot, { ...ownEcho, message: { ...ownEcho.message, id: 'wamid.phone', timestamp: ownEcho.message.timestamp + 60, kapso: { direction: 'outbound', origin: 'business_app' } } }, 'sent');
   assert.equal(t.bot.chat(from).paused, true);
   await t.bot.close();
 });

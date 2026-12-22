@@ -46,7 +46,8 @@ test('app replies take over even during a lookup, no echo loop, resume works', a
   post(bot,event('a'));
   await Promise.resolve();
   const outbound=event('b');
-  Object.assign(outbound.message,{to:from,kapso:{direction:'outbound',origin:'business_app'}});
+  // A person on the phone takes a little while to answer.
+  Object.assign(outbound.message,{to:from,timestamp:outbound.message.timestamp+60,kapso:{direction:'outbound',origin:'business_app'}});
   post(bot,outbound,'sent');
   await bot.idle();
   post(bot,event('c'));
@@ -55,6 +56,29 @@ test('app replies take over even during a lookup, no echo loop, resume works', a
   post(bot,event('d','resume'));
   await bot.idle();
   assert.equal(sent.length,1);
+  await bot.close();
+});
+test('the WhatsApp Business app greeting and away message never hand the chat to staff', async()=>{
+  const {bot,sent}=setup();
+  const greeting='Hello and welcome to REDOX DESIGNX! Our shop is open Monday to Saturday, 9am to 7pm.';
+  const appMessage=(id,to,text,seconds)=>({phone_number_id:env.KAPSO_PHONE_NUMBER_ID,message:{id,to,timestamp:Math.floor(now/1000)+seconds,type:'text',text:{body:text},kapso:{direction:'outbound',origin:'business_app'}}});
+  // The app greets a new customer a second after their first message.
+  post(bot,event('g1','Hello'));
+  post(bot,appMessage('app1',from,greeting,1),'sent');
+  await bot.idle();
+  assert.equal(bot.chat(from).paused,undefined);
+  post(bot,event('g2','what do you have in stock?'));
+  await bot.idle();
+  assert.equal(sent.length,2);
+  // The same greeting reaches another customer late (the phone was offline): still not a person.
+  const other='233240000009';
+  post(bot,event('o1','Hi',other));
+  await bot.idle();
+  post(bot,appMessage('app2',other,greeting,120),'sent');
+  assert.equal(bot.chat(other).paused,undefined);
+  // A real reply from the phone, a minute later, still hands the chat to the staff.
+  post(bot,appMessage('app3',from,'Yes, the rider just left',60),'sent');
+  assert.equal(bot.chat(from).paused,true);
   await bot.close();
 });
 test('sessions and duplicate detection persist across restarts',async()=>{
