@@ -146,8 +146,10 @@ export function BotSettingsSection({ data, act, busy }: { data: BotData; act: Bo
             <>
               <dt>WhatsApp</dt>
               <dd>{bot.whatsapp.enabled ? `${bot.whatsapp.numbers || 0} ${bot.whatsapp.numbers === 1 ? 'number' : 'numbers'} · ${bot.whatsapp.chats ?? 0} chats remembered` : 'Switched off on this bot'}</dd>
-              {bot.whatsapp.enabled && <><dt>Last message in</dt><dd>{ago(bot.whatsapp.lastWebhook)}</dd></>}
-              {bot.whatsapp.lastSendError && <><dt>Last send problem</dt><dd>{bot.whatsapp.lastSendError}</dd></>}
+              {bot.whatsapp.enabled && <><dt>Last WhatsApp activity</dt><dd>{ago(bot.whatsapp.lastWebhook ? bot.whatsapp.lastWebhook.at : undefined)}</dd></>}
+              {bot.whatsapp.lastSendError && bot.whatsapp.lastSendError.error && (
+                <><dt>Last send problem</dt><dd>{bot.whatsapp.lastSendError.error} ({ago(bot.whatsapp.lastSendError.at)})</dd></>
+              )}
               {bot.brain && <><dt>Customers (30 days)</dt><dd>{bot.brain.customers30d ?? 0}</dd></>}
               {bot.ai.length > 0 && (
                 <>

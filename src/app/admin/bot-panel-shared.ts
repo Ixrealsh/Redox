@@ -5,7 +5,15 @@ import type { BusinessFacts } from '@/lib/bot-messages';
 export type BotStatus =
   | {
       online: true;
-      whatsapp: { enabled: boolean; numbers?: number; lastWebhook?: number; lastSendError?: string; queued?: number; chats?: number };
+      whatsapp: {
+        enabled: boolean;
+        numbers?: number;
+        /** As the bot stores them: when and what, or empty when nothing happened yet. */
+        lastWebhook?: { at?: number; event?: string } | '' | null;
+        lastSendError?: { at?: number; to?: string; error?: string } | '' | null;
+        queued?: number;
+        chats?: number;
+      };
       brain: { store?: string; knowledge?: number; openQuestions?: number; customers30d?: number; openInbox?: number } | null;
       ai: string[];
     }
