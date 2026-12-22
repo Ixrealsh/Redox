@@ -186,7 +186,7 @@ test('rebuildHistory keeps the bot\'s own buttons and caps long chats', () => {
   assert.equal(turns.length, 20);
   assert.equal(turns.at(-1).content, 'msg 0');
   assert.deepEqual(rebuildHistory([{ id: 'b', type: 'interactive', interactive: { type: 'button', body: { text: 'Pick one' } }, timestamp: '5', kapso: { direction: 'outbound', origin: 'cloud_api' } }]),
-    [{ role: 'assistant', content: 'Pick one' }]);
+    [{ role: 'assistant', content: 'Pick one', bot: true }]);
 });
 
 test('when the AI fails, the holding reply is marked so the next answer covers the earlier question', async () => {

@@ -177,9 +177,12 @@ test('hand-offs, waiting messages, automatic orders and payment screenshots reac
   let [item] = await brain.inbox('open');
   assert.equal(item.kind, 'human');
   assert.equal(item.name, 'Ama');
+  // The bot keeps answering while the team is on it, and the item shows the whole conversation.
+  script = async ({ session, text }) => customerReply({ session, text, from, config, brain, assistant: async () => ({ reply: 'Yes, I’m here. Our team will be with you shortly.' }) });
   await say('are you there?');
   [item] = await brain.inbox('open');
-  assert.equal(item.history.at(-1).content, 'are you there?');
+  assert.deepEqual(item.history.slice(-2).map(m => m.content), ['are you there?', 'Yes, I’m here. Our team will be with you shortly.']);
+  assert.match(sent.at(-1).text || sent.at(-1), /I’m here/);
   assert.equal(item.unread, 2);
   bot.resume(from);
   await brain.inboxUpdate(item.id, { status: 'done' });

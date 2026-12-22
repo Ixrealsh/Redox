@@ -20,7 +20,7 @@ const sign = raw => createHmac('sha256', env.KAPSO_WEBHOOK_SECRET).update(raw).d
 const post = (bot, body, type = 'received') => { const raw = Buffer.from(JSON.stringify(body)); return bot.accept(raw, { 'x-webhook-event': 'whatsapp.message.' + type, 'x-webhook-signature': sign(raw) }); };
 function setup(options = {}) {
   const sent = [], alerts = [], asked = [];
-  const bot = openKapso(config, env, { now: () => now, debounceMs: 0, markRead: async () => {}, notify: async e => alerts.push(e),
+  const bot = openKapso(config, env, { now: () => now, debounceMs: 0, staffWaitMs: 0, markRead: async () => {}, notify: async e => alerts.push(e),
     answer: async ({ text, session }) => { asked.push(text); return customerReply({ session, text, from, config, assistant: async () => ({ reply: 'AI says hi' }) }); },
     send: async (_, to, msg, pid) => { sent.push({ to, pid, msg }); return 'wamid.out' + sent.length; }, ...options });
   return { bot, sent, alerts, asked };
@@ -46,7 +46,7 @@ test('a burst of quick messages gets one combined answer, on the number it came 
   await t.bot.close();
 });
 
-test('human handoff alerts admins, forwards later messages instead of answering, and hands back', async () => {
+test('human handoff alerts admins, and the bot keeps answering alongside the team', async () => {
   const t = setup();
   post(t.bot, event('1', 'can I talk to a real person'));
   await t.bot.idle();
@@ -57,17 +57,24 @@ test('human handoff alerts admins, forwards later messages instead of answering,
   assert.match(t.alerts[0].text, /Ama Mensah/);
   post(t.bot, event('2', 'hello??'));
   await t.bot.idle();
-  assert.equal(t.sent.length, 1, 'bot stays quiet while staff handle the chat');
-  assert.equal(t.alerts[1].kind, 'message');
-  assert.match(t.alerts[1].text, /hello\?\?/);
+  assert.equal(t.sent.length, 2, 'the bot keeps answering while the team attends');
+  assert.equal(t.sent[1].msg, 'AI says hi');
+  assert.equal(t.alerts.length, 1, 'no extra alert for a message the bot answered');
+  assert.equal(t.bot.chat(from).paused, true, 'the team is still attending (inbox, reminders)');
   await t.bot.sendTo('+' + from, 'Hi Ama, Kofi here.');
-  assert.equal(t.sent.length, 2);
-  assert.equal(t.bot.chat(from).history.at(-1).content, 'Hi Ama, Kofi here.');
-  assert.ok(t.bot.resume(from));
-  post(t.bot, event('3', 'thanks'));
-  await t.bot.idle();
   assert.equal(t.sent.length, 3);
-  assert.match(t.sent[2].msg.text || t.sent[2].msg, /welcome/i);
+  assert.equal(t.bot.chat(from).history.at(-1).content, 'Hi Ama, Kofi here.');
+  // Asking for a person again: told the team has it, and the team is alerted again.
+  post(t.bot, event('3', 'human'));
+  await t.bot.idle();
+  assert.match(t.sent[3].msg.text || t.sent[3].msg, /Our team has this too/);
+  assert.equal(t.alerts.at(-1).kind, 'human');
+  assert.ok(t.bot.resume(from));
+  assert.equal(t.bot.chat(from).paused, false);
+  post(t.bot, event('4', 'thanks'));
+  await t.bot.idle();
+  assert.equal(t.sent.length, 5);
+  assert.match(t.sent[4].msg.text || t.sent[4].msg, /welcome/i);
   await t.bot.close();
 });
 
@@ -96,7 +103,8 @@ test('failed deliveries are flagged and reported; our own sent echoes never paus
   assert.match(t.alerts.at(-1).text, /24-hour/);
   assert.ok(t.bot.status().lastSendError);
   post(t.bot, { ...ownEcho, message: { ...ownEcho.message, id: 'wamid.phone', timestamp: ownEcho.message.timestamp + 60, kapso: { direction: 'outbound', origin: 'business_app' } } }, 'sent');
-  assert.equal(t.bot.chat(from).paused, true);
+  assert.equal(t.bot.chat(from).staffReplied, true, 'a person on the phone is noted');
+  assert.equal(t.bot.chat(from).paused, undefined, 'and never silences the bot');
   await t.bot.close();
 });
 

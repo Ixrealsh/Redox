@@ -57,10 +57,10 @@ Run only one bot that polls Telegram. When Render runs it, test locally with `np
 
 | You do | What happens |
 | --- | --- |
-| Reply to a WhatsApp alert | Your text goes to that customer. The bot stays quiet in that chat. |
+| Reply to a WhatsApp alert | Your text goes to that customer. The bot reads it and keeps answering alongside you. |
 | `/wasay 233XXXXXXXXX message` | Same, without an alert to reply to. |
-| `/wabot 233XXXXXXXXX` | Hands the chat back to the bot. It also comes back by itself after 12 quiet hours (`KAPSO_HANDOFF_HOURS`). |
-| `/wahold 233XXXXXXXXX` | Pauses the bot for that customer. |
+| `/wabot 233XXXXXXXXX` | Ends a pause (or the team's attention) on that chat. Both also end by themselves after 12 quiet hours (`KAPSO_HANDOFF_HOURS`). |
+| `/wahold 233XXXXXXXXX` | Pauses the bot for that customer: the only thing that keeps it quiet in a chat. |
 | `/wa` | Recent chats: 🤖 bot, 🙋 with staff, 🛒 order to finish, ⚠️ delivery issue. |
 | `/wa 233XXXXXXXXX` then `/draft` | Opens the chat here to prepare and save the order with the usual payment buttons. |
 | `/wastatus` | Numbers, last webhook, last delivery problem. |
@@ -159,7 +159,8 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `KAPSO_AUTO_WEBHOOK` | `true` | Register the webhook on start. |
 | `KAPSO_DEBOUNCE_MS` | `1000` | How long to wait for more quick messages before answering. |
 | `KAPSO_MEMORY_DAYS` | `7` | How long a customer's chat is remembered. |
-| `KAPSO_HANDOFF_HOURS` | `12` | Quiet hours after which a staff-handled chat returns to the bot. |
+| `KAPSO_HANDOFF_HOURS` | `12` | Quiet hours after which a chat the team was attending (or paused) is closed for them. |
+| `KAPSO_STAFF_WAIT_MS` | `20000` | While a team member is chatting with a customer (wrote in the last 5 minutes), how long the bot lets them answer a new message first. `0` = the bot answers at once. |
 | `WHATSAPP_AI_BUDGET_MS` | `20000` | Longest wait for the AI before answering from live stock. |
 | `AI_HEDGE_MS` | `6000` | After this long without an answer, the next AI is asked as well (`0` = one at a time). |
 | `AI_TIMEOUT_MS` | `15000` | Longest a single AI call may take. |
@@ -170,6 +171,6 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `LEARN_BATCH` | `2` | Chats studied per step (1 to 5). |
 | `BOT_PUBLIC_URL` | webhook address | Public address the admin panel uses to reach the bot. |
 
-**The shop phone keeps WhatsApp Business too.** When the number is connected as a WhatsApp Business App number, staff can still answer from the phone. A reply typed on the phone hands that chat to the staff until `KAPSO_HANDOFF_HOURS` pass, or until **Done, bot takes over** in the admin panel. The app's own automatic messages (greeting, away message) never do: a message that leaves within 8 seconds of the customer's, or the same longer text the app already sent to another customer, is treated as automatic. Turn the greeting and away messages off in the app anyway (Business tools), because the bot greets customers itself.
+**The bot works alongside your team.** When the number is connected as a WhatsApp Business App number, staff can still answer from the phone, or with **Reply** in the admin panel. The bot never goes quiet for that: it reads what your team wrote and keeps answering the customer, staying consistent with them (it won't contradict a price, a promise or a decision). When the bot hands something to the team (a person asked for, a complaint, an order to check), they get the alert and the inbox item, and the bot keeps helping with everything else; the inbox item shows the whole conversation, bot replies included. To avoid double answers, while a team member is actively chatting (wrote in the last 5 minutes) the bot gives them `KAPSO_STAFF_WAIT_MS` (20 s) to answer a new message first; if they do, theirs stands. While an order waits for your go-ahead, payment details are only sent once you approve it. Only `/wahold` keeps the bot quiet in a chat. The app's own automatic messages (greeting, away message) never count as the team: a message that leaves within 8 seconds of the customer's, or the same longer text the app already sent to another customer, is treated as automatic. Turn the greeting and away messages off in the app anyway (Business tools), because the bot greets customers itself.
 
 Chats are stored in the SQLite file and contain customer data. Restrict access to the disk and backups. Messages are sent to the configured AI providers to produce replies.

@@ -81,12 +81,32 @@ function choose(s, i) {
     buttons: [{ id: 'yes', title: 'Yes, that’s right' }, { id: 'no', title: 'No' }] };
 }
 
+// Handing over never silences the bot: the team is alerted and gets an inbox item ("paused" marks a chat
+// the team is attending), and the bot keeps answering everything else alongside them.
+const TEAM_ON_IT = 'Our team has this too and will reply right here shortly 🙏 Anything else I can help with meanwhile?';
 function handoff(s, reason, text = DEFAULT_HANDOFF, note = '') {
+  const already = !!s.paused;
   s.paused = true;
   s.pauseReason = reason;
+  s.handedOff = reason;
+  if (reason === 'order') s.orderPending = true;
   if (note) s.attentionNote = note;
   delete s.awaiting;
-  return text;
+  return already && reason !== 'order' ? TEAM_ON_IT : text;
+}
+
+// What the AI should know when a person is involved in this chat: what they are handling and what they said.
+const TEAM_ABOUT = { human: 'the customer asked for a person', order: 'checking their order before the payment details are sent', unsupported: 'a request the bot cannot handle', staff: 'this chat' };
+const TEAM_RECENT_MS = 30 * 60000;
+export function teamAttending(s) {
+  const recent = Date.now() - (s.takeoverAt || 0) < TEAM_RECENT_MS;
+  if (!s.paused && !recent) return undefined;
+  const said = (s.history || []).filter(m => m.staff).slice(-2).map(m => String(m.content).slice(0, 300));
+  return {
+    ...(s.paused ? { about: String(s.attentionNote || TEAM_ABOUT[s.pauseReason] || 'this chat').split('\n')[0].slice(0, 200) } : {}),
+    ...(s.orderPending ? { orderPending: true } : {}),
+    ...(said.length ? { lastTeamMessages: said } : {}),
+  };
 }
 
 // A WhatsApp profile name that reads like a real name can be offered with one tap.
@@ -263,6 +283,8 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
   }
   // Payment details come word for word from the admin panel, never from the AI.
   if (payQuestion.test(text)) {
+    // Approve mode: payment details only after the team has checked the order.
+    if (s.orderPending && settings.orders !== 'auto') return 'Your order is with our team for a quick check ✅ You’ll get the payment details right here as soon as it’s approved.';
     const answer = paymentMessage(brain?.business?.() || {}, { total: s.awaitingPayment ? s.orderData?.total : undefined });
     if (answer) return answer;
   }
@@ -354,7 +376,7 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
       }
     }
     result = await assistant({ message: text, history: s.history || [], selectedLocation: s.selectedLocation, draft: d, customer: true, config, customerName: first(s.name || memory?.name) || undefined,
-      brain, memory, style: settings.style || undefined,
+      brain, memory, style: settings.style || undefined, teamAttending: teamAttending(s),
       request: (c, path, body) => {
         if (body || !(path === '/api/integrations/info' || path.startsWith('/api/integrations/locations?'))) throw Error('Restricted action');
         return request(c, path);

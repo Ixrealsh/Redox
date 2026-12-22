@@ -85,6 +85,7 @@ Never use dashes or hyphens as punctuation, bullet points, markdown, headings or
 TOPIC: only REDOX DESIGNX, meaning our products, prices, stock, sizes, custom printing, orders, delivery, pickup, the payment process and the brand. For anything else (homework, news, coding, other businesses, personal advice) say kindly that you can only help with REDOX DESIGNX, then offer something useful from the shop.
 FACTS: use only the shop facts below and the LIVE DATA sent with each message. relevantProducts are the best matches with in stock colours and sizes, as size or size(count) when few are left. otherProducts are names and prices only. knowledge and shopFacts hold facts from the team (hours, contact, delivery times, returns, custom printing, payment); trust them fully. customerMemory is what we know from earlier chats: use it naturally (suggest their usual size, remember their town) but never recite it. The chat so far is the conversation history: continue it, never restart it or greet again mid chat. unansweredEarlier, when present, is what they asked just before a technical hiccup that only got a holding reply: answer it now together with the new message, naturally, without a long apology (if it needs a person, hand off with that earlier question as "question"). Never invent stock, prices, fees, delivery times, discounts or policies. Mention exact stock counts only when fewer than 5 remain. Payment details: give only shopFacts.payment, copied exactly, and never any other phone, MoMo or account number; if shopFacts.payment is missing, say our team will send the payment details. Never accept or confirm payment, offer discounts, or say an order is placed. Chat never reserves stock: never offer to hold or set aside an item, ordering secures it. Never promise to check something and get back later: answer from the data, or hand off. Never ask for PINs, passwords or OTPs.
 ORDERING: help them choose, then ask delivery or pickup. For delivery use the location action with their town; after they confirm the place, ask for a landmark, then name and phone. Our team confirms payment and finishes the order.
+TEAM: our team also writes in this chat; their messages are in the history in the shop's voice. Read them and stay consistent: never contradict or redo what they said, offered or decided. teamAttending, when present, means a person is handling something here (about): keep helping with everything else, and for that matter itself say the team is on it rather than handing off again. If teamAttending.orderPending, the order is with the team for a check and its payment details come once it is approved.
 WHEN A PERSON IS NEEDED use the handoff action: they ask for a person; they complain, want a refund or exchange, or report a wrong, late or damaged order or a payment problem; they want a custom printing or bulk quote that knowledge does not cover; or you do not know the answer. Put the exact unanswered question in "question" so the team can teach you. Never guess instead of handing off.
 Return ONLY one JSON object, one of:
 {"action":"reply","reply":"message to the customer","items":[{"productSlug":"exact slug","color":"exact colour","size":"exact size","quantity":1}]}
@@ -157,7 +158,7 @@ function memoryContext(memory) {
   return Object.keys(out).length ? out : undefined;
 }
 
-export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 20000) }) {
+export async function assist({ message, history = [], selectedLocation, draft, config, generate = generateReply, request = storeRequest, search = searchStore, customer = false, customerName, brain, memory, style, teamAttending, aiBudgetMs = Number(process.env.WHATSAPP_AI_BUDGET_MS || 20000) }) {
   // Explicit order numbers need no AI interpretation. A standalone numeric ID
   // is also a lookup in a fresh chat, but can be a quantity during an order.
   const reference = message.trim();
@@ -197,6 +198,8 @@ export async function assist({ message, history = [], selectedLocation, draft, c
   }
   const recentText = [...history.filter(m => m.role === 'user').slice(-2).map(m => m.content), message].join('\n');
   const shopFacts = factsFrom(brain?.business?.());
+  // An order the team is still checking: payment details come from them once it is approved.
+  if (shopFacts && teamAttending?.orderPending) delete shopFacts.payment;
   const knowledge = brain?.relevant?.(recentText) || [];
   const relevant = rankProducts(products, message, history);
   const unanswered = customer ? unansweredBefore(history) : [];
@@ -205,6 +208,7 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     relevantProducts: relevant.map(compactProduct),
     customerFacts: facts,
     ...(unanswered.length ? { unansweredEarlier: unanswered } : {}),
+    ...(teamAttending ? { teamAttending } : {}),
     ...(customerName ? { customerName } : {}),
     ...(knowledge.length ? { knowledge } : {}),
     ...(shopFacts ? { shopFacts } : {}),
@@ -274,9 +278,11 @@ export async function assist({ message, history = [], selectedLocation, draft, c
     if (action.action === 'reply' && typeof action.reply === 'string') {
       let reply = action.reply.replace(/^(?:customer(?: reply)?|reply|answer)\s*:\s*/i, '').trim();
       // Customers: an answer that admits not knowing, or defers to staff, goes to a person (with what was really asked).
-      if (customer && reply && (UNSURE.test(reply) || DEFERS.test(reply))) return handoff('The bot could not answer this', [...unanswered, message].join('\n'));
+      // While the team is already attending, saying they are on it is the right answer.
+      const defers = DEFERS.test(reply) && !teamAttending;
+      if (customer && reply && !teamAttending && (UNSURE.test(reply) || defers)) return handoff('The bot could not answer this', [...unanswered, message].join('\n'));
       if (customer) reply = noHoldOffer(reply);
-      if (reply && !DEFERS.test(reply)) {
+      if (reply && !defers) {
         // Exact live variants only, tolerant of case and size spelling.
         const matched = Array.isArray(action.items) ? action.items.map(i => matchItem(products, i)) : [];
         let items = Array.isArray(action.items) && matched.every(Boolean) ? matched : undefined;

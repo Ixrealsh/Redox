@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,6 +12,8 @@ const HOUR = 3600000;
 const DAY = 24 * HOUR;
 // A WhatsApp Business app message this soon after the customer's is the app's automatic reply, not a person.
 const AUTO_REPLY_MS = 8000;
+// A team member wrote within this long: they are chatting right now, so the bot gives them a moment to answer first.
+const STAFF_ACTIVE_MS = 5 * 60000;
 const RECEIVED = 'whatsapp.message.received';
 const SENT = 'whatsapp.message.sent';
 const FAILED = 'whatsapp.message.failed';
@@ -24,6 +26,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Back-compatible helper: one text from the first configured number.
 export async function sendText(env, to, text, fetcher = fetch) {
   return sendMessage(env, phoneNumberIds(env)[0], to, text, fetcher);
+}
+
+// The customer's new messages go before any team reply written after them, so the chat reads in order.
+// seq is the message's place in the bot's inbox table: it orders messages exactly, even within one millisecond.
+function withTurns(history = [], turns, lastSeq) {
+  let at = history.length;
+  while (at > 0 && history[at - 1].staff && (history[at - 1].seq || 0) > lastSeq) at--;
+  return [...history.slice(0, at), ...turns, ...history.slice(at)].slice(-30);
 }
 
 const MEDIA_WORD = { image: 'photo', video: 'video', document: 'document', audio: 'voice note', voice: 'voice note' };
@@ -72,7 +82,7 @@ export function rebuildHistory(messages, { skip = new Set(), since = 0, limit = 
     const content = said || (c.media ? (inbound ? `[sent a ${c.media}]` : `[${c.media}]`) : '');
     if (!content) continue;
     const staff = !inbound && ['business_app', 'history_sync'].includes(m.kapso?.origin);
-    turns.push({ role: inbound ? 'user' : 'assistant', content: content.slice(0, 600), ...(staff && { staff: true }) });
+    turns.push({ role: inbound ? 'user' : 'assistant', content: content.slice(0, 600), ...(staff ? { staff: true } : inbound ? {} : { bot: true }) });
   }
   return turns.slice(-limit);
 }
@@ -127,6 +137,8 @@ export function openKapso(config, env = process.env, {
   brain,
   summarize = summarizeChat,
   reminders = true,
+  // How long the bot lets a team member who is chatting right now answer a new message first (0 = never waits).
+  staffWaitMs = Number(env.KAPSO_STAFF_WAIT_MS ?? 20000),
   // (phoneNumberId, phone) => Kapso's latest messages with that customer, newest first. Rebuilds a chat the bot has no record of.
   fetchHistory,
 } = {}) {
@@ -262,7 +274,7 @@ export function openKapso(config, env = process.env, {
     const [pid, from] = parts(k);
     await ready;
     while (!stopped) {
-      const jobs = db.prepare("SELECT * FROM inbox WHERE sender=? AND state='queued' ORDER BY rowid LIMIT 20").all(k);
+      const jobs = db.prepare("SELECT rowid AS seq, * FROM inbox WHERE sender=? AND state='queued' ORDER BY rowid LIMIT 20").all(k);
       if (!jobs.length) return;
       // People often send a burst of short messages. Wait until they pause, then answer once.
       if (debounceMs > 0) {
@@ -290,16 +302,22 @@ export function openKapso(config, env = process.env, {
       if (name) s.name = String(name).slice(0, 60);
       s.lastInboundAt = Math.max(...live.map(j => j.stamp), s.lastInboundAt || 0);
       const turns = live.map(j => ({ role: 'user', content: j.text || `[sent a ${j.extra.media || 'message'}]` }));
+      const arrivedAt = Math.max(...live.map(j => j.arrived || 0));
+      const lastSeq = Math.max(...live.map(j => Number(j.seq) || 0));
+      // A team member wrote to this customer after these messages came in (on the phone or in the admin panel).
+      const teamAnswered = () => !!db.prepare("SELECT 1 FROM inbox WHERE sender=? AND state='echo' AND rowid>?").get(k, lastSeq);
       const text = live.map(j => j.text).filter(Boolean).join('\n');
       const media = live.findLast(j => j.extra.media && !j.text)?.extra.media;
       const resume = live.some(j => RESUME.test(j.text || ''));
       // Picks up what the team changed in the admin panel (one tiny read, at most every 30 s).
       if (brain?.maybeReload) await brain.maybeReload().catch(error => console.warn('[brain] reload check failed:', describeError(error)));
       const settings = brain ? brain.settings() : {};
-      if (s.paused && s.pausedAt && now() - s.pausedAt > handback) { s.paused = false; delete s.pauseReason; delete s.staffReplied; delete s.reminded; delete s.attentionNote; delete s.questionId; }
+      // "paused" means the team is attending to this chat (an inbox item, reminders); the bot keeps answering.
+      // Only "hold" (an admin pressing pause) keeps it quiet. Both end after KAPSO_HANDOFF_HOURS.
+      if (s.paused && s.pausedAt && now() - s.pausedAt > handback) { s.paused = false; for (const f of ['hold', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending']) delete s[f]; }
       // The team switched WhatsApp off: every message goes to them; the customer hears from us once.
       if (settings.whatsapp === 'off' && !s.paused) {
-        s.history = [...(s.history || []), ...turns].slice(-30);
+        s.history = withTurns(s.history, turns, lastSeq);
         const away = !s.awayAt || now() - s.awayAt > 6 * HOUR;
         if (away) s.awayAt = now();
         save(k, s);
@@ -311,24 +329,27 @@ export function openKapso(config, env = process.env, {
         }
         continue;
       }
-      if (s.paused && !resume) {
-        s.history = [...(s.history || []), ...turns].slice(-30);
+      if (s.hold && !resume) {
+        s.history = withTurns(s.history, turns, lastSeq);
         save(k, s);
         for (const j of live) setState(j.id, 'paused');
         await alert('message', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
         if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
         continue;
       }
+      // A team member is chatting with this customer right now: give them a moment to answer first, so the
+      // customer never gets the same answer twice. If they answer, theirs stands; otherwise the bot replies.
+      if (!resume && staffWaitMs > 0 && Date.now() - (s.takeoverAt || 0) < STAFF_ACTIVE_MS) {
+        while (!stopped && Date.now() < arrivedAt + staffWaitMs && !teamAnswered()) await sleep(Math.min(500, arrivedAt + staffWaitMs - Date.now()));
+      }
       const lastWamid = live.findLast(j => j.wamid)?.wamid;
       if (lastWamid) Promise.resolve().then(() => markRead(env, pid, lastWamid)).catch(() => {});
-      const started = Date.now();
-      const wasPaused = !!s.paused;
       let reply;
       let degraded;
       let unanswered = false;
       if (resume) {
         Object.assign(s, { paused: false });
-        for (const f of ['pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f];
+        for (const f of ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending']) delete s[f];
         reply = 'I’m back. How can I help?';
       } else if (!text && media) {
         // A photo while we wait for their payment is almost always the payment screenshot.
@@ -358,20 +379,23 @@ export function openKapso(config, env = process.env, {
         }
       }
       if (stopped) return;
-      // A person replying (Business app or inbox) during a slow lookup wins.
+      // A team member already answered these messages (on the phone or in the admin panel): theirs stands.
       const current = load(k);
-      if (!resume && (current.takeoverAt || 0) >= started) {
-        current.history = [...(current.history || []), ...turns].slice(-30);
+      if (!resume && teamAnswered()) {
+        current.history = withTurns(current.history, turns, lastSeq);
         save(k, current);
-        for (const j of live) setState(j.id, 'paused');
+        for (const j of live) setState(j.id, 'done');
+        if (current.paused && brain?.inboxTouch) await brain.inboxTouch(from, current.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
         continue;
       }
       if (live.some(j => j.stamp <= now() - DAY)) { for (const j of live) setState(j.id, 'expired'); continue; }
       const message = typeof reply === 'string' ? { text: reply } : reply?.text ? reply : { text: String(reply?.reply || '') };
-      if (!message.text?.trim()) { save(k, { ...s, history: [...(s.history || []), ...turns].slice(-30) }); for (const j of live) setState(j.id, 'done'); continue; }
+      if (!message.text?.trim()) { save(k, { ...s, history: withTurns(s.history, turns, lastSeq) }); for (const j of live) setState(j.id, 'done'); continue; }
       // A holding reply is marked, so the next answer also covers what was left open.
-      s.history = [...(s.history || []), ...turns, { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message), ...(unanswered && { unanswered: true }) }].slice(-30);
-      const handoff = !!s.paused && !wasPaused;
+      s.history = [...withTurns(s.history, turns, lastSeq), { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message), bot: true, ...(unanswered && { unanswered: true }) }].slice(-30);
+      // The bot handed something to the team (a person asked for, a complaint, an order to check): alert them.
+      const handoff = s.handedOff;
+      delete s.handedOff;
       if (handoff) { s.pausedAt = now(); delete s.staffReplied; delete s.reminded; }
       save(k, s);
       // Older turns fold into a short summary in long-term memory; recent turns stay word for word.
@@ -392,8 +416,11 @@ export function openKapso(config, env = process.env, {
         await alert('failed', from, c, error.message);
       }
       if (handoff) {
-        await alert(s.pauseReason || 'human', from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
-        await record(s.pauseReason || 'human', from, s, { stage: s.pauseReason === 'order' ? 'review' : '' });
+        await alert(handoff, from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+        await record(handoff, from, s, { stage: handoff === 'order' ? 'review' : '' });
+      } else if (s.paused && brain?.inboxTouch) {
+        // The team is attending: their inbox item shows the conversation as it goes on, bot replies included.
+        await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
       }
       if (s.events?.length) await runEvents(k, from);
       if (degraded) {
@@ -520,11 +547,13 @@ export function openKapso(config, env = process.env, {
     if (!digits.test(to) || !allowed(to)) return;
     const k = key(pid, to);
     if (origin === 'business_app' && automaticAppMessage(k, to, m)) return;
-    if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo').changes) return;
+    const echo = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo');
+    if (!echo.changes) return;
     const s = load(k);
     const content = m.text?.body || m.kapso?.content;
-    if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content), staff: true }].slice(-30);
-    Object.assign(s, { paused: true, pausedAt: s.paused ? s.pausedAt : now(), pauseReason: s.paused ? s.pauseReason : 'staff', takeoverAt: Date.now(), staffReplied: true });
+    if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content), staff: true, seq: Number(echo.lastInsertRowid) }].slice(-30);
+    // The bot reads what the team wrote and keeps answering alongside them; it never goes quiet for it.
+    Object.assign(s, { takeoverAt: Date.now(), staffReplied: true });
     save(k, s);
   }
 
@@ -602,8 +631,8 @@ export function openKapso(config, env = process.env, {
     }
   }
 
-  // Staff replies from Telegram. The bot stays quiet in this chat until handed back.
-  async function sendTo(phone, text, { pause = true } = {}) {
+  // Staff replies from the admin panel (or Telegram). The bot reads them and keeps answering alongside the team.
+  async function sendTo(phone, text) {
     phone = onlyDigits(phone);
     const found = find(phone);
     if (!found) throw new Error('No recent WhatsApp chat with that number. They need to message the shop first.');
@@ -613,9 +642,10 @@ export function openKapso(config, env = process.env, {
     }
     await deliver(found.pid, phone, String(text));
     const c = load(found.k);
-    c.history = [...(c.history || []), { role: 'assistant', content: String(text), staff: true }].slice(-30);
-    if (pause) Object.assign(c, { paused: true, pausedAt: c.pausedAt || now(), pauseReason: c.pauseReason || 'staff' });
-    c.staffReplied = true;
+    // Noted like a reply typed on the phone, so the bot knows the team answered and never repeats it.
+    const echo = db.prepare('INSERT INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(found.k + ':staff:' + randomUUID(), found.k, now(), '', 'echo');
+    c.history = [...(c.history || []), { role: 'assistant', content: String(text), staff: true, seq: Number(echo.lastInsertRowid) }].slice(-30);
+    Object.assign(c, { takeoverAt: Date.now(), staffReplied: true });
     delete c.needsReview;
     save(found.k, c);
     return found.pid;
@@ -632,6 +662,7 @@ export function openKapso(config, env = process.env, {
     return history.map(m => {
       if (m.role === 'user') return { who: 'CUSTOMER', content: m.content };
       if (m.staff) return { who: 'SHOP', content: m.content };
+      if (m.bot) return { who: 'BOT', content: m.content };
       const who = team && !/^I’m back/.test(m.content) ? 'SHOP' : 'BOT';
       if (HANDED_OFF.test(m.content)) team = true;
       if (/^I’m back/.test(m.content)) team = false;
@@ -683,8 +714,9 @@ export function openKapso(config, env = process.env, {
     const found = find(phone);
     if (!found) return false;
     const s = load(found.k);
-    if (paused) Object.assign(s, { paused: true, pausedAt: now(), pauseReason: 'staff', staffReplied: true });
-    else { s.paused = false; for (const f of ['pausedAt', 'pauseReason', 'review', 'staffReplied', 'reminded', 'attentionNote', 'questionId']) delete s[f]; }
+    // Pause is the one way to keep the bot quiet in a chat: an admin's deliberate choice.
+    if (paused) Object.assign(s, { paused: true, hold: true, pausedAt: now(), pauseReason: 'staff', staffReplied: true });
+    else { s.paused = false; for (const f of ['hold', 'pausedAt', 'pauseReason', 'review', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending']) delete s[f]; }
     save(found.k, s);
     return true;
   }

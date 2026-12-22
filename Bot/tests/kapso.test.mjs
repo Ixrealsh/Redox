@@ -22,7 +22,7 @@ function post(bot,body,type='received') {
 }
 function setup(options={},vars={}) {
   const sent = [];
-  const bot = openKapso(config,{...env,...vars},{now:()=>now,debounceMs:0,markRead:async()=>{},
+  const bot = openKapso(config,{...env,...vars},{now:()=>now,debounceMs:0,staffWaitMs:0,markRead:async()=>{},
     send:async (_,to,msg)=>{sent.push({to,text:typeof msg==='string'?msg:msg.text,buttons:msg.buttons});return 'out-'+sent.length;},...options});
   return {bot,sent};
 }
@@ -41,21 +41,35 @@ test('raw signature, phone, direction, test sender and 24h window gate every rep
   assert.deepEqual(sent[0].buttons.map(b=>b.id),['browse','order','human']);
   await bot.close();
 });
-test('app replies take over even during a lookup, no echo loop, resume works', async()=>{
-  const {bot,sent}=setup({answer:async()=>{await new Promise(r=>setImmediate(r));return 'late';}});
-  post(bot,event('a'));
+test('a team reply to the same message wins; the bot reads it and keeps answering after giving the team a moment', async()=>{
+  const seen=[];
+  const {bot,sent}=setup({staffWaitMs:300,answer:async({session})=>{seen.push((session.history||[]).map(m=>m.content));await new Promise(r=>setImmediate(r));return 'bot answer';}});
+  post(bot,event('a','do you have black L?'));
   await Promise.resolve();
   const outbound=event('b');
-  // A person on the phone takes a little while to answer.
-  Object.assign(outbound.message,{to:from,timestamp:outbound.message.timestamp+60,kapso:{direction:'outbound',origin:'business_app'}});
+  // A person on the phone answers while the bot is still looking it up.
+  Object.assign(outbound.message,{to:from,text:{body:'Yes we do, GHS 55'},timestamp:outbound.message.timestamp+60,kapso:{direction:'outbound',origin:'business_app'}});
   post(bot,outbound,'sent');
   await bot.idle();
-  post(bot,event('c'));
+  assert.equal(sent.length,0,'the team already answered that message');
+  assert.deepEqual(bot.chat(from).history.map(m=>m.content),['do you have black L?','Yes we do, GHS 55']);
+  assert.equal(bot.chat(from).paused,undefined,'a team reply never silences the bot');
+  // The next message: the team gets a moment to answer, then the bot replies, knowing what the team said.
+  const t0=Date.now();
+  post(bot,event('c','ok, and delivery to Kumasi?'));
   await bot.idle();
-  assert.equal(sent.length,0);
-  post(bot,event('d','resume'));
+  assert.ok(Date.now()-t0>=250,'the team gets a moment first');
+  assert.equal(sent.length,1);
+  assert.deepEqual(seen.at(-1),['do you have black L?','Yes we do, GHS 55']);
+  assert.deepEqual(bot.chat(from).history.slice(-2).map(m=>m.content),['ok, and delivery to Kumasi?','Bot answer']);
+  // Only an admin pressing pause keeps the bot quiet; "resume" brings it back.
+  bot.pause(from);
+  post(bot,event('d','hello?'));
   await bot.idle();
   assert.equal(sent.length,1);
+  post(bot,event('e','resume'));
+  await bot.idle();
+  assert.equal(sent.length,2);
   await bot.close();
 });
 test('the WhatsApp Business app greeting and away message never hand the chat to staff', async()=>{
@@ -76,9 +90,14 @@ test('the WhatsApp Business app greeting and away message never hand the chat to
   await bot.idle();
   post(bot,appMessage('app2',other,greeting,120),'sent');
   assert.equal(bot.chat(other).paused,undefined);
-  // A real reply from the phone, a minute later, still hands the chat to the staff.
+  // A real reply from the phone, a minute later, is the team's: the bot reads it and keeps answering.
   post(bot,appMessage('app3',from,'Yes, the rider just left',60),'sent');
-  assert.equal(bot.chat(from).paused,true);
+  assert.equal(bot.chat(from).staffReplied,true);
+  assert.equal(bot.chat(from).paused,undefined);
+  assert.deepEqual(bot.chat(from).history.at(-1),{role:'assistant',content:'Yes, the rider just left',staff:true,seq:bot.chat(from).history.at(-1).seq});
+  post(bot,event('g3','ok thanks, how much is the cap?'));
+  await bot.idle();
+  assert.equal(sent.length,4);
   await bot.close();
 });
 test('sessions and duplicate detection persist across restarts',async()=>{
