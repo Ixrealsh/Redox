@@ -9,6 +9,8 @@ import { writeForCustomer, FOLLOW_UP } from './assistant.mjs';
 import { paymentLines } from './brain.mjs';
 import { describeError, logError } from './errors.mjs';
 import { attendAgain, attendance, attendEveryone, attendNobody, attendOnly, briefOf, quietFor, setBrief, stopAttending, untag } from './attend.mjs';
+import { customerId, handleOf, isUserId } from './customer-id.mjs';
+import { attendRequest, matchCustomers } from './find-customer.mjs';
 import { numbersIn } from './whatsapp.mjs';
 import { staffInstruction } from './staff-orders.mjs';
 
@@ -36,11 +38,12 @@ export function phoneFrom(text) {
   else if (/^[25]\d{8}$/.test(d)) d = '233' + d;
   return /^\d{10,15}$/.test(d) ? d : '';
 }
-export const prettyPhone = p => (/^233\d{9}$/.test(p) ? `+233 ${p.slice(3, 5)} ${p.slice(5, 8)} ${p.slice(8)}` : '+' + p);
+export const prettyPhone = p => (isUserId(p) ? 'number hidden' : /^233\d{9}$/.test(p) ? `+233 ${p.slice(3, 5)} ${p.slice(5, 8)} ${p.slice(8)}` : '+' + p);
 /** The customer an alert or chat card is about, from its text: "WhatsApp Ama · +233…" or "👤 Ama · +233 24 …". */
 export function phoneInCard(text) {
   const m = /^(?:WhatsApp|👤) [^\n]*?\+(\d[\d ]{8,18}\d)\s*$/m.exec(String(text || ''));
-  return m ? m[1].replace(/\D/g, '') : '';
+  // Number hidden: the card names them by @username.
+  return m ? m[1].replace(/\D/g, '') : /^(?:WhatsApp|👤) [^\n]*?(@[\w.]{3,35})\s*$/m.exec(String(text || ''))?.[1] || '';
 }
 
 const ago = at => {
@@ -49,7 +52,8 @@ const ago = at => {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
 };
 const left = ms => (ms >= HOUR ? `${Math.floor(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / MIN))} min`);
-const who = c => (c.name ? `${c.name} (${prettyPhone(c.phone)})` : prettyPhone(c.phone));
+const handle = c => (isUserId(c.phone) ? handleOf(c) : prettyPhone(c.phone));
+const who = c => (c.name ? `${c.name} (${handle(c)})` : handle(c));
 
 const STATE_ICON = { asking: '❓', off: '💤', waiting: '⏳', attention: '🙋', failed: '⚠️', hold: '⛔', bot: '🤖' };
 const ORDER_ICON = { approve: '🛒', claimed: '💰', payment: '💳', review: '🧾', basket: '🧺' };
@@ -134,8 +138,8 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
 
   // ── Bot control: who the bot attends to ─────────────────────────────────────
   const attending = () => attendance(brain?.settings?.() || {});
-  const nameOf = phone => { const c = whatsapp?.info?.(phone); return c?.name ? `${c.name} (${prettyPhone(phone)})` : prettyPhone(phone); };
-  const shortName = phone => clip(whatsapp?.info?.(phone)?.name || prettyPhone(phone), 22);
+  const nameOf = phone => { const c = whatsapp?.info?.(phone); return c ? who(c) : prettyPhone(phone); };
+  const shortName = phone => { const c = whatsapp?.info?.(phone); return clip(c?.name || (c ? handle(c) : prettyPhone(phone)), 22); };
   const modeShort = () => { const a = attending(); return a.mode === 'on' ? '🟢 ON' : a.mode === 'only' ? `🎯 only ${a.only.length === 1 ? shortName(a.only[0]) : a.only.length + ' people'}` : '🔴 OFF'; };
   const modeLine = () => {
     const a = attending();
@@ -160,13 +164,49 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       keyboard,
     };
   }
+  // People who wrote while the bot was away, or who hide their number, are fetched from WhatsApp first (a few seconds at most).
+  const upToDate = async () => { if (whatsapp.sync) { let timer; await Promise.race([whatsapp.sync(), new Promise(r => { timer = setTimeout(r, 8000); })]); clearTimeout(timer); } };
+  async function search(query) {
+    let found = matchCustomers(whatsapp.chats(200), query);
+    if (!found.people.length) { await upToDate(); found = matchCustomers(whatsapp.chats(200), query); }
+    return found;
+  }
+  /**
+   * The owner says who: "attend to @yaw_demo", "stop attending to Ama", or a bare name while the bot asks for one.
+   * One clear match is done at once; several are offered as buttons; nobody is ever guessed.
+   */
+  async function attendTo(chat, { action, number = '', username = '', name = '', only = false, brief = '', again = '' }) {
+    if (!brain && action !== 'open') return show(chat, undefined, controlView());
+    let phone = number && phoneFrom(number);
+    const query = username ? '@' + username : name;
+    if (!phone) {
+      if (!query) return action === 'stop' ? show(chat, undefined, controlView('Who should the bot stop attending to? Tap ⛔ below, or type “stop attending to” and their name.')) : show(chat, undefined, pickView(chat, 0, 'Tap the person below.'));
+      const { people, mentions } = await search(query);
+      if (people.length !== 1) {
+        // Asked for a name by a button: another try can be typed straight away.
+        if (again) await setMode(chat, { mode: again });
+        const offer = (people.length ? people : mentions).slice(0, 8);
+        const text = people.length ? `${people.length} people match “${query}”. Which one?`
+          : mentions.length ? `Nobody on WhatsApp is called “${query}”, but it was mentioned in ${offer.length === 1 ? 'this chat' : 'these chats'}. Is it one of them?`
+            : `I can’t find “${query}” in the WhatsApp chats of the last 7 days. WhatsApp only shows the bot the name they chose themselves, not the name saved on your phone. Send their number or @username, or pick them from the list.`;
+        const code = { attend: only ? 'p:o1:' : attending().mode === 'on' ? 'p:o:' : 'p:oa:', stop: 'p:h:', open: 'p:c:' }[action];
+        return show(chat, undefined, { text, keyboard: [...offer.map(c => [btn(`${clip(who(c), 44)} · ${ago(c.updated)}`, code + c.phone)]), [btn('📋 Choose from the list', 'p:only'), ...back()]] });
+      }
+      phone = people[0].phone;
+    } else { if (!whatsapp.info(phone)) await upToDate(); phone = whatsapp.info(phone)?.phone || phone; }
+    if (action === 'open') return show(chat, undefined, cardView(phone));
+    if (action === 'stop') return stop(chat, undefined, phone);
+    if (brief) await setBrief(brain, phone, brief);
+    return tag(chat, undefined, phone, only ? 'only' : attending().mode === 'on' ? '' : 'add');
+  }
   // The chats as a tick list: tap a name to give the bot access to that person, tap again to take it back.
   // A typed number does the same for someone who is not on the list.
   async function pickView(chat, page = 0, note = '') {
     if (!brain) return controlView();
     await setMode(chat, { mode: 'only' });
+    await upToDate();
     const a = attending();
-    const recent = whatsapp.chats();
+    const recent = whatsapp.chats(200);
     const seen = new Set(recent.map(c => c.phone));
     // People given access who have not written lately stay on the list, first, so they can always be unticked.
     const rows = [...a.only.filter(n => a.mode === 'only' && !seen.has(n)).map(phone => ({ phone })), ...recent.filter((c, i) => recent.findIndex(x => x.phone === c.phone) === i)];
@@ -174,14 +214,14 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     page = Math.min(Math.max(0, Math.trunc(Number(page)) || 0), pages - 1);
     const keyboard = rows.slice(page * PICK_PAGE, (page + 1) * PICK_PAGE).map(c => {
       const mark = a.stopped.includes(c.phone) ? '⛔' : a.mode === 'only' && a.only.includes(c.phone) ? '✅' : '⬜';
-      return [btn(`${mark} ${clip(c.name || prettyPhone(c.phone), 24)}${c.updated ? ' · ' + ago(c.updated) : ''}`, `p:pt:${c.phone}:${page}`), btn('👀 Open', 'p:c:' + c.phone)];
+      return [btn(`${mark} ${clip(c.name || handle(c), 24)}${c.updated ? ' · ' + ago(c.updated) : ''}`, `p:pt:${c.phone}:${page}`), btn('👀 Open', 'p:c:' + c.phone)];
     });
     if (pages > 1) keyboard.push([...(page ? [btn('◀️ Newer', 'p:only:' + (page - 1))] : []), ...(page < pages - 1 ? [btn('Older ▶️', 'p:only:' + (page + 1))] : [])]);
     keyboard.push([btn('🔄 Refresh', 'p:only:' + page), ...back('p:bc', '⬅️ Bot control')]);
     return {
       text: [note, '🎯 Choose who the bot attends to', modeLine(),
         rows.length ? `Tap a name to give the bot access. Tap again to take it back.${a.stopped.length ? ' ⛔ means you stopped it for them.' : ''}` : 'No WhatsApp chats in the last 7 days.',
-        'Not on the list? Send their number here, like 0241234567.'].filter(Boolean).join('\n\n'),
+        'Or just type who: a name, @username or number, like “attend to @yaw_demo” or “attend to 0241234567”.'].filter(Boolean).join('\n\n'),
       keyboard,
     };
   }
@@ -245,7 +285,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     const empty = { need: 'Nothing needs you right now ✅', orders: 'No orders or baskets in WhatsApp chats right now.', all: 'No WhatsApp chats in the last 7 days.' }[kind];
     const shown = rows.slice(0, 20);
     const lines = shown.map(c => `${icon(c)} ${who(c)} · ${ago(c.updated)}${c.waiting ? ` · ${c.waiting} unanswered` : ''}${kind === 'orders' && c.total ? ` · GHS ${c.total}` : ''}${c.note && c.state !== 'bot' ? '\n     ' + clip(c.note, 90) : ''}`);
-    const keyboard = shown.map(c => [btn(`${icon(c)} ${clip(c.name || prettyPhone(c.phone), 28)} · ${ago(c.updated)}`, 'p:c:' + c.phone)]);
+    const keyboard = shown.map(c => [btn(`${icon(c)} ${clip(c.name || handle(c), 28)} · ${ago(c.updated)}`, 'p:c:' + c.phone)]);
     const preparing = owner(chat).conversations?.[owner(chat).activeThread];
     if (kind === 'orders' && preparing?.pending) keyboard.push([btn('📝 The order you are preparing here', 'p:mydraft')]);
     keyboard.push([btn('🔄 Refresh', 'p:l:' + kind), ...back()]);
@@ -273,6 +313,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
         text: [note, `👤 ${prettyPhone(phone)}`, `No WhatsApp chat with ${prettyPhone(phone)} in the last 7 days.`,
           why === 'stopped' ? '⛔ The bot does not attend to them.' : why === 'off' ? '💤 The bot is not attending to them.' : '🤖 The bot answers when they write.',
           brief ? '📌 Your instructions: ' + clip(brief, 500) : '',
+          isUserId(phone) ? '' : 'If they have written already, WhatsApp may be hiding their number: type their name or @username instead.',
           'WhatsApp only lets the shop write to someone who messaged us in the last 24 hours. You can set the bot up for them now, and it starts when they write.'].filter(Boolean).join('\n\n'),
         keyboard: [attendButtons(phone, why, attending().only.includes(phone)), briefRow, [btn('🔎 Another number', 'p:find'), ...back()]].filter(row => row.length),
       };
@@ -308,7 +349,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     keyboard.push([btn('🔄 Refresh', 'p:c:' + p), btn('⬅️ Chats', 'p:l:need')]);
     return {
       phone: p,
-      text: [note, `👤 ${c.name ? c.name + ' · ' : ''}${prettyPhone(p)}`,
+      text: [note, `👤 ${c.name ? c.name + ' · ' : ''}${handle(c)}`,
         [stateLine, c.tagged ? '🎯 Tagged: the bot attends to them and not to everyone.' : '', c.waiting ? `${c.waiting} message${c.waiting > 1 ? 's' : ''} from them not answered yet.` : ''].filter(Boolean).join('\n'),
         c.lastInboundAt ? (open ? `Last message from them ${ago(c.lastInboundAt)} · you can write to them for ${left(c.windowLeft)} more.`
           : `⛔ They last wrote ${ago(c.lastInboundAt)}. WhatsApp only lets us write after they message again.`) : '',
@@ -319,6 +360,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     };
   }
 
+  const typed = text => (phoneFrom(text) ? { number: text } : /^@/.test(text) ? { username: text.slice(1) } : { name: text });
   const prompt = (text, cancel = 'p:x') => ({ text, keyboard: [[btn('✖️ Cancel', cancel)]] });
 
   // The bot writes a message for the customer from the admin's instruction; it goes only when they press Send.
@@ -421,13 +463,13 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     switch (action) {
       case 'l': return show(chat, at, listView(['need', 'orders', 'all'].includes(arg) ? arg : 'need', chat));
       case 'c': await clearMode(chat); return show(chat, at, cardView(arg));
-      case 'find': await setMode(chat, { mode: 'find' }); return show(chat, at, prompt('🔎 Send the customer’s WhatsApp number, like 0241234567 or +233241234567.'));
+      case 'find': await setMode(chat, { mode: 'find' }); return show(chat, at, prompt('🔎 Send the customer’s name, @username or WhatsApp number, like 0241234567.'));
       case 't': return takeOver(chat, at, arg);
       case 'h': return stop(chat, at, arg);
       case 'bc': await clearMode(chat); return show(chat, at, controlView());
       case 'only': return show(chat, at, pickView(chat, arg));
       case 'pt': return pick(chat, at, arg, extra);
-      case 'stop': await setMode(chat, { mode: 'stop' }); return show(chat, at, prompt('⛔ Send the WhatsApp number the bot should not attend to, like 0241234567 or +233241234567.', 'p:bc'));
+      case 'stop': await setMode(chat, { mode: 'stop' }); return show(chat, at, prompt('⛔ Who should the bot not attend to? Send their name, @username or WhatsApp number, like 0241234567.', 'p:bc'));
       case 'o': return tag(chat, at, arg);
       case 'o1': return tag(chat, at, arg, 'only');
       case 'oa': return tag(chat, at, arg, 'add');
@@ -532,7 +574,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       if (menu === 'menu') await show(chat, undefined, await menuView());
       else if (menu === 'control' && whatsapp) await show(chat, undefined, controlView());
       else if (!whatsapp) await show(chat, undefined, { text: 'WhatsApp is switched off on this bot.', keyboard: [back()] });
-      else if (menu === 'find') { await setMode(chat, { mode: 'find' }); await show(chat, undefined, prompt('🔎 Send the customer’s WhatsApp number, like 0241234567 or +233241234567.')); }
+      else if (menu === 'find') { await setMode(chat, { mode: 'find' }); await show(chat, undefined, prompt('🔎 Send the customer’s name, @username or WhatsApp number, like 0241234567.')); }
       else await show(chat, undefined, listView(menu, chat));
       return true;
     }
@@ -542,17 +584,14 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       await clearMode(chat);
       switch (step.mode) {
         case 'find': {
-          const phone = phoneFrom(text);
-          if (!phone) { await setMode(chat, { mode: 'find' }); await show(chat, undefined, prompt('That doesn’t look like a WhatsApp number. Send it like 0241234567 or +233241234567.')); return true; }
-          await show(chat, undefined, cardView(phone));
+          await attendTo(chat, { ...(attendRequest(text) || { action: 'open', ...typed(text) }), again: 'find' });
           return true;
         }
         case 'only': case 'stop': {
-          const phone = phoneFrom(text);
-          if (!phone) { await setMode(chat, { mode: step.mode }); await show(chat, undefined, prompt('That doesn’t look like a WhatsApp number. Send it like 0241234567 or +233241234567.', 'p:bc')); return true; }
-          if (step.mode === 'stop') await stop(chat, undefined, phone);
-          // Sent from the tick list: the same as ticking them. While the bot is on for everyone, it asks first.
-          else await tag(chat, undefined, phone, attending().mode === 'on' ? '' : 'add');
+          // Typed under the tick list: the same as ticking them. A longer text is an ordinary question for the assistant.
+          const asked = attendRequest(text);
+          if (!asked && !phoneFrom(text) && !/^@/.test(text) && (text.split(/\s+/).length > 4 || /\?$/.test(text))) break;
+          await attendTo(chat, { ...(asked || { action: step.mode === 'stop' ? 'stop' : 'attend', ...typed(text) }), again: step.mode });
           return true;
         }
         case 'brief': {
@@ -576,9 +615,13 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
         case 'teach': { const done = await admin.handle('/teach ' + text); await show(chat, undefined, { text: done?.text || 'Saved.', keyboard: [[btn('🎓 Teach something else', 'p:teach'), ...back()]] }); return true; }
       }
     }
+    if (whatsapp) {
+      const asked = attendRequest(text) || (/^@[\w.]{3,35}$/.test(text) ? { action: 'open', username: text.slice(1) } : null);
+      if (asked) { await attendTo(chat, asked); return true; }
+    }
     if (whatsapp && !phoneWanted) {
       const phone = phoneFrom(text);
-      if (phone) { await show(chat, undefined, cardView(phone)); return true; }
+      if (phone) { await attendTo(chat, { action: 'open', number: text }); return true; }
     }
     return false;
   }

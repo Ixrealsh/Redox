@@ -2,6 +2,8 @@
 // Docs: https://docs.kapso.ai/docs/whatsapp/send-messages/text
 //       https://docs.kapso.ai/docs/platform/webhooks/overview
 
+import { isUserId } from './customer-id.mjs';
+
 export const GRAPH_VERSION = 'v24.0';
 export const WEBHOOK_PATH = '/webhooks/kapso';
 // "sent" lets the bot notice a person replying from the Business app or Kapso
@@ -76,7 +78,7 @@ const clip = (text, max) => { const t = String(text ?? '').trim(); return t.leng
 
 // message: a string, or { text, buttons:[{id,title}] (max 3) } or { text, list:{button, rows:[{id,title,description}]} }.
 export function messageBody(to, message) {
-  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', to };
+  const base = { messaging_product: 'whatsapp', recipient_type: 'individual', ...(isUserId(to) ? { recipient: to } : { to }) };
   const text = typeof message === 'string' ? message : message?.text;
   if (message?.buttons?.length && text.length <= 1024) {
     return { ...base, type: 'interactive', interactive: { type: 'button', body: { text },
@@ -136,8 +138,18 @@ export const recentMessages = async (env, id, limit = 10, fetcher) =>
   (await kapsoFetch(env, `/platform/v1/whatsapp/messages?limit=${limit}&phone_number_id=${id}`, { fetcher }))?.data || [];
 
 // One customer's latest messages on a number (both directions), newest first. Quick or nothing: it only adds context.
-export const conversationMessages = async (env, id, phone, limit = 20, fetcher) =>
-  (await kapsoFetch(env, `/platform/v1/whatsapp/messages?limit=${Number(limit) || 20}&phone_number_id=${encodeURIComponent(id)}&phone_number=${encodeURIComponent(phone)}`, { fetcher, timeout: 5000 }))?.data || [];
+// Someone whose number is hidden is found by the conversation. (Kapso ignores filters it does not know and then returns
+// other people's messages, so without a conversation there is nothing safe to ask for.)
+export const conversationMessages = async (env, id, phone, limit = 20, fetcher, conversationId) => {
+  if (isUserId(phone) && !conversationId) return [];
+  const who = isUserId(phone) ? `conversation_id=${encodeURIComponent(conversationId)}` : `phone_number=${encodeURIComponent(phone)}`;
+  const rows = (await kapsoFetch(env, `/platform/v1/whatsapp/messages?limit=${Number(limit) || 20}&phone_number_id=${encodeURIComponent(id)}&${who}`, { fetcher, timeout: 8000 }))?.data || [];
+  return isUserId(phone) ? rows.filter(m => (m.from_user_id || m.to_user_id) === phone) : rows;
+};
+
+// The latest conversations on a number, newest first, with each person's name, @username, number or WhatsApp ID.
+export const recentConversations = async (env, id, limit = 100, fetcher) =>
+  (await kapsoFetch(env, `/platform/v1/whatsapp/conversations?per_page=${Number(limit) || 100}&phone_number_id=${encodeURIComponent(id)}`, { fetcher }))?.data || [];
 
 export function webhookUrl(env = process.env) {
   const explicit = String(env.KAPSO_WEBHOOK_URL || '').trim();

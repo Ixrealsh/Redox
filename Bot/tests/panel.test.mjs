@@ -242,7 +242,7 @@ test('the menu keyboard, the chat lists and replies to alerts after a restart', 
   assert.match(t.last().text, /REDOX control panel[^]*1 chat needs you/);
   await t.say('🔎 Find a number');
   await t.say('not a number');
-  assert.match(t.last().text, /doesn’t look like a WhatsApp number/);
+  assert.match(t.last().text, /can’t find “not a number”/);
   await t.say('+233 24 000 0000');
   assert.match(t.last().text, /👤 Ama/);
   // The alert's link was lost in a restart: its text still says who it is about.

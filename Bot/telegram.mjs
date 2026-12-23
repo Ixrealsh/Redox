@@ -12,6 +12,7 @@ import { alertKeyboard, createPanel, MENU_KEYBOARD, phoneInCard } from './telegr
 import { attendAgain, attendance, stopAttending } from './attend.mjs';
 import { publicBaseUrl } from './admin-api.mjs';
 import { webhookUrl } from './kapso-api.mjs';
+import { handleOf, isCustomer, isUserId } from './customer-id.mjs';
 
 export const TELEGRAM_PATH = '/telegram/webhook';
 // Telegram sends this with every webhook call, so only Telegram can post updates to the bot.
@@ -167,17 +168,18 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
     }
     if (whatsapp && !callback && text) {
       const note = value => api('sendMessage', { chat_id: chat, text: value, link_preview_options: { is_disabled: true } });
+      const toWhom = phone => { const c = whatsapp.info?.(phone); return isUserId(phone) ? [c?.name, handleOf(c || { phone })].filter(Boolean).join(' · ') : 'WhatsApp +' + phone; };
       const relay = async (phone, body) => {
         try {
           await whatsapp.sendTo(phone, body);
-          return api('sendMessage', { chat_id: chat, text: `✅ Sent to WhatsApp +${phone}.\nThe bot keeps helping in this chat. Tap ⛔ if it should stay out.`, link_preview_options: { is_disabled: true },
+          return api('sendMessage', { chat_id: chat, text: `✅ Sent to ${toWhom(phone)}.\nThe bot keeps helping in this chat. Tap ⛔ if it should stay out.`, link_preview_options: { is_disabled: true },
             reply_markup: { inline_keyboard: [[{ text: '👀 Open chat', callback_data: 'p:c:' + phone }, { text: '⛔ Stop attending', callback_data: 'p:h:' + phone }]] } });
-        } catch (error) { return note(`❌ Not sent to +${phone}: ${error.message}`); }
+        } catch (error) { return note(`❌ Not sent to ${toWhom(phone)}: ${error.message}`); }
       };
       // Replying to a WhatsApp alert or chat card answers that customer directly. After a restart the
       // link may be gone; the alert's own text still says who it is about.
       const replied = message.reply_to_message;
-      const alertPhone = replied && (state.waAlerts?.[replied.message_id] || (!owner.messageThreads[replied.message_id] && phoneInCard(replied.text)));
+      const alertPhone = replied && (state.waAlerts?.[replied.message_id] || (!owner.messageThreads[replied.message_id] && (whatsapp.info?.(phoneInCard(replied.text))?.phone || phoneInCard(replied.text))));
       if (alertPhone && !text.startsWith('/')) {
         await panel.clearMode(chat);
         // The bot asked: the reply is for the bot, which tells the customer in its own words.
@@ -188,9 +190,10 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
         if (questionId && brain) { const offer = admin.offerLearning(questionId, text); return send(chat, offer.text, offer.keyboard); }
         return;
       }
-      const command = /^\/(wasay|wabot|wahold|wastatus)(?:@\w+)?(?:\s+\+?(\d{7,15}))?(?:\s+([\s\S]+))?$/i.exec(text);
+      const command = /^\/(wasay|wabot|wahold|wastatus)(?:@\w+)?(?:\s+\+?(\d{7,15}|@[\w.]{3,35}))?(?:\s+([\s\S]+))?$/i.exec(text);
       if (command) {
-        const [, name, phone, body] = command;
+        const [, name, typed, body] = command;
+        const phone = whatsapp.info?.(typed)?.phone || (typed?.startsWith('@') ? '' : typed);
         const verb = name.toLowerCase();
         if (verb === 'wastatus') {
           const st = whatsapp.status();
@@ -207,17 +210,18 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
         if (brain) { try { await (verb === 'wabot' ? attendAgain : stopAttending)(brain, phone); } catch (error) { return note('❌ ' + error.message); } }
         const done = verb === 'wabot' ? whatsapp.resume(phone) : whatsapp.pause(phone);
         if (!done && !brain) return note('No recent WhatsApp chat with that number.');
-        return note(verb === 'wabot' ? `🤖 The bot is attending to +${phone} again.` : `⛔ The bot does not attend to +${phone} until you send /wabot ${phone}. Reply to their alerts or use /wasay to answer.`);
+        return note(verb === 'wabot' ? `🤖 The bot is attending to ${toWhom(phone).replace('WhatsApp ', '')} again.` : `⛔ The bot does not attend to ${toWhom(phone).replace('WhatsApp ', '')} until you send /wabot ${typed}. Reply to their alerts or use /wasay to answer.`);
       }
     }
     if (whatsapp && !callback && /^\/wa(?:\s|$)/i.test(text || '')) {
-      const phone = text.slice(3).trim().replace(/^\+/, '');
+      const typed = text.slice(3).trim().replace(/^\+/, '');
+      const phone = whatsapp.info?.(typed)?.phone || typed;
       if (!phone) {
         const label = s => s.needsReview ? '⚠️ delivery issue' : s.paused ? (s.pauseReason === 'order' ? '🛒 order to finish' : '🙋 with staff') : '🤖 bot';
-        const rows = whatsapp.list().map(({phone,session:s}) => `${s.name ? s.name + ' · ' : ''}${phone} · ${label(s)}`);
+        const rows = whatsapp.list().map(({phone,session:s}) => `${s.name ? s.name + ' · ' : ''}${isUserId(phone) ? handleOf({ phone, username: s.username }) : phone} · ${label(s)}`);
         return send(chat, rows.length ? rows.join('\n') + '\nSend a number to open that chat with buttons, or tap 💬 Chats.' : 'No WhatsApp chats in the last week.');
       }
-      if (!/^\d{7,15}$/.test(phone)) return send(chat, 'Use /wa followed by the number with country code.');
+      if (!isCustomer(phone)) return send(chat, 'Use /wa followed by the number with country code.');
       return importChat(phone, message.message_id);
     }
     // The panel: the menu keyboard, a step started with a button, or a customer's number.
@@ -496,8 +500,18 @@ export async function startTelegram(config, env = process.env, whatsapp, brain) 
     brain?.chatSave?.(STATE_KEY, state);
   };
   const save = () => (saving = saving.then(write, write));
+  // Telegram is sometimes slow to connect from the server. A dropped connection is tried again, so a tap is never lost.
+  const reach = async (...args) => {
+    for (let attempt = 1; ; attempt++) {
+      try { return await fetch(...args.map(a => (typeof a === 'function' ? a() : a))); }
+      catch (error) {
+        if (attempt >= 4 || !(error instanceof TypeError)) throw error;
+        await new Promise(r => setTimeout(r, 400 * attempt));
+      }
+    }
+  };
   const api = async (method, body) => {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(35000) });
+    const response = await reach(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, () => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(35000) }));
     const result = await response.json().catch(() => ({ ok: false }));
     if (!result.ok) {
       const error = new Error(`Telegram ${method} failed (${result.error_code || response.status})${result.description ? ': ' + result.description : ''}`);

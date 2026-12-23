@@ -8,7 +8,7 @@ import { searchStore } from './store-client.mjs';
 import { startTelegram, TELEGRAM_PATH } from './telegram.mjs';
 import { configuredModels } from './ai-provider.mjs';
 import { describeError, logError } from './errors.mjs';
-import { conversationMessages, ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
+import { conversationMessages, recentConversations, ensureWebhook, webhookUrl, WEBHOOK_PATH } from './kapso-api.mjs';
 import { openBrain } from './brain.mjs';
 import { ADMIN_PATH, adminHandler, publicBaseUrl } from './admin-api.mjs';
 import { startLearner } from './learner.mjs';
@@ -57,7 +57,10 @@ const whatsapp = process.env.KAPSO_ENABLED === 'true'
     // Replies arrive at a person's typing pace, with "typing…" showing. KAPSO_TYPING_MS=0 answers at once.
     typingMs: Number(process.env.KAPSO_TYPING_MS ?? 40),
     // A chat the bot has no record of is read back from WhatsApp, so it continues instead of starting over.
-    fetchHistory: (phoneNumberId, phone) => conversationMessages(process.env, phoneNumberId, phone, 20) }) : undefined;
+    fetchHistory: (phoneNumberId, phone, conversationId) => conversationMessages(process.env, phoneNumberId, phone, 20, undefined, conversationId),
+    // Everyone who wrote lately, people with a hidden number included.
+    fetchChats: phoneNumberId => recentConversations(process.env, phoneNumberId) }) : undefined;
+void whatsapp?.sync();
 let stopTelegram = () => {};
 // A Telegram outage at boot must not take WhatsApp down with it: retry in the background.
 // (Except when a server copy owns Telegram: a computer then leaves it alone.)

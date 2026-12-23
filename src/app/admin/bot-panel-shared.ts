@@ -45,7 +45,9 @@ export function ago(at?: number, now = Date.now()): string {
   return d === 1 ? 'yesterday' : `${d} days ago`;
 }
 
-export const showPhone = (phone: string) => (phone ? `+${phone.replace(/\D/g, '')}` : '');
+// People with a WhatsApp username can hide their number: they are known by an ID like GH.1000… instead.
+export const hasPhone = (phone: string) => /^\+?\d[\d\s-]*$/.test(phone);
+export const showPhone = (phone: string) => (phone && !hasPhone(phone) ? 'number hidden by WhatsApp' : phone ? `+${phone.replace(/\D/g, '')}` : '');
 export const waLink = (phone: string) => `https://wa.me/${phone.replace(/\D/g, '')}`;
 
 export const money = (value: unknown) => {

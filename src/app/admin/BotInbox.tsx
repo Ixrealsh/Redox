@@ -11,7 +11,7 @@ import {
   paymentLines,
   type BotOrderData
 } from '@/lib/bot-messages';
-import { ago, DAY, money, showPhone, type BotAct, type BotData } from './bot-panel-shared';
+import { ago, DAY, hasPhone, money, showPhone, type BotAct, type BotData } from './bot-panel-shared';
 import ds from './DeliverySettingsPanel.module.css';
 import styles from './BotPanel.module.css';
 
@@ -197,7 +197,7 @@ export function BotInbox({ data, act, busy, goTeach }: { data: BotData; act: Bot
             <strong>{item.title}</strong>
             <div className={styles.who}>
               {item.name ? `${item.name} · ` : ''}
-              <a href={`tel:${showPhone(item.phone)}`}>{showPhone(item.phone)}</a> · {ago(item.updated)}
+              {hasPhone(item.phone) ? <a href={`tel:${showPhone(item.phone)}`}>{showPhone(item.phone)}</a> : showPhone(item.phone)} · {ago(item.updated)}
             </div>
           </div>
           <div className={styles.badges}>

@@ -89,6 +89,10 @@ The old commands keep working:
 
 You get an alert when a customer asks for a person, confirms an order (with the summary), when a reply cannot be delivered, or when the AI is down (at most every 30 minutes).
 
+**Say who in your own words.** Type "attend to @yaw_demo", "attend to Ama, offer her 45 each", "attend to 0241234567" or "stop attending to Ama" in Telegram. One clear match is done at once (words after the person become the instructions for them); several are offered as buttons. Names are the ones people chose on WhatsApp, not the ones saved on your phone.
+
+**People with a hidden number.** Someone with a WhatsApp username can hide their number. WhatsApp then gives the bot an ID (`GH.…`) instead, and the bot reads, lists and answers them by it. The list is also read from Kapso at start and when you open it, so people who wrote while the bot was down are there too.
+
 **Chats the bot is not attending to** (it is off, or you stopped it for them) do not send every message to Telegram. The bot gives the team 2 minutes to answer (10 if someone on the team wrote to that person in the last 10 minutes; `KAPSO_ALERT_WAIT_MINUTES` changes the 2). If nobody has, it reads the chat and alerts you only when it is 🔴 urgent (a complaint, a payment, someone asking for a person) or 🛍 someone wants to buy, with buttons to let the bot attend or to reply yourself. The same person is not reported again for the same thing for 3 hours, unless the team answers and they come back.
 
 ## 4. The brain: memory, teaching and training

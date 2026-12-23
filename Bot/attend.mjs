@@ -3,9 +3,10 @@
 //   only  just the tagged numbers (the switch is off, and these are the exceptions)
 //   off   nobody: the bot sends nothing at all
 // Kept in the bot's settings (whatsapp, only, stopped), so restarts and new deploys never change it.
-const digits = v => String(v ?? '').replace(/\D/g, '');
+// People are kept by number, or by WhatsApp ID when their number is hidden (customer-id.mjs).
+import { customerId as digits, isCustomer } from './customer-id.mjs';
 
-export const phoneList = value => [...new Set(String(value || '').split(',').map(digits).filter(n => /^\d{7,15}$/.test(n)))];
+export const phoneList = value => [...new Set(String(value || '').split(',').map(digits).filter(isCustomer))];
 
 /** { mode: 'on' | 'only' | 'off', only: [numbers], stopped: [numbers] } */
 export function attendance(settings = {}) {

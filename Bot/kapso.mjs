@@ -9,6 +9,7 @@ import { KapsoError, markRead as kapsoMarkRead, phoneNumberIds, plainText, sendM
 import { describeError } from './errors.mjs';
 import { chatText, typingTime } from './voice.mjs';
 import { attendance, quietFor } from './attend.mjs';
+import { cleanUsername, customerId, handleOf, isCustomer, isUserId } from './customer-id.mjs';
 import { storeRequest, summarizeChat } from './assistant.mjs';
 import { chatSignal, plainSignal } from './signals.mjs';
 
@@ -59,6 +60,9 @@ const turnOf = j => ({ role: 'user', content: j.extra?.understood === 'voice' ? 
 // What the shopper sent, as text the assistant understands, plus useful extras.
 export function inboundContent(m) {
   const type = m?.type;
+  // They corrected a message: the new wording. A deleted message says nothing.
+  if (type === 'edit') return { text: m.edit?.message?.text?.body?.trim() };
+  if (type === 'revoke') return {};
   if (type === 'text') return { text: m.text?.body?.trim() };
   if (type === 'interactive') {
     const r = m.interactive?.button_reply || m.interactive?.list_reply;
@@ -93,7 +97,7 @@ export function rebuildHistory(messages, { skip = new Set(), since = 0, limit = 
   const at = m => Number(m.timestamp) * 1000 || 0;
   const turns = [];
   for (const m of [...(messages || [])].reverse().sort((a, b) => at(a) - at(b))) {
-    if (!m || skip.has(m.id) || (at(m) && at(m) < since) || ['reaction', 'system', 'ephemeral', 'unsupported'].includes(m.type)) continue;
+    if (!m || skip.has(m.id) || (at(m) && at(m) < since) || ['reaction', 'system', 'ephemeral', 'unsupported', 'revoke', 'edit'].includes(m.type)) continue;
     const inbound = m.kapso?.direction ? m.kapso.direction === 'inbound' : !m.to;
     const c = inboundContent(m);
     const said = c.text || (c.transcript ? '(voice note) ' + c.transcript : '') || m.interactive?.body?.text?.trim() || (typeof m.kapso?.content === 'string' ? m.kapso.content.trim() : '');
@@ -135,7 +139,7 @@ const INBOX_TITLE = {
 const PANEL_HINT = { buying: 'Let the bot attend to them, or attend to them yourself.', urgent: 'Attend to them yourself, or let the bot attend.', ask: 'Reply to this message with your answer. The bot tells them in its own words and carries on.', order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
 
 export function alertText(kind, phone, s = {}, detail = '') {
-  const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
+  const who = `${s.name ? s.name + ' · ' : ''}${handleOf({ phone, username: s.username })}`;
   const recent = (s.history || []).slice(-6).map(m => `${m.role === 'user' ? 'Customer' : 'Shop'}: ${String(m.content).slice(0, 300)}`);
   return [
     `${ALERT_HEAD[kind] || ALERT_HEAD.human}\nWhatsApp ${who}`,
@@ -173,6 +177,8 @@ export function openKapso(config, env = process.env, {
   orderRetryMs = 2500,
   // (phoneNumberId, phone) => Kapso's latest messages with that customer, newest first. Rebuilds a chat the bot has no record of.
   fetchHistory,
+  // (phoneNumberId) => Kapso's recent conversations, so people who wrote before the bot knew them are on the list too.
+  fetchChats,
   // Milliseconds of "typing…" per character before a reply goes, so it arrives at a person's pace (0 = at once).
   typingMs = 0,
   // Buttons and menus under messages. Off: plain messages, the way a person writes.
@@ -226,10 +232,30 @@ export function openKapso(config, env = process.env, {
   const ours = id => !!db.prepare('SELECT 1 FROM outbox WHERE id=?').get(String(id));
   const remember = (id, k) => { if (id) db.prepare('INSERT OR IGNORE INTO outbox VALUES(?,?,?)').run(String(id), k, now()); };
   const find = phone => {
+    if (!phone) return undefined;
     const row = db.prepare(`SELECT sender FROM chats WHERE sender IN (${ids.map(() => '?').join(',')}) AND updated>? ORDER BY updated DESC LIMIT 1`)
-      .get(...ids.map(id => key(id, phone)), now() - memory);
-    return row && { k: row.sender, pid: parts(row.sender)[0] };
+      .get(...ids.map(id => key(id, phone)), now() - memory)
+      // The same person by their other identity: a WhatsApp ID, a number learned later, or @username.
+      || db.prepare(`SELECT sender FROM chats WHERE updated>? AND (json_extract(data,'$.userId')=? OR json_extract(data,'$.number')=? OR '@'||lower(json_extract(data,'$.username'))=?) ORDER BY updated DESC LIMIT 1`)
+        .get(now() - memory, phone, phone, String(phone).toLowerCase());
+    return row && ids.includes(parts(row.sender)[0]) ? { k: row.sender, pid: parts(row.sender)[0] } : undefined;
   };
+  // Who a WhatsApp event is about. WhatsApp leaves the number out for people with a username, so the ID counts too;
+  // a chat keeps the identity it started with, whichever of the two arrives next.
+  function identity(pid, phone, userId) {
+    phone = String(phone ?? '').replace(/\D/g, '');
+    if (!isCustomer(phone)) phone = '';
+    userId = isUserId(userId) ? userId : '';
+    const has = k => !!db.prepare('SELECT 1 FROM chats WHERE sender=?').get(k);
+    if (phone && has(key(pid, phone))) return { id: phone, phone, userId };
+    if (userId) {
+      const row = has(key(pid, userId)) ? { sender: key(pid, userId) }
+        : db.prepare("SELECT sender FROM chats WHERE sender LIKE ? AND json_extract(data,'$.userId')=? ORDER BY updated DESC LIMIT 1").get(pid + ':%', userId);
+      if (row) return { id: parts(row.sender)[1], phone, userId };
+    }
+    return { id: phone || userId, phone, userId };
+  }
+  const know = (s, { phone, userId, username }) => { if (phone) s.number = phone; if (userId) s.userId = userId; if (username) s.username = cleanUsername(username); };
   // After a restart (on Render without a disk, the chat file starts empty), bring back the recent chats
   // and the learner's bookmarks from the database before answering anyone.
   const bootAt = now();
@@ -256,6 +282,56 @@ export function openKapso(config, env = process.env, {
       if (restored) console.log(`[whatsapp] restored ${restored} chat(s) from the database`);
     } catch (error) { console.warn('[whatsapp] could not restore chats from the database:', describeError(error)); }
   })();
+
+  // The people list from WhatsApp itself: anyone who wrote in the last days and has no chat here yet (they wrote while
+  // the bot was down, or hide their number) is added with what was said, so the team can find them and give access.
+  let syncing;
+  let syncedAt = 0;
+  async function syncChats() {
+    await ready;
+    let added = 0;
+    for (const pid of ids) {
+      const recent = (await fetchChats(pid) || []).filter(c => Date.parse(c.last_active_at) > now() - memory);
+      const missing = [];
+      for (const c of recent) {
+        const who = identity(pid, c.phone_number, c.business_scoped_user_id);
+        if (!who.id || !allowed(who.id)) continue;
+        const row = db.prepare('SELECT data FROM chats WHERE sender=?').get(key(pid, who.id));
+        if (row) {
+          const s = JSON.parse(row.data);
+          know(s, { ...who, username: c.username });
+          if (!s.name && c.contact_name) s.name = String(c.contact_name).slice(0, 60);
+          if (JSON.stringify(s) !== row.data) db.prepare('UPDATE chats SET data=? WHERE sender=?').run(JSON.stringify(s), key(pid, who.id));
+        } else if (Date.parse(c.last_active_at) < now() - 15000) missing.push({ c, who });
+      }
+      while (missing.length && !stopped) {
+        await Promise.all(missing.splice(0, 4).map(async ({ c, who }) => {
+          const k = key(pid, who.id);
+          try {
+            const history = rebuildHistory(await fetchHistory(pid, who.id, c.id), { since: now() - memory });
+            // They wrote while this was loading: that message builds the chat itself.
+            if (!history.length || db.prepare('SELECT 1 FROM chats WHERE sender=?').get(k) || db.prepare('SELECT 1 FROM inbox WHERE sender=?').get(k)) return;
+            const s = { phoneNumberId: pid, history, conversationId: c.id, lastInboundAt: Date.parse(c.kapso?.last_inbound_at) || 0, reconciledAt: now() };
+            if (c.contact_name) s.name = String(c.contact_name).slice(0, 60);
+            know(s, { ...who, username: c.username });
+            const at = Date.parse(c.last_active_at);
+            db.prepare('INSERT OR IGNORE INTO chats VALUES(?,?,?)').run(k, at, JSON.stringify(s));
+            brain?.chatSave?.(k, s, at);
+            added++;
+          } catch (error) { console.warn('[whatsapp] could not read the chat of', maskPhone(who.id), describeError(error)); }
+        }));
+      }
+    }
+    syncedAt = now();
+    if (added) console.log(`[whatsapp] added ${added} chat(s) from WhatsApp that were not on the list`);
+    return added;
+  }
+  /** Brings the list up to date with WhatsApp, at most once a minute. Never throws. */
+  function sync() {
+    if (!fetchChats || !fetchHistory || stopped) return Promise.resolve(0);
+    if (!syncing && now() - syncedAt < 60000) return Promise.resolve(0);
+    return (syncing ||= syncChats().catch(error => { console.warn('[whatsapp] could not list chats from WhatsApp:', describeError(error)); return 0; }).finally(() => { syncing = undefined; }));
+  }
 
   const running = new Map();
   const settingsNow = () => (brain?.settings ? brain.settings() : fallbackSettings) || {};
@@ -449,12 +525,13 @@ export function openKapso(config, env = process.env, {
       // No record of this chat (new to the bot, or lost): read it back from WhatsApp once, so we continue it instead of starting over.
       if (!s.history?.length && fetchHistory && !s.reconciledAt) {
         s.reconciledAt = now();
-        try { s.history = rebuildHistory(await fetchHistory(pid, from), { skip: new Set(live.map(j => j.wamid).filter(Boolean)), since: now() - memory }); }
+        try { s.history = rebuildHistory(await fetchHistory(pid, from, live.findLast(j => j.extra.conversationId)?.extra.conversationId || s.conversationId), { skip: new Set(live.map(j => j.wamid).filter(Boolean)), since: now() - memory }); }
         catch (error) { console.warn('[whatsapp] could not read earlier messages for', maskPhone(from), describeError(error)); }
         if (!s.history?.length) delete s.history;
       }
       const name = live.findLast(j => j.extra.name)?.extra.name;
       if (name) s.name = String(name).slice(0, 60);
+      for (const j of live) if (j.extra.who) know(s, j.extra.who);
       s.lastInboundAt = Math.max(...live.map(j => j.stamp), s.lastInboundAt || 0);
       let turns = live.map(turnOf);
       const arrivedAt = Math.max(...live.map(j => j.arrived || 0));
@@ -716,19 +793,24 @@ export function openKapso(config, env = process.env, {
     if (m.kapso?.direction && m.kapso.direction !== 'outbound') return;
     if (ours(m.id)) return;
     const origin = String(m.kapso?.origin || '');
-    const to = onlyDigits(m.to || item.conversation?.phone_number);
+    const who = identity(pid, m.to || item.conversation?.phone_number, m.to_user_id || item.conversation?.business_scoped_user_id);
+    const to = who.id;
+    // A deleted or corrected message is not a new reply.
+    if (['revoke', 'edit', 'reaction'].includes(m.type)) return;
     // Chats copied in when the number was connected: only learn the shop's standard texts from them.
-    if (origin === 'history_sync') { if (digits.test(to)) repeatedAppText(to, m); return; }
+    if (origin === 'history_sync') { if (isCustomer(to)) repeatedAppText(to, m); return; }
     // Only a clearly human origin pauses the bot; API sends (this bot, scripts) never do.
     const human = origin === 'business_app' || (/inbox|dashboard|manual|human|agent|app/i.test(origin) && !/cloud_api|^api$/i.test(origin));
     if (!human) return;
-    if (!digits.test(to) || !allowed(to)) return;
+    if (!isCustomer(to) || !allowed(to)) return;
     const k = key(pid, to);
     // A quick reply the team reuses for every customer ("Payment received ✅ …") is still their instruction.
     if (origin === 'business_app' && !staffInstruction(m.text?.body || m.kapso?.content) && automaticAppMessage(k, to, m)) return;
     const echo = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':' + m.id, k, Number(m.timestamp) * 1000, '', 'echo');
     if (!echo.changes) return;
     const s = load(k);
+    know(s, { ...who, username: item.conversation?.username });
+    if (!s.name && item.conversation?.contact_name) s.name = String(item.conversation.contact_name).slice(0, 60);
     const content = m.text?.body || m.kapso?.content;
     if (content) s.history = [...(s.history || []), { role: 'assistant', content: String(content), staff: true, seq: Number(echo.lastInsertRowid) }].slice(-30);
     // The bot reads what the team wrote and keeps answering alongside them; it never goes quiet for it.
@@ -743,8 +825,8 @@ export function openKapso(config, env = process.env, {
   }
 
   function handleFailed(pid, m, item) {
-    const to = onlyDigits(m.to || m.recipient_id || item.conversation?.phone_number);
-    if (!digits.test(to)) return;
+    const to = identity(pid, m.to || m.recipient_id || item.conversation?.phone_number, m.to_user_id || m.recipient_user_id || item.conversation?.business_scoped_user_id).id;
+    if (!isCustomer(to)) return;
     const k = key(pid, to);
     if (!db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(k + ':failed:' + m.id, k, now(), '', 'failure').changes) return;
     const e = m.errors?.[0] || m.kapso?.error || m.kapso?.errors?.[0] || m.error || {};
@@ -759,11 +841,14 @@ export function openKapso(config, env = process.env, {
 
   function handleReceived(pid, m, item, stamp) {
     if (m.kapso?.direction === 'outbound') return;
-    const from = onlyDigits(m.from || item.conversation?.phone_number);
-    if (!digits.test(from) || !allowed(from)) return;
+    const who = identity(pid, m.from || item.conversation?.phone_number, m.from_user_id || item.conversation?.business_scoped_user_id);
+    const from = who.id;
+    if (!isCustomer(from)) { console.warn('[whatsapp] a message came without a number or WhatsApp ID, so it could not be read'); return; }
+    if (!allowed(from)) return;
     const content = inboundContent(m);
     if (!content.text && !content.media) return;
-    const extra = { ...content, name: item.conversation?.contact_name || m.profile?.name || undefined };
+    const extra = { ...content, name: item.conversation?.contact_name || m.kapso?.contact_name || m.profile?.name || undefined,
+      who: { phone: who.phone, userId: who.userId, username: m.username || item.conversation?.username || undefined }, conversationId: item.conversation?.id || m.kapso?.whatsapp_conversation_id };
     delete extra.text;
     const k = key(pid, from);
     const inserted = db.prepare('INSERT OR IGNORE INTO inbox (id,sender,stamp,text,state,wamid,extra,arrived) VALUES (?,?,?,?,?,?,?,?)')
@@ -914,8 +999,8 @@ export function openKapso(config, env = process.env, {
   // Staff replies from the admin panel (or Telegram). The bot reads them and keeps answering alongside the team.
   // asBot: the bot's own words, passing on the team's answer to something it asked. The chat stays with the bot.
   async function sendTo(phone, text, { asBot = false } = {}) {
-    phone = onlyDigits(phone);
-    const found = find(phone);
+    const found = find(customerId(phone));
+    if (found) phone = parts(found.k)[1];
     if (!found) throw new Error('No recent WhatsApp chat with that number. They need to message the shop first.');
     const s = load(found.k);
     if (s.lastInboundAt && now() - s.lastInboundAt > DAY) {
@@ -968,7 +1053,7 @@ export function openKapso(config, env = process.env, {
     const state = why === 'stopped' ? 'hold' : why === 'off' ? 'off' : s.asking ? 'asking' : s.waitTeam || waiting ? 'waiting' : s.needsReview ? 'failed'
       : s.paused && ATTENTION_KINDS.has(s.pauseReason) && !s.staffReplied ? 'attention' : 'bot';
     const windowLeft = s.lastInboundAt ? Math.max(0, DAY - (now() - s.lastInboundAt)) : 0;
-    return { phone, pid, name: s.name || '', state, tagged: mode === 'only' && only.includes(phone), asking: s.asking?.question || '', waiting, order, windowLeft, updated, lastInboundAt: s.lastInboundAt || 0,
+    return { phone, pid, name: s.name || '', username: s.username || '', number: isUserId(phone) ? s.number || '' : phone, state, tagged: mode === 'only' && only.includes(phone), asking: s.asking?.question || '', waiting, order, windowLeft, updated, lastInboundAt: s.lastInboundAt || 0,
       note: s.waitTeam?.note || s.attentionNote || (s.needsReview ? s.lastError || '' : ''), orderSummary: s.orderSummary || '',
       total: s.orderData?.total, items: s.draft?.items || [], history: s.history || [] };
   }
@@ -977,14 +1062,14 @@ export function openKapso(config, env = process.env, {
     return db.prepare('SELECT sender, data, updated FROM chats WHERE updated>? ORDER BY updated DESC LIMIT ?').all(now() - memory, limit)
       .filter(r => ids.includes(parts(r.sender)[0])).map(r => chatInfo(r.sender, JSON.parse(r.data), r.updated));
   }
-  const info = phone => { const f = find(onlyDigits(phone)); return f ? chatInfo(f.k) : null; };
+  const info = phone => { const f = find(customerId(phone)); return f ? chatInfo(f.k) : null; };
 
   /**
    * "Bot, take over": the bot handles this chat again from now, and answers right away whatever the customer
    * sent that no one has answered (voice notes and photos it could not read are tried again).
    */
   function takeOver(phone) {
-    const found = find(onlyDigits(phone));
+    const found = find(customerId(phone));
     if (!found) return null;
     const { k } = found;
     const s = load(k);
@@ -1030,7 +1115,7 @@ export function openKapso(config, env = process.env, {
    * 'details' sends the payment details. Returns { ok, text }.
    */
   async function orderAction(phone, action, { paymentMethod, momoNetwork, text } = {}) {
-    const found = find(onlyDigits(phone));
+    const found = find(customerId(phone));
     if (!found) return { ok: false, text: 'No recent WhatsApp chat with that number.' };
     const { k, pid } = found;
     phone = parts(k)[1];
@@ -1080,7 +1165,7 @@ export function openKapso(config, env = process.env, {
 
   /** Waits (up to ms) until the bot has finished answering this chat. */
   async function settle(phone, ms = 60000) {
-    const f = find(onlyDigits(phone));
+    const f = find(customerId(phone));
     const task = f && running.get(f.k);
     if (!task) return;
     let timer;
@@ -1130,7 +1215,7 @@ export function openKapso(config, env = process.env, {
 
   // Session changes the admin panel may make: the order now waiting for payment, or a finished basket.
   function update(phone, patch = {}) {
-    const found = find(onlyDigits(phone));
+    const found = find(customerId(phone));
     if (!found) return false;
     const s = load(found.k);
     if ('awaitingPayment' in patch) {
@@ -1148,7 +1233,7 @@ export function openKapso(config, env = process.env, {
   }
 
   function setPaused(phone, paused) {
-    phone = onlyDigits(phone);
+    phone = customerId(phone);
     const found = find(phone);
     if (!found) return false;
     const s = load(found.k);
@@ -1165,7 +1250,7 @@ export function openKapso(config, env = process.env, {
 
   return {
     webhook, accept, ids,
-    chat: phone => { const f = find(onlyDigits(phone)); return f ? load(f.k) : {}; },
+    chat: phone => { const f = find(customerId(phone)); return f ? load(f.k) : {}; },
     list: () => db.prepare(`SELECT sender, data FROM chats WHERE updated>? ORDER BY updated DESC LIMIT 30`).all(now() - memory)
       .filter(r => ids.includes(parts(r.sender)[0])).map(r => ({ phone: parts(r.sender)[1], phoneNumberId: parts(r.sender)[0], session: JSON.parse(r.data) })),
     sendTo,
@@ -1173,7 +1258,7 @@ export function openKapso(config, env = process.env, {
     resume: phone => setPaused(phone, false),
     pause: phone => setPaused(phone, true),
     update, studyQueue, markStudied, activity,
-    chats, info, takeOver, orderAction, settle,
+    chats, sync, info, takeOver, orderAction, settle,
     status: () => ({
       numbers: ids, testSenders: allow.map(maskPhone),
       lastWebhook: getMeta('lastWebhook'), lastSendError: getMeta('lastSendError'),

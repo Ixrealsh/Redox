@@ -4,6 +4,7 @@
 // Every request is signed with STORE_BOT_SECRET (already shared by the website
 // and the bot): HMAC-SHA256 of "<time>.<body>", sent with the time in ms. Old
 // requests and replays are refused, so a captured request cannot be reused.
+import { customerId, isCustomer } from './customer-id.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { aiStatus } from './ai-provider.mjs';
 import { describeError } from './errors.mjs';
@@ -33,7 +34,7 @@ export function verifyAdminRequest(raw, headers, secret, { now = Date.now(), see
   return '';
 }
 
-const phoneOf = value => String(value || '').replace(/\D/g, '');
+const phoneOf = customerId;
 const fail = (status, error) => ({ status, body: { error } });
 
 /** Runs one admin action. Never throws: errors come back as { status, body: { error } }. */
@@ -59,7 +60,7 @@ export async function runAdminAction(body, { whatsapp, brain, learner }) {
     }
     if (!whatsapp) return fail(503, 'WhatsApp is switched off on this bot (KAPSO_ENABLED is not true).');
     const phone = phoneOf(body.phone);
-    if (!/^\d{7,15}$/.test(phone)) return fail(400, 'A WhatsApp number with country code is needed.');
+    if (!isCustomer(phone)) return fail(400, 'A WhatsApp number with country code is needed.');
     if (action === 'send') {
       const text = String(body.text || '').trim();
       if (!text || text.length > 4000) return fail(400, 'Write a message of up to 4000 characters.');
