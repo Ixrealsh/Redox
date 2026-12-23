@@ -212,7 +212,7 @@ test('rebuildHistory keeps the bot\'s own buttons and caps long chats', () => {
 test('when the AI cannot answer, the bot never asks to resend: it waits quietly until the team replies', async () => {
   let calls = 0;
   const alerts = [];
-  const t = setup({ notify: async a => alerts.push(a), answer: async ({ text }) => {
+  const t = setup({ staffWaitMs: 0, notify: async a => alerts.push(a), answer: async ({ text }) => {
     calls++;
     if (calls === 1) throw new Error('AI down');
     if (calls === 2) return { waitTeam: true, note: 'The bot could not answer this' };

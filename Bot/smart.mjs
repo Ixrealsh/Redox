@@ -195,9 +195,9 @@ export function shelfReply(shelf, limit = 15) {
   const products = (shelf.products || []).filter(p => (p.stock || []).length && Number.isFinite(Number(p.price)));
   if (!products.length) return;
   const shown = products.slice(0, limit);
-  return ['Here’s what we have in stock right now:', ...shown.map(line),
-    ...(products.length > shown.length ? [`And ${products.length - shown.length} more. Tell me what you’re looking for and I’ll check.`] : []),
-    'Which one catches your eye? Tell me the colour and size too.'].join('\n');
+  return ['This is what we have now:', ...shown.map(line),
+    ...(products.length > shown.length ? [`And ${products.length - shown.length} more. If you want something else, tell me and I’ll check.`] : []),
+    'Which one do you like?'].join('\n');
 }
 
 // A complete, honest answer built only from the live shelf. Used when no model
@@ -218,7 +218,7 @@ export function catalogueReply(shelf, message = '', history = []) {
     if (exact.length) return [`Yes, we have ${exact.length > 1 ? 'these' : 'this'} in ${want}:`, ...exact.map(line), exact.length > 1 ? 'Which one would you like?' : 'How many would you like?'].join('\n');
     return [`We don't have ${want} right now. Here's what's in stock:`, ...picks.map(line), 'Would any of these work?'].join('\n');
   }
-  return ['Here’s what we have right now:', ...picks.map(line), 'Which one catches your eye? Tell me the colour and size too.'].join('\n');
+  return ['This is what we have now:', ...picks.map(line), 'Which one do you like?'].join('\n');
 }
 
 // Map a model's item to the exact live variant (case and size spelling tolerant).
@@ -266,7 +266,7 @@ const ALIASES = {
   delivery: 'info', delivery_info: 'info', store_info: 'info', policies: 'info',
   find_location: 'location', location_search: 'location', place: 'location',
   order_status: 'status', track: 'status', track_order: 'status', lookup_order: 'status',
-  escalate: 'handoff', human: 'handoff', handover: 'handoff', hand_off: 'handoff', ask_admin: 'handoff', transfer: 'handoff',
+  ask_owner: 'handoff', ask_team: 'handoff', escalate: 'handoff', human: 'handoff', handover: 'handoff', hand_off: 'handoff', ask_admin: 'handoff', transfer: 'handoff',
   recent_orders: 'orders', list_orders: 'orders', sales: 'summary', report: 'summary', dashboard: 'summary',
   update_status: 'set_status', order_update: 'set_status', restock: 'set_stock', update_stock: 'set_stock', stock_update: 'set_stock',
 };
@@ -290,6 +290,8 @@ export function normalizeAction(value) {
   // "type"/"tool" only count when they clearly name an action ({"type":"text"} does not).
   const hinted = [value.type, value.tool].map(name).map(n => ALIASES[n] || n).find(n => KNOWN_ACTIONS.has(n));
   let action = explicit ? ALIASES[explicit] || explicit : hinted || '';
+  // A question for the owner with the question left in another field.
+  if (/^ask_/.test(explicit) && !String(value.question || '').trim()) value = { ...value, question: String(value.query || value.reason || value.message || value.text || '') };
   const text = [value.reply, value.message, value.text, value.answer, value.content].find(v => typeof v === 'string' && v.trim());
   if (!action && text) action = 'reply';
   if (action === 'reply') return text ? { ...value, action, reply: text } : null;

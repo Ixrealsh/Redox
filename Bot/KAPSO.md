@@ -81,8 +81,8 @@ The old commands keep working:
 | --- | --- |
 | Reply to a WhatsApp alert | Your text goes to that customer. The bot reads it and keeps answering alongside you. |
 | `/wasay 233XXXXXXXXX message` | Same, without an alert to reply to. |
-| `/wabot 233XXXXXXXXX` | Ends a pause (or the team's attention) on that chat. Both also end by themselves after 12 quiet hours (`KAPSO_HANDOFF_HOURS`). |
-| `/wahold 233XXXXXXXXX` | Pauses the bot for that customer: the only thing that keeps it quiet in a chat. |
+| `/wabot 233XXXXXXXXX` | The bot attends to that customer again. (The team's attention on a chat also ends by itself after 12 quiet hours, `KAPSO_HANDOFF_HOURS`; a stop never does.) |
+| `/wahold 233XXXXXXXXX` | Stops the bot attending to that customer until `/wabot`. The same as **⛔ Stop attending** on their card. |
 | `/wa` | Recent chats: 🤖 bot, 🙋 with staff, 🛒 order to finish, ⚠️ delivery issue. |
 | `/wa 233XXXXXXXXX` then `/draft` | Opens the chat here to prepare and save the order with the usual payment buttons. |
 | `/wastatus` | Numbers, last webhook, last delivery problem. |
@@ -104,9 +104,15 @@ The bot keeps a long-term brain in **Neon Postgres** (set `DATABASE_URL`) or, wi
 | `/pin N` | The note goes into every answer (good for hours or a current promo). |
 | `/editnote N new text`, `/forget N` | Change or delete a note. |
 
-**Training.** When the bot can't answer, it tells the customer an admin is coming, alerts **every** admin, and saves the question. Then either:
+**Who it attends to (🤖 Bot control in Telegram).** *Pause completely* sends nothing to anyone, not even in chats it was handling. *Attend to one person only* (type their number, or tap 🎯 on their card) leaves everyone else alone and starts with whatever that person already asked. *⛔ Stop attending* keeps it away from one person while it serves the rest, for as long as you like. These are saved in the database, so restarts and deploys never change them; if the database can't be reached at a restart, the bot stays off.
 
-- reply to the alert in Telegram: your answer goes to the customer, and the bot asks *Save this as the answer?*; or
+**Instructions for one person.** *📌 Give the bot instructions* on a customer's card ("Wholesale buyer, GHS 45 each from 20 pieces, ask me if he wants less"). The bot follows them with that person only until you change them. Orders from someone with instructions always wait for your go-ahead, because the website's total doesn't include a special price.
+
+**When the bot asks you.** A ❓ message is a question from the bot. Reply to it in your own shorthand; the bot tells the customer in its own words and carries on.
+
+**Training.** When the bot can't answer, it asks **every** admin (❓), and saves the question when that is switched on. Then either:
+
+- reply to the ❓ message in Telegram: the bot tells the customer, then asks *Save this as the answer?*; or
 - `/questions` lists them, and `/answer N your answer` replies to everyone still waiting **and** teaches the bot. Next time the same question gets your answer instantly, with no AI call.
 
 **Customer memory.** The bot remembers each customer's name, sizes, colours, towns, what they liked and past orders, and keeps a short summary of older chats (one small AI call per dozen messages). Recent messages stay word for word. `/customer 233XXXXXXXXX` shows it, `/note 233XXXXXXXXX prefers pickup` adds a note the bot will use, `/forgetcustomer 233XXXXXXXXX` erases it.
@@ -116,8 +122,9 @@ The bot keeps a long-term brain in **Neon Postgres** (set `DATABASE_URL`) or, wi
 | You send | What happens |
 | --- | --- |
 | `/bot` | Status of everything: on or off, database, notes, open questions, who is waiting, AI. |
-| `/bot off` / `/bot on` | Off: customers get the away message once (every 6 hours at most) and every message comes to you. |
-| `/settings`, `/set away …`, `/set handoff …` | The messages customers get when the bot is off or calls an admin. |
+| `/control` (or **🤖 Bot control**) | Who the bot attends to: everyone, only the numbers you tag, or nobody. Also who it never attends to. |
+| `/bot off` / `/bot on` | Off: the bot sends nothing to anyone, and every message comes to you. On: everyone, except people you stopped. |
+| `/settings`, `/set handoff …` | The message customers get when the bot calls a person. |
 | `/set reminder 10` | Admins are reminded once if a waiting customer has no answer after 10 minutes (`0` = off). |
 | `/set style call customers boss, light Pidgin` | Extra guidance for how the bot talks. |
 | `/set learn off` | Stop saving training questions. |
@@ -133,7 +140,7 @@ On the website's admin page, open **Bot** (it shows a red count when something w
 | **Inbox** | New WhatsApp orders, payments to confirm, customers who asked for a person, and questions the bot couldn't answer. Orders go: **Give the go-ahead** (sends the total and your payment details) → the customer pays and sends a screenshot → **Payment received** (pick MoMo, bank or cash) creates the paid order, gives it its order number and messages the customer with the tracking link. **Reply** answers on WhatsApp; **Done, bot takes over** hands the chat back. Answering a question teaches the bot and can send the answer to everyone still waiting. |
 | **Teach** | Your MoMo numbers (with network and account name), bank account, payment instructions, and shop facts (hours, delivery times, returns, custom printing, socials). The bot gives customers these payment details word for word and **never any other number**: if an AI reply contains a number you didn't save, the bot sends your saved details or calls you instead. Also add, pin, edit or remove the notes the bot knows. |
 | **Learning** | Progress of learning from past chats, answers it learned waiting for your approval (approve, edit or reject), and what it knows from your sales. |
-| **Settings** | Bot on/off, whether you approve each order or the bot sends payment details at once, saving unanswered questions, the hand-off, away and style wording, reminders, and the connection status. |
+| **Settings** | Bot on/off, whether you approve each order or the bot sends payment details at once, saving unanswered questions, the hand-off and style wording, reminders, and the connection status. |
 
 **How it connects.** The website reads and writes the bot's `bot_` tables in the shared Neon database, so teaching works even while the bot is off. Sending WhatsApp messages from the panel goes to the bot itself, signed with `STORE_BOT_SECRET` (it must be the same on the website and the bot). The bot tells the website its address when it starts: `BOT_PUBLIC_URL`, else the webhook address (Render or your tunnel). Set `BOT_URL` on the website only to override that.
 
@@ -184,6 +191,8 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `KAPSO_DEBOUNCE_MS` | `1000` | How long to wait for more quick messages before answering. |
 | `KAPSO_MEMORY_DAYS` | `7` | How long a customer's chat is remembered. |
 | `KAPSO_HANDOFF_HOURS` | `12` | Quiet hours after which a chat the team was attending (or paused) is closed for them. |
+| `KAPSO_TYPING_MS` | `40` | "Typing…" time per character before a reply goes (2 to 9 seconds in all), so answers arrive at a person's pace. `0` = at once. |
+| `KAPSO_BUTTONS` | `false` | `true` puts tap buttons under WhatsApp messages again. Off, the bot writes plain messages like a person. |
 | `KAPSO_STAFF_WAIT_MS` | `20000` | While a team member is chatting with a customer (wrote in the last 5 minutes), how long the bot lets them answer a new message first. `0` = the bot answers at once. |
 | `WHATSAPP_AI_BUDGET_MS` | `60000` | Longest a customer waits for the AI, retries included. After that: an answer from live stock, or a quiet wait for the team. |
 | `AI_ATTEMPTS` | `5` | Tries per message when ModelFlare is the only AI. |
@@ -202,6 +211,6 @@ The bot only ever gives the payment details saved in Bot → Teach. It never con
 | `LEARN_BATCH` | `2` | Chats studied per step (1 to 5). |
 | `BOT_PUBLIC_URL` | webhook address | Public address the admin panel uses to reach the bot. |
 
-**The bot works alongside your team.** When the number is connected as a WhatsApp Business App number, staff can still answer from the phone, or with **Reply** in the admin panel. The bot never goes quiet for that: it reads what your team wrote and keeps answering the customer, staying consistent with them (it won't contradict a price, a promise or a decision). When the bot hands something to the team (a person asked for, a complaint, an order to check), they get the alert and the inbox item, and the bot keeps helping with everything else; the inbox item shows the whole conversation, bot replies included. To avoid double answers, while a team member is actively chatting (wrote in the last 5 minutes) the bot gives them `KAPSO_STAFF_WAIT_MS` (20 s) to answer a new message first; if they do, theirs stands. While an order waits for your go-ahead, payment details are only sent once you approve it. Only `/wahold` keeps the bot quiet in a chat. The app's own automatic messages (greeting, away message) never count as the team: a message that leaves within 8 seconds of the customer's, or the same longer text the app already sent to another customer, is treated as automatic. Turn the greeting and away messages off in the app anyway (Business tools), because the bot greets customers itself.
+**The bot works alongside your team.** When the number is connected as a WhatsApp Business App number, staff can still answer from the phone, or with **Reply** in the admin panel. The bot never goes quiet for that: it reads what your team wrote and keeps answering the customer, staying consistent with them (it won't contradict a price, a promise or a decision). When the bot hands something to the team (a person asked for, a complaint, an order to check), they get the alert and the inbox item, and the bot keeps helping with everything else; the inbox item shows the whole conversation, bot replies included. To avoid double answers, while a team member is actively chatting (wrote in the last 5 minutes) the bot gives them `KAPSO_STAFF_WAIT_MS` (20 s) to answer a new message first; if they do, theirs stands. While an order waits for your go-ahead, payment details are only sent once you approve it. Only the switch in Bot control, or stopping it for that person, keeps the bot quiet. The app's own automatic messages (greeting, away message) never count as the team: a message that leaves within 8 seconds of the customer's, or the same longer text the app already sent to another customer, is treated as automatic. Turn the greeting and away messages off in the app anyway (Business tools), because the bot greets customers itself.
 
 Chats are stored in the SQLite file and contain customer data. Restrict access to the disk and backups. Messages are sent to the configured AI providers to produce replies.

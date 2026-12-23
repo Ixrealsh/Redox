@@ -1,10 +1,11 @@
 // How the shop sounds. Every message a customer or admin sees passes through
 // humanize(), so no model (strong or weak) can send dashes, markdown or the
 // stock phrases that make a chat feel automated.
+// It never hides what the bot is: an honest "I'm the shop's automated assistant" always goes through.
 
 const OPENERS = /^(?:certainly|absolutely|of course|great question|good question|sure thing|i'?d be (?:happy|glad) to help(?: you)?(?: with that)?|i understand(?: your concern)?|thank you for (?:reaching out|your (?:message|inquiry|enquiry)))[!.,]?\s+/i;
 const CLOSERS = /\s*(?:(?:i )?hope (?:this|that) helps[!.]?|let me know if (?:you have any (?:other|more|further) questions|there'?s anything else(?: i can help (?:you )?with)?)[!.]?|feel free to (?:ask|reach out|let me know)[^.!?\n]*[.!]?|is there anything else i can (?:help|assist) (?:you )?with(?: today)?\?|don'?t hesitate to [^.!?\n]*[.!]?)\s*$/i;
-const AI_SELF = /\b(?:as an ai(?: language model| assistant)?|as a (?:virtual|digital) assistant|i am an ai(?: language model)?|i'?m an ai(?: language model)?|as a language model)\b[,]?\s*/gi;
+const AI_SELF = /\b(?:as an ai(?: language model| assistant)?|as a (?:virtual|digital) assistant|as a language model)\b[,]?\s*/gi;
 
 const isRangeEnd = word => /^\d+(?:\.\d+)?$/.test(word) || /^(?:XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)$/.test(word);
 
@@ -66,6 +67,15 @@ export function humanize(input, { channel = 'whatsapp' } = {}) {
   return channel === 'plain' ? text.replace(/\*([^*\n]+)\*/g, '$1') : emphasize(text);
 }
 
+// A WhatsApp message as it goes out. A quick reply of a line or two has no bold, like anyone texting;
+// an order summary, payment details or an order number keep the bold, because people look for them.
+export function chatText(text, { plain = false } = {}) {
+  const short = String(text ?? '').split('\n').filter(line => line.trim()).length <= 2;
+  return humanize(text, { channel: plain || (short && !/\bRD-\d/.test(String(text))) ? 'plain' : 'whatsapp' });
+}
+
+/** How long a person would take to read a message and type an answer of this length: 2 to 9 seconds. */
+export const typingTime = (length, msPerChar) => (msPerChar > 0 ? Math.min(9000, Math.max(2000, 1200 + length * msPerChar)) : 0);
+
 // What the shop tells a customer when a person is taking over.
-export const DEFAULT_HANDOFF = 'I’ve connected you to an admin. They’ll attend to you within a few minutes 🙏';
-export const DEFAULT_AWAY = 'Thanks for your message 🙏 Our team will get back to you shortly.';
+export const DEFAULT_HANDOFF = 'Give me a moment, let me get someone to sort this out for you 🙏';

@@ -52,7 +52,6 @@ const settingsSchema = z.object({
   reminder: z.string().regex(/^\d{1,3}$/, 'Reminder minutes must be a number.'),
   // Empty means the standard wording.
   handoff: z.string().trim().max(1000).refine((value) => value === '' || value.length >= 5, 'Write the full hand-off message, or leave it empty.'),
-  away: z.string().trim().max(1000),
   style: z.string().trim().max(1000)
 }).partial();
 

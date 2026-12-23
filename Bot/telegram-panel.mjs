@@ -1,12 +1,16 @@
 // The team's control panel in Telegram: buttons instead of commands. Every WhatsApp chat at a glance,
 // any customer opened by sending their number, and one tap to hand a chat to the bot, reply, have the
 // bot write a message, follow up, send payment details, or finish the order once the money is in.
+// Bot control decides who the bot attends to: everyone, only the people tagged, or nobody (attend.mjs).
 // Buttons carry short "p:" codes (Telegram allows 64 bytes); typed steps (a reply, an instruction)
 // remember what they are for in the admin's Telegram state for a few minutes.
 import { randomBytes } from 'node:crypto';
 import { writeForCustomer, FOLLOW_UP } from './assistant.mjs';
 import { paymentLines } from './brain.mjs';
 import { describeError, logError } from './errors.mjs';
+import { attendAgain, attendance, attendEveryone, attendNobody, attendOnly, briefOf, quietFor, setBrief, stopAttending, untag } from './attend.mjs';
+import { numbersIn } from './whatsapp.mjs';
+import { staffInstruction } from './staff-orders.mjs';
 
 const MIN = 60000;
 const HOUR = 60 * MIN;
@@ -17,10 +21,10 @@ const clip = (text, n) => (String(text ?? '').length > n ? String(text).slice(0,
 
 /** The always-there keyboard under the message box. */
 export const MENU_KEYBOARD = {
-  keyboard: [[{ text: '💬 Chats' }, { text: '🛒 Orders & drafts' }], [{ text: '🔎 Find a number' }, { text: '☰ Menu' }]],
+  keyboard: [[{ text: '💬 Chats' }, { text: '🛒 Orders & drafts' }], [{ text: '🤖 Bot control' }, { text: '🔎 Find a number' }, { text: '☰ Menu' }]],
   resize_keyboard: true, is_persistent: true,
 };
-const MENU_BUTTONS = { '💬 Chats': 'need', '🛒 Orders & drafts': 'orders', '🔎 Find a number': 'find', '☰ Menu': 'menu' };
+const MENU_BUTTONS = { '💬 Chats': 'need', '🛒 Orders & drafts': 'orders', '🤖 Bot control': 'control', '🔎 Find a number': 'find', '☰ Menu': 'menu' };
 
 /** A WhatsApp number the admin typed (0241234567, 241234567, +233 24 123 4567, 00233…), with country code. */
 export function phoneFrom(text) {
@@ -47,11 +51,11 @@ const ago = at => {
 const left = ms => (ms >= HOUR ? `${Math.floor(ms / HOUR)} h` : `${Math.max(1, Math.round(ms / MIN))} min`);
 const who = c => (c.name ? `${c.name} (${prettyPhone(c.phone)})` : prettyPhone(c.phone));
 
-const STATE_ICON = { waiting: '⏳', attention: '🙋', failed: '⚠️', hold: '⏸', bot: '🤖' };
+const STATE_ICON = { asking: '❓', off: '💤', waiting: '⏳', attention: '🙋', failed: '⚠️', hold: '⛔', bot: '🤖' };
 const ORDER_ICON = { approve: '🛒', claimed: '💰', payment: '💳', review: '🧾', basket: '🧺' };
-const icon = c => (c.state === 'waiting' ? '⏳' : ['approve', 'claimed'].includes(c.order) ? ORDER_ICON[c.order]
+const icon = c => (c.state === 'waiting' || (c.state === 'off' && c.waiting) ? '⏳' : ['approve', 'claimed'].includes(c.order) ? ORDER_ICON[c.order]
   : c.state !== 'bot' ? STATE_ICON[c.state] : ORDER_ICON[c.order] || '🤖');
-export const needsYou = c => ['waiting', 'attention', 'failed'].includes(c.state) || c.waiting > 0 || ['approve', 'claimed'].includes(c.order);
+export const needsYou = c => ['waiting', 'asking', 'attention', 'failed'].includes(c.state) || c.waiting > 0 || ['approve', 'claimed'].includes(c.order);
 const hasOrder = c => ['approve', 'payment', 'claimed', 'review'].includes(c.order);
 const ORDER_LINE = {
   approve: '🛒 Order waiting for your go-ahead (then the bot sends the payment details)',
@@ -60,13 +64,16 @@ const ORDER_LINE = {
   review: '🧾 Order being confirmed with the customer',
   basket: '🧺 Basket in progress',
 };
-const LEGEND = '⏳ waiting for you · 🙋 handed to you · 🛒 needs go-ahead · 💰 says paid · 💳 awaiting payment · 🧺 basket · ⏸ paused · 🤖 bot handling';
+const LEGEND = '⏳ waiting for you · ❓ the bot asked you · 🙋 handed to you · 🛒 needs go-ahead · 💰 says paid · 💳 awaiting payment · 🧺 basket · ⛔ stopped · 💤 bot not attending · 🤖 bot handling';
 
 /** Buttons under a WhatsApp alert, by what the alert is about. */
 export function alertKeyboard(kind, phone) {
   if (!phone) return undefined;
   const open = btn('👀 Open chat', 'p:c:' + phone);
   if (['done', 'undone', 'failed', 'ai'].includes(kind)) return [[open]];
+  if (kind === 'ask') return [[btn('✍️ Answer the bot', 'p:an:' + phone), open], [btn('💬 Reply to them myself', 'p:rp:' + phone)]];
+  // Alerts from a chat the bot is not attending to: one tap has it attend to that person.
+  if (kind === 'off') return [[open, btn('🎯 Let the bot attend', 'p:oa:' + phone)], [btn('✍️ Reply', 'p:rp:' + phone), btn('🧠 Tell the bot what to say', 'p:i:' + phone)]];
   const rows = [[open, btn('🤖 Bot, take over', 'p:t:' + phone)]];
   if (['payment', 'order_auto', 'order'].includes(kind)) rows.push([btn('✅ Payment received', 'p:pd:' + phone)]);
   if (kind === 'order') rows.push([btn('👍 Approve: send payment details', 'p:ok:' + phone)]);
@@ -90,6 +97,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
   // Shows a view: edits the message the button was on, or sends a new one. A chat card is remembered,
   // so replying to it answers that customer.
   async function show(chat, messageId, view) {
+    view = await view;
     const body = { chat_id: chat, text: clip(view.text, 3900), link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: view.keyboard || [] } };
     let id = messageId;
     if (id) {
@@ -106,29 +114,95 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     const all = whatsapp?.chats?.() || [];
     const need = all.filter(needsYou).length;
     const orders = all.filter(c => c.order).length;
-    const on = brain ? brain.settings().whatsapp !== 'off' : true;
     let questions = 0;
     if (brain) { try { questions = (await brain.questions('open')).length; } catch { /* shown as 0 */ } }
     const keyboard = [];
+    if (whatsapp && brain) keyboard.push([btn('🤖 Bot control: ' + modeShort(), 'p:bc')]);
     if (whatsapp) keyboard.push([btn(`💬 Need you (${need})`, 'p:l:need'), btn(`🛒 Orders & drafts (${orders})`, 'p:l:orders')],
       [btn('📋 All recent chats', 'p:l:all'), btn('🔎 Find a number', 'p:find')]);
     keyboard.push([btn('🌐 Website orders', 'p:wo'), btn('💰 Sales & stock', 'p:sa')]);
     if (brain) keyboard.push([btn(`❓ Bot questions (${questions})`, 'p:q'), btn('🎓 Teach the bot', 'p:teach')]);
-    keyboard.push([btn('📊 Status', 'p:st'), ...(brain ? [on ? btn('⏸ Turn WhatsApp bot OFF', 'p:off') : btn('▶️ Turn WhatsApp bot ON', 'p:on')] : [])]);
-    keyboard.push([btn('📖 All commands', 'p:help')]);
+    keyboard.push([btn('📊 Status', 'p:st'), btn('📖 All commands', 'p:help')]);
     return {
       text: [note, 'REDOX control panel',
-        whatsapp ? `💬 ${need} chat${need === 1 ? '' : 's'} need${need === 1 ? 's' : ''} you · 🛒 ${orders} order${orders === 1 ? '' : 's'} in chats · WhatsApp bot ${on ? 'ON 🤖' : 'OFF ⏸'}` : '',
+        whatsapp ? `💬 ${need} chat${need === 1 ? '' : 's'} need${need === 1 ? 's' : ''} you · 🛒 ${orders} order${orders === 1 ? '' : 's'} in chats\n🤖 ${modeLine()}` : '',
         whatsapp ? 'Tap a button. To open any customer, just send their number, like 0241234567.' : 'Tap a button.'].filter(Boolean).join('\n\n'),
       keyboard,
     };
+  }
+
+  // ── Bot control: who the bot attends to ─────────────────────────────────────
+  const attending = () => attendance(brain?.settings?.() || {});
+  const nameOf = phone => { const c = whatsapp?.info?.(phone); return c?.name ? `${c.name} (${prettyPhone(phone)})` : prettyPhone(phone); };
+  const shortName = phone => clip(whatsapp?.info?.(phone)?.name || prettyPhone(phone), 22);
+  const modeShort = () => { const a = attending(); return a.mode === 'on' ? '🟢 ON' : a.mode === 'only' ? `🎯 only ${a.only.length === 1 ? shortName(a.only[0]) : a.only.length + ' people'}` : '🔴 OFF'; };
+  const modeLine = () => {
+    const a = attending();
+    return a.mode === 'on' ? `The bot is ON 🟢 and attends to everyone${a.stopped.length ? `, except ${a.stopped.length} you stopped` : ''}.`
+      : a.mode === 'only' ? `The bot attends ONLY to ${a.only.slice(0, 5).map(nameOf).join(', ')}${a.only.length > 5 ? ` and ${a.only.length - 5} more` : ''} 🎯 Everyone else gets nothing from it.`
+        : 'The bot is OFF 🔴 It sends nothing to anyone.';
+  };
+  function controlView(note = '') {
+    if (!brain) return { text: 'The bot’s database is not reachable right now, so it can’t be switched here. WhatsApp answers stay off until it is back.', keyboard: [back()] };
+    const a = attending();
+    const keyboard = [];
+    if (a.mode !== 'on') keyboard.push([btn('🟢 Turn ON for everyone', 'p:on')]);
+    if (a.mode !== 'off') keyboard.push([btn('🔴 Pause completely', 'p:off')]);
+    keyboard.push([btn(a.mode === 'only' ? '🎯 Tag another number' : '🎯 Attend to one person only', 'p:only')], [btn('⛔ Stop attending to someone', 'p:stop')]);
+    if (a.mode === 'only') for (const n of a.only.slice(0, 10)) keyboard.push([btn('👤 ' + shortName(n), 'p:c:' + n), btn('✖️ Remove tag', 'p:ou:' + n)]);
+    for (const n of a.stopped.slice(-10)) keyboard.push([btn('⛔ ' + shortName(n), 'p:c:' + n), btn('✅ Attend again', 'p:ag:' + n)]);
+    keyboard.push([btn('🔄 Refresh', 'p:bc'), ...back()]);
+    return {
+      text: [note, '🤖 Bot control', modeLine(),
+        a.stopped.length ? '⛔ Never attending to: ' + a.stopped.slice(-10).map(nameOf).join(', ') + (a.stopped.length > 10 ? ` and ${a.stopped.length - 10} more` : '') : '',
+        a.mode === 'on' ? '' : 'Messages the bot does not attend to still come to you here.'].filter(Boolean).join('\n\n'),
+      keyboard,
+    };
+  }
+  /** Tag a person. Asks first when that changes what happens to everyone else. */
+  async function tag(chat, messageId, phone, how = '') {
+    const a = attending();
+    if (!how && a.mode === 'on') {
+      return show(chat, messageId, { text: `Attend ONLY to ${nameOf(phone)}?\n\nThe bot stops answering everyone else until you turn it on again.`,
+        keyboard: [[btn('🎯 Yes, only this person', 'p:o1:' + phone)], back('p:c:' + phone, '⬅️ No, keep attending to everyone')] });
+    }
+    if (!how && a.mode === 'only' && !a.only.includes(phone)) {
+      return show(chat, messageId, { text: `The bot is attending to ${a.only.map(nameOf).join(', ')}.\n\nSwitch to ${nameOf(phone)}, or attend to them too?`,
+        keyboard: [[btn('🎯 Only this person', 'p:o1:' + phone)], [btn('➕ Attend to them too', 'p:oa:' + phone)], back('p:bc', '⬅️ Back')] });
+    }
+    // Asked from an alert while the bot is on for everyone (it was turned on since): only a stop to lift.
+    if (how === 'add') await attendAgain(brain, phone);
+    else await attendOnly(brain, phone);
+    return takeOver(chat, messageId, phone, attending().mode === 'on' ? '' : `🎯 ${modeLine()}`);
+  }
+
+  // The bot's question is answered: it tells the customer in its own words, at once, and carries on.
+  async function answerBot(chat, messageId, phone, answer) {
+    const c = whatsapp.info(phone);
+    if (!c?.windowLeft) return show(chat, messageId, cardView(phone, c ? '⛔ Not sent: it is over 24 hours since they wrote, so WhatsApp does not let us message them first.' : ''));
+    // "Payment received" as the answer finishes the order, the same as the button.
+    const order = staffInstruction(answer);
+    if (order && ['approve', 'payment', 'claimed'].includes(c.order)) {
+      const paid = order.kind === 'paid' || (order.kind === 'confirm' && c.order !== 'approve');
+      if (paid || c.order === 'approve') return orderResult(chat, messageId, phone, paid ? 'paid' : 'approve', paid ? { paymentMethod: order.paymentMethod, momoNetwork: order.momoNetwork } : undefined);
+    }
+    const id = await show(chat, messageId, { text: `🤖 Got it. Telling ${who(c)}…`, keyboard: [] });
+    const instruction = `You asked the shop owner this about the customer: "${c.asking || 'what to tell them'}". The owner's answer: "${answer}". Now tell the customer, continuing the chat. Say what the answer says and nothing it doesn't.`;
+    let text = '';
+    try { text = await compose(c, instruction); } catch (error) { logError('telegram answer', error); }
+    // A phone or account number nobody gave it never goes out by itself.
+    const known = new Set([phone, ...numbersIn([answer, ...paymentLines(brain?.business?.() || {}), ...c.history.map(m => m.content)].join('\n'))].map(n => n.slice(-9)));
+    if (!text || numbersIn(text).some(n => !known.has(n.slice(-9)))) return offerDraft(chat, id, c, answer, instruction, 'I couldn’t word it well right now. Send your answer as you typed it?');
+    try { await whatsapp.sendTo(phone, text, { asBot: true }); }
+    catch (error) { return show(chat, id, cardView(phone, `❌ Not sent: ${error.message}`)); }
+    return show(chat, id, cardView(phone, `✅ The bot told them:\n“${text}”`));
   }
 
   function listView(kind, chat) {
     const all = whatsapp.chats();
     const rows = kind === 'need' ? all.filter(needsYou) : kind === 'orders' ? all.filter(c => c.order) : all.slice(0, 30);
     const title = { need: '💬 Chats that need you', orders: '🛒 Orders & drafts in WhatsApp chats', all: '📋 Recent WhatsApp chats' }[kind];
-    const empty = { need: 'Nothing needs you right now ✅ The bot is handling every chat.', orders: 'No orders or baskets in WhatsApp chats right now.', all: 'No WhatsApp chats in the last 7 days.' }[kind];
+    const empty = { need: 'Nothing needs you right now ✅', orders: 'No orders or baskets in WhatsApp chats right now.', all: 'No WhatsApp chats in the last 7 days.' }[kind];
     const shown = rows.slice(0, 20);
     const lines = shown.map(c => `${icon(c)} ${who(c)} · ${ago(c.updated)}${c.waiting ? ` · ${c.waiting} unanswered` : ''}${kind === 'orders' && c.total ? ` · GHS ${c.total}` : ''}${c.note && c.state !== 'bot' ? '\n     ' + clip(c.note, 90) : ''}`);
     const keyboard = shown.map(c => [btn(`${icon(c)} ${clip(c.name || prettyPhone(c.phone), 28)} · ${ago(c.updated)}`, 'p:c:' + c.phone)]);
@@ -141,13 +215,26 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     };
   }
 
-  function cardView(phone, note = '') {
+  const briefFor = async phone => { try { return brain?.customer ? briefOf(await brain.customer(phone)) : ''; } catch { return ''; } };
+  // The bot's switch for one person: attend to them, or stop.
+  function attendButtons(phone, why, tagged) {
+    if (!brain) return [];
+    if (why === 'stopped') return [btn('✅ Attend to them again', 'p:ag:' + phone)];
+    if (why === 'off') return [btn('🎯 Attend to them', 'p:o:' + phone), btn('⛔ Never attend', 'p:h:' + phone)];
+    return [...(tagged ? [] : [btn('🎯 Only this person', 'p:o:' + phone)]), btn('⛔ Stop attending', 'p:h:' + phone)];
+  }
+  async function cardView(phone, note = '') {
     const c = whatsapp?.info(phone);
+    const brief = await briefFor(phone);
+    const briefRow = brain?.customer ? [btn(brief ? '📌 Change instructions' : '📌 Give the bot instructions', 'p:in:' + phone)] : [];
     if (!c) {
+      const why = quietFor(phone, brain?.settings?.() || {});
       return {
-        text: [note, `No WhatsApp chat with ${prettyPhone(phone)} in the last 7 days.`,
-          'WhatsApp only lets the shop write to someone who messaged us in the last 24 hours. Ask them to send a message to the shop’s WhatsApp, then open them here.'].filter(Boolean).join('\n\n'),
-        keyboard: [[btn('🔎 Another number', 'p:find'), ...back()]],
+        text: [note, `👤 ${prettyPhone(phone)}`, `No WhatsApp chat with ${prettyPhone(phone)} in the last 7 days.`,
+          why === 'stopped' ? '⛔ The bot does not attend to them.' : why === 'off' ? '💤 The bot is not attending to them.' : '🤖 The bot answers when they write.',
+          brief ? '📌 Your instructions: ' + clip(brief, 500) : '',
+          'WhatsApp only lets the shop write to someone who messaged us in the last 24 hours. You can set the bot up for them now, and it starts when they write.'].filter(Boolean).join('\n\n'),
+        keyboard: [attendButtons(phone, why, attending().only.includes(phone)), briefRow, [btn('🔎 Another number', 'p:find'), ...back()]].filter(row => row.length),
       };
     }
     const p = c.phone;
@@ -155,14 +242,20 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     const stateLine = {
       bot: '🤖 The bot is handling this chat.',
       waiting: `⏳ The bot stopped and is waiting for you${c.note ? ': ' + c.note : '.'}`,
-      hold: '⏸ Paused: the bot stays quiet here until you tap 🤖 Bot, take over.',
+      hold: '⛔ Stopped: the bot does not attend to them until you say so.',
+      off: '💤 The bot is not attending to this chat.',
+      asking: `❓ The bot is asking you: ${c.asking}\nTap ✍️ Answer the bot, and it tells them in its own words.`,
       attention: `🙋 Handed to the team${c.note ? ': ' + c.note : ''}. The bot keeps answering alongside you.`,
       failed: `⚠️ The last reply did not deliver${c.note ? ': ' + c.note : '.'}`,
     }[c.state];
     const order = c.order && [ORDER_LINE[c.order],
       c.order === 'basket' ? c.items.map(i => `${i.quantity} × ${i.productName || String(i.productSlug || '').replace(/[-_]+/g, ' ')} (${i.color}, ${i.size})`).join('\n') : c.orderSummary].filter(Boolean).join('\n');
     const recent = c.history.slice(-8).map(m => `${m.role === 'user' ? '👤 Customer' : m.staff ? '🙋 Team' : '🤖 Bot'}: ${clip(m.content, 280)}`);
-    const keyboard = [[btn('🤖 Bot, take over', 'p:t:' + p), ...(c.state === 'hold' ? [] : [btn('⏸ Pause bot', 'p:h:' + p)])]];
+    const quiet = c.state === 'hold' ? 'stopped' : c.state === 'off' ? 'off' : '';
+    const keyboard = [];
+    if (c.state === 'asking') keyboard.push([btn('✍️ Answer the bot', 'p:an:' + p)]);
+    if (!quiet || !brain) keyboard.push([btn('🤖 Bot, take over', 'p:t:' + p), ...(brain || quiet ? [] : [btn('⛔ Stop attending', 'p:h:' + p)])]);
+    keyboard.push(attendButtons(p, quiet, c.tagged), briefRow);
     if (hasOrder(c)) {
       if (c.order === 'approve') keyboard.push([btn('👍 Approve: send payment details', 'p:ok:' + p)]);
       keyboard.push([btn('✅ Payment received', 'p:pd:' + p), btn('❌ Cancel order', 'p:dc:' + p)]);
@@ -176,12 +269,13 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     return {
       phone: p,
       text: [note, `👤 ${c.name ? c.name + ' · ' : ''}${prettyPhone(p)}`,
-        [stateLine, c.waiting ? `${c.waiting} message${c.waiting > 1 ? 's' : ''} from them not answered yet.` : ''].filter(Boolean).join('\n'),
+        [stateLine, c.tagged ? '🎯 Tagged: the bot attends to them and not to everyone.' : '', c.waiting ? `${c.waiting} message${c.waiting > 1 ? 's' : ''} from them not answered yet.` : ''].filter(Boolean).join('\n'),
         c.lastInboundAt ? (open ? `Last message from them ${ago(c.lastInboundAt)} · you can write to them for ${left(c.windowLeft)} more.`
           : `⛔ They last wrote ${ago(c.lastInboundAt)}. WhatsApp only lets us write after they message again.`) : '',
+        brief ? '📌 Your instructions: ' + clip(brief, 600) : '',
         order, recent.length ? 'Recent:\n' + recent.join('\n') : 'No messages saved for this chat yet.',
         open ? 'Reply to this message to answer them on WhatsApp.' : ''].filter(Boolean).join('\n\n'),
-      keyboard,
+      keyboard: keyboard.filter(row => row.length),
     };
   }
 
@@ -194,18 +288,23 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     const id = await show(chat, messageId, { text: `✍️ Writing a message for ${who(c)}…`, keyboard: [] });
     let text = '';
     let problem = '';
-    try {
-      const business = brain?.business?.() || {};
-      const facts = [paymentLines(business).join('\n'), ...(brain?.relevant ? brain.relevant(`${instruction} ${c.history.slice(-4).map(m => m.content).join(' ')}`) : [])].filter(Boolean).join('\n');
-      text = await writer({ history: c.history, instruction, name: c.name, facts });
-    } catch (error) { problem = describeError(error); }
+    try { text = await compose(c, instruction); } catch (error) { problem = describeError(error); }
     if (!text) return show(chat, id, cardView(phone, `❌ The bot could not write it right now${problem ? ` (${clip(problem, 120)})` : ''}. Try again, or reply yourself.`));
+    return offerDraft(chat, id, c, text, instruction, 'Send it?');
+  }
+  // One message in the shop's voice, from the chat, the shop's facts and what the owner said about this customer.
+  async function compose(c, instruction) {
+    const facts = [paymentLines(brain?.business?.() || {}).join('\n'), ...(brain?.relevant ? brain.relevant(`${instruction} ${c.history.slice(-4).map(m => m.content).join(' ')}`) : [])].filter(Boolean).join('\n');
+    return writer({ history: c.history, instruction, name: c.name, facts, style: brain?.settings?.().style || '', brief: await briefFor(c.phone) });
+  }
+  async function offerDraft(chat, id, c, text, instruction, ask) {
+    const phone = c.phone;
     const o = owner(chat);
     const key = randomBytes(5).toString('hex');
     o.drafts = Object.fromEntries([...Object.entries(o.drafts || {}).slice(-9), [key, { phone, text, instruction, at: Date.now() }]]);
     await save();
     return show(chat, id, {
-      text: `Message for ${who(c)}:\n\n${text}\n\nSend it?`,
+      text: `Message for ${who(c)}:\n\n${text}\n\n${ask}`,
       keyboard: [[btn('✅ Send it', 'p:s:' + key), btn('🔁 Write it again', 'p:rw:' + key)],
         [btn('✍️ I’ll write it myself', 'p:rp:' + phone), btn('✖️ Cancel', 'p:c:' + phone)],
         ...(text.length <= 256 ? [[{ text: '📋 Copy', copy_text: { text } }]] : [])],
@@ -225,18 +324,24 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
   }
 
   // "Bot, take over": the bot answers what is waiting now and handles the chat from here.
-  async function takeOver(chat, messageId, phone) {
+  async function takeOver(chat, messageId, phone, first = '') {
     const r = whatsapp.takeOver(phone);
-    if (!r) return show(chat, messageId, cardView(phone));
-    if (r.botOff) return show(chat, messageId, { text: '⏸ The WhatsApp bot is OFF for every customer right now, so it can’t take this chat. Turn it on first.', keyboard: [[btn('▶️ Turn the bot ON', 'p:on')], back('p:c:' + phone, '⬅️ Back')] });
-    const note = r.answering ? `🤖 On it: the bot is answering ${who(r)} now, and handles the chat from here.`
+    if (!r) return show(chat, messageId, cardView(phone, first));
+    // The bot is off or was stopped for them: having it take over means attending to this person.
+    if (r.botOff) {
+      if (!brain) return show(chat, messageId, controlView());
+      if (quietFor(phone, brain.settings()) !== 'stopped') return tag(chat, messageId, phone);
+      await attendAgain(brain, phone);
+      return takeOver(chat, messageId, phone, '✅ The bot attends to them again.');
+    }
+    const note = (first ? first + '\n\n' : '') + (r.answering ? `🤖 On it: the bot is answering ${who(r)} now, and handles the chat from here.`
       : r.windowLeft ? `🤖 The bot handles ${who(r)}’s chat from here. Nothing is waiting for an answer: tap 👋 Follow up if you want it to message them.`
-        : `🤖 The bot will answer ${who(r)}’s next message. It is over 24 hours since they wrote, so we can’t message them first.`;
+        : `🤖 The bot will answer ${who(r)}’s next message. It is over 24 hours since they wrote, so we can’t message them first.`);
     const id = await show(chat, messageId, cardView(phone, note));
     if (r.answering && whatsapp.settle) later(async () => {
       await whatsapp.settle(phone, 90000);
       const c = whatsapp.info(phone);
-      const done = c?.state === 'waiting' ? '⚠️ The bot still could not answer (the reason is below). Reply yourself, or tell it what to say.'
+      const done = c?.state === 'asking' ? '❓ The bot needs something from you (below).' : c?.state === 'waiting' ? '⚠️ The bot still could not answer (the reason is below). Reply yourself, or tell it what to say.'
         : c?.history.at(-1)?.bot ? '✅ The bot answered. Its reply is the last message below.' : '🤖 The bot is handling this chat.';
       await show(chat, id, cardView(phone, done));
     });
@@ -259,11 +364,18 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     };
   }
 
+  async function stop(chat, messageId, phone) {
+    if (brain) await stopAttending(brain, phone);
+    whatsapp.pause(phone);
+    const a = attending();
+    return show(chat, messageId, cardView(phone, '⛔ The bot stopped attending to them, and stays out until you say so.' + (brain && a.mode === 'off' ? '\n🔴 It is not attending to anyone now.' : '')));
+  }
+
   /** A button press. Returns { prep: phone } or { mydraft: true } for the order tools in telegram.mjs. */
   async function callback(chat, cb) {
     const [, action, arg = '', extra = ''] = String(cb.data || '').split(':');
     const at = cb.message?.message_id;
-    const needWhatsapp = ['l', 'c', 't', 'h', 'rp', 'i', 'fu', 's', 'rw', 'det', 'ok', 'pd', 'pm', 'dc', 'dcw', 'dcq', 'mem', 'find'].includes(action);
+    const needWhatsapp = ['l', 'c', 't', 'h', 'rp', 'i', 'fu', 's', 'rw', 'det', 'ok', 'pd', 'pm', 'dc', 'dcw', 'dcq', 'mem', 'find', 'bc', 'on', 'off', 'only', 'stop', 'o', 'o1', 'oa', 'ou', 'ag', 'in', 'inx', 'go', 'an'].includes(action);
     if (needWhatsapp && !whatsapp) return show(chat, at, { text: 'WhatsApp is switched off on this bot (KAPSO_ENABLED is not true).', keyboard: [back()] });
     if (['m', 'x'].includes(action)) { await clearMode(chat); return show(chat, at, await menuView(action === 'x' ? 'Cancelled.' : '')); }
     switch (action) {
@@ -271,9 +383,29 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       case 'c': await clearMode(chat); return show(chat, at, cardView(arg));
       case 'find': await setMode(chat, { mode: 'find' }); return show(chat, at, prompt('🔎 Send the customer’s WhatsApp number, like 0241234567 or +233241234567.'));
       case 't': return takeOver(chat, at, arg);
-      case 'h': {
-        const ok = whatsapp.pause(arg);
-        return show(chat, at, cardView(arg, ok ? '⏸ Paused. The bot stays quiet in this chat until you tap 🤖 Bot, take over.' : ''));
+      case 'h': return stop(chat, at, arg);
+      case 'bc': await clearMode(chat); return show(chat, at, controlView());
+      case 'only': await setMode(chat, { mode: 'only' }); return show(chat, at, prompt('🎯 Send the WhatsApp number the bot should attend to, like 0241234567 or +233241234567.', 'p:bc'));
+      case 'stop': await setMode(chat, { mode: 'stop' }); return show(chat, at, prompt('⛔ Send the WhatsApp number the bot should not attend to, like 0241234567 or +233241234567.', 'p:bc'));
+      case 'o': return tag(chat, at, arg);
+      case 'o1': return tag(chat, at, arg, 'only');
+      case 'oa': return tag(chat, at, arg, 'add');
+      case 'ou': await untag(brain, arg); return show(chat, at, controlView(`✖️ ${nameOf(arg)} is no longer tagged.`));
+      case 'ag': await attendAgain(brain, arg); return takeOver(chat, at, arg, `✅ The bot attends to them again.`);
+      case 'in': {
+        const brief = await briefFor(arg);
+        await setMode(chat, { mode: 'brief', phone: arg });
+        return show(chat, at, { text: [`📌 What should the bot know and do with ${nameOf(arg)}? For example: “He is a wholesale buyer. Give him GHS 45 each from 20 pieces, find out his colours and when he needs them. If he asks for less than 45, ask me.”`,
+          brief ? 'Now: ' + clip(brief, 1200) : '', 'Type it here. The bot follows it with this person until you change it.'].filter(Boolean).join('\n\n'),
+        keyboard: [...(brief ? [[btn('🗑 Clear the instructions', 'p:inx:' + arg)]] : []), [btn('✖️ Cancel', 'p:c:' + arg)]] });
+      }
+      case 'inx': await setBrief(brain, arg, ''); await clearMode(chat); return show(chat, at, cardView(arg, '🗑 Instructions cleared. The bot treats them like any customer.'));
+      case 'go': return draftFor(chat, at, arg, 'Start on the owner’s instructions for this customer now: write the next message that moves them forward, following on from the chat.');
+      case 'an': {
+        const c = whatsapp.info(arg);
+        if (!c?.asking) return show(chat, at, cardView(arg, 'That question is settled already.'));
+        await setMode(chat, { mode: 'askans', phone: arg });
+        return show(chat, at, prompt(`❓ About ${who(c)}: ${c.asking}\n\nType your answer. The bot tells them in its own words.`, 'p:c:' + arg));
       }
       case 'rp': {
         const c = whatsapp.info(arg);
@@ -338,10 +470,9 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       case 'qs': { const done = await admin.handle('/skip ' + arg); return show(chat, at, await questionsView(done?.text)); }
       case 'teach': await setMode(chat, { mode: 'teach' }); return show(chat, at, prompt('🎓 Send what the bot should know, like “Printing: we print logos on tees, minimum 10 pieces, ready in 3 to 5 days”. It is saved as a note the bot uses with customers.'));
       case 'st': { const done = await admin.handle('/bot'); return show(chat, at, { text: done?.text || 'No status.', keyboard: [[btn('🔄 Refresh', 'p:st'), ...back()]] }); }
-      case 'on': { const done = await admin.handle('/bot on'); return show(chat, at, await menuView(done?.text)); }
-      case 'off':
-        if (arg !== 'yes') return show(chat, at, { text: 'Turn the WhatsApp bot OFF for every customer? They get the away message once, and every message comes to you here.', keyboard: [[btn('⏸ Yes, turn it off', 'p:off:yes')], back('p:m', '⬅️ No, keep it on')] });
-        return show(chat, at, await menuView((await admin.handle('/bot off'))?.text));
+      case 'on': await attendEveryone(brain); return show(chat, at, controlView('✅ Done.'));
+      // Pausing is one tap: it is what you want in a hurry, and turning it on again is one tap too.
+      case 'off': await attendNobody(brain); return show(chat, at, controlView('✅ Done.'));
       case 'help': return show(chat, at, { text: help(), keyboard: [back()] });
       default: return show(chat, at, await menuView());
     }
@@ -354,10 +485,11 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
   async function message(chat, msg, { phoneWanted = false } = {}) {
     const text = msg.text?.trim();
     if (!text) return false;
-    const menu = MENU_BUTTONS[text] || (/^\/(?:menu|chats|find)(?:@\w+)?$/i.test(text) ? { menu: 'menu', chats: 'need', find: 'find' }[text.slice(1).split('@')[0].toLowerCase()] : '');
+    const menu = MENU_BUTTONS[text] || (/^\/(?:menu|control|chats|find)(?:@\w+)?$/i.test(text) ? { menu: 'menu', control: 'control', chats: 'need', find: 'find' }[text.slice(1).split('@')[0].toLowerCase()] : '');
     if (menu) {
       await clearMode(chat);
       if (menu === 'menu') await show(chat, undefined, await menuView());
+      else if (menu === 'control' && whatsapp) await show(chat, undefined, controlView());
       else if (!whatsapp) await show(chat, undefined, { text: 'WhatsApp is switched off on this bot.', keyboard: [back()] });
       else if (menu === 'find') { await setMode(chat, { mode: 'find' }); await show(chat, undefined, prompt('🔎 Send the customer’s WhatsApp number, like 0241234567 or +233241234567.')); }
       else await show(chat, undefined, listView(menu, chat));
@@ -374,6 +506,24 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
           await show(chat, undefined, cardView(phone));
           return true;
         }
+        case 'only': case 'stop': {
+          const phone = phoneFrom(text);
+          if (!phone) { await setMode(chat, { mode: step.mode }); await show(chat, undefined, prompt('That doesn’t look like a WhatsApp number. Send it like 0241234567 or +233241234567.', 'p:bc')); return true; }
+          // Picked from Bot control as "only this person": no need to ask again.
+          if (step.mode === 'stop') await stop(chat, undefined, phone);
+          else await tag(chat, undefined, phone, attending().mode === 'only' ? '' : 'only');
+          return true;
+        }
+        case 'brief': {
+          await setBrief(brain, step.phone, text);
+          const c = whatsapp?.info(step.phone);
+          const why = quietFor(step.phone, brain.settings(), {});
+          await show(chat, undefined, { text: `📌 Saved. The bot follows this with ${nameOf(step.phone)}:\n“${clip(text, 1200)}”${why ? '\n\n💤 It is not attending to them yet. Tap 🎯 to start.' : ''}`,
+            keyboard: [...(why ? [[btn('🎯 Attend to them now', (why === 'stopped' ? 'p:ag:' : 'p:o:') + step.phone)]] : []),
+              ...(c?.windowLeft ? [[btn('👋 Message them now', 'p:go:' + step.phone)]] : []), back('p:c:' + step.phone, '👀 Open chat')] });
+          return true;
+        }
+        case 'askans': await answerBot(chat, undefined, step.phone, text); return true;
         case 'reply': await sendAsShop(chat, step.phone, text); return true;
         case 'instruct': await draftFor(chat, undefined, step.phone, text); return true;
         case 'decline': {
@@ -392,5 +542,5 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     return false;
   }
 
-  return { callback, message, show, menuView, cardView, clearMode, idle: async () => { while (tasks.size) await Promise.all([...tasks]); } };
+  return { callback, message, answerBot, controlView, show, menuView, cardView, clearMode, idle: async () => { while (tasks.size) await Promise.all([...tasks]); } };
 }

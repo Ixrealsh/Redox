@@ -4,6 +4,7 @@ import { SIZE_CHART } from './smart.mjs';
 import { cachedRequest } from './store-client.mjs';
 import { officialNumbers, paymentLines } from './brain.mjs';
 import { DEFAULT_HANDOFF } from './voice.mjs';
+import { briefOf } from './attend.mjs';
 import { lookUpOrder, orderNumberIn, TRACK_WORDS } from './order-status.mjs';
 
 const yes = /^(?:yes|yh|yeah|yep|yup|ya|sure|ok|okay|alright|correct|confirmed?|that'?s right|right|perfect|go ahead|proceed|yes please|yes,? (?:that'?s )?(?:right|correct|it))[.!👍 ]*$/iu;
@@ -16,6 +17,13 @@ const humanPhrase = /\b(?:talk|speak|chat) (?:to|with) (?:a |an |the |some |your
 const sizeQuestion = /\b(?:what|which) size\b|\bsize (?:guide|chart)\b|\bwill (?:it|this|that|they) fit\b|\bhow (?:do|does) (?:it|the sizing|sizing) (?:run|fit)\b/i;
 const notAName = /^(?:do|does|did|can|could|what|how|where|is|are|i|my|please|pls|yes|no|ok|okay|hi|hello|hey|thanks|which|when|why|have|any|send|show|deliver|delivery|pickup|price|human)\b/i;
 
+// Asked plainly, the answer is always the truth. No AI call decides it.
+const botQuestion = /\b(?:are|r) (?:yo)?u (?:really |just |even )?(?:an? )?(?:real |actual |live )?(?:bot|robot|chat ?bot|ai|a\.i\.?|human(?: being)?|person|machine|computer)\b|\b(?:is (?:this|it)|am i (?:talking|chatting|speaking|texting) (?:to|with)) (?:an? )?(?:real |actual |live )?(?:bot|robot|chat ?bot|ai|human(?: being)?|person|machine|computer)\b/i;
+export const BOT_ANSWER = 'I’m the shop’s automated assistant 😊 The team is here too, so if you’d rather have one of them, just say so.';
+// Small talk said a few different ways, picked by where the chat is, so it never repeats like a recording.
+const pick = (s, options) => options[(s.history || []).length % options.length];
+const CHECKING = ['Let me check that for you, one moment 🙏', 'Give me a moment, let me confirm that for you.', 'One sec, let me find out for you 🙏'];
+
 // 'track' stays so buttons on older messages keep working.
 const BUTTON_TEXT = { browse: 'What do you have in stock?', order: 'place an order', track: 'track my order', human: 'human', yes: 'yes', no: 'no', confirm: 'yes', change: 'change', delivery: 'delivery', pickup: 'pickup' };
 const MENU = [{ id: 'browse', title: 'See what’s in stock' }, { id: 'order', title: 'Place an order' }, { id: 'human', title: 'Talk to a person' }];
@@ -25,7 +33,7 @@ const orderWords = /^(?:(?:i(?:'d| would)? (?:like|want) to |can i |let me |how 
 // "I have paid", "sent", "payment done": only while we wait for this customer's payment.
 const paidClaim = /\b(?:i(?:'ve| have)? (?:just |already )?(?:paid|sent (?:it|the money|the payment|you the money)|made (?:the )?payment|transferred(?: it| the money)?)|(?:payment|momo|money|transfer) (?:is |has been )?(?:done|made|sent|completed?)|(?:already|just) paid|done paying|have paid)\b|^(?:paid|sent|payment (?:done|sent|made))[.!🙏👍✅ ]*$/iu;
 const payQuestion = /\b(?:how (?:do|can|should|will|to) (?:i |we )?(?:pay|make (?:the )?payment)|payment (?:details?|method|options?|number|info)|(?:momo|mobile money|account|bank) (?:number|details?|no\.?|name)|where (?:do|should|can|will) (?:i|we) (?:pay|send (?:the )?money)|(?:send|give) (?:me )?(?:your|the) (?:momo|account|payment|bank)|can i pay|pay (?:by|with|via) (?:momo|mobile money|bank|transfer)|(?:send|give|drop|share|forward|text) (?:me |us )?(?:your |the |ur )?(?:momo|mobile money|account|payment|bank|merchant)(?: (?:number|details?|no\.?|name|info))?|how (?:do|can|should|will) (?:i|we) (?:send|transfer) (?:the |you |u )?(?:money|payment|cash|momo)|(?:i'?m|i am|am) ready to (?:pay|make (?:the )?payment)|i (?:want|wanna|would like) to (?:pay|make (?:the )?payment)|let me (?:pay|make (?:the )?payment)|(?:number|account) (?:to|i can|i should|we can) (?:pay|send)|what(?:'s| is) (?:your|the|ur) (?:momo|mobile money|account|payment|merchant|bank)|where (?:do|should|can|will) i send (?:it|the money|the payment|money))\b/i;
-export const PAYMENT_THANKS = 'Thank you! 🙏 Our team is confirming your payment now. You’ll get your order number right here once it’s confirmed.';
+export const PAYMENT_THANKS = 'Thank you 🙏 Let me confirm the payment, then I’ll send your order number right here.';
 const pickupWord = /^(?:i(?:'ll| will)? )?(?:pick ?up|pickup|store pickup|pick up at (?:the |your )?store|collect(?:ion)?|i(?:'ll| will) (?:come|pass) (?:for|to pick) (?:it|them))[.! ]*$/i;
 // Things a person should handle, caught without any AI call.
 const ATTENTION = [
@@ -70,12 +78,12 @@ export function paymentMessage(business, { total, confirmed = false } = {}) {
   ].filter(Boolean).join('\n');
 }
 // Long digit runs in a reply: phone, MoMo or account numbers.
-const numbersIn = text => (String(text || '').match(/\+?\d[\d \-]{7,}\d/g) || []).map(n => n.replace(/\D/g, '')).filter(n => n.length >= 9);
+export const numbersIn = text => (String(text || '').match(/\+?\d[\d \-]{7,}\d/g) || []).map(n => n.replace(/\D/g, '')).filter(n => n.length >= 9);
 const pickupLines = p => [p.name, p.address, p.hours, p.readyTime, p.mapUrl && 'Directions: ' + p.mapUrl].filter(Boolean).join('\n');
 
 function choose(s, i) {
   const loc = s.choices?.[i];
-  if (!loc) return 'Please choose one of the listed numbers.';
+  if (!loc) return 'Which one is it? Just send me the number.';
   s.choice = loc;
   return { text: 'Is this right?\n' + [loc.town, s.extra, loc.city, loc.region].filter(Boolean).join(', '),
     buttons: [{ id: 'yes', title: 'Yes, that’s right' }, { id: 'no', title: 'No' }] };
@@ -83,7 +91,7 @@ function choose(s, i) {
 
 // Handing over never silences the bot: the team is alerted and gets an inbox item ("paused" marks a chat
 // the team is attending), and the bot keeps answering everything else alongside them.
-const TEAM_ON_IT = 'Our team has this too and will reply right here shortly 🙏 Anything else I can help with meanwhile?';
+const TEAM_ON_IT = 'Still on it, you’ll get an answer right here shortly 🙏';
 export function handoff(s, reason, text = DEFAULT_HANDOFF, note = '') {
   const already = !!s.paused;
   s.paused = true;
@@ -140,7 +148,7 @@ async function review(s, config, request, from) {
     try { return { p: await request(config, '/api/integrations/orders', body) }; }
     catch (error) {
       if (error?.code !== 'STORE_REQUEST') throw error;
-      return { problem: `Sorry, I couldn’t price that: ${String(error.message).replace(/\s+/g, ' ').slice(0, 200)}\nCould you change it? Or type human and our team will help.` };
+      return { problem: `Sorry, I couldn’t price that: ${String(error.message).replace(/\s+/g, ' ').slice(0, 200)}\nCould you change it?` };
     }
   };
   let p;
@@ -198,8 +206,11 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
   if (buttonId?.startsWith('loc:') && /^\d{1,2}$/.test(buttonId.slice(4))) text = String(Number(buttonId.slice(4)) + 1);
   else if (BUTTON_TEXT[buttonId]) text = BUTTON_TEXT[buttonId];
   text = String(text || '').trim();
+  if (botQuestion.test(text)) return BOT_ANSWER;
   if (humanWord.test(text) || humanPhrase.test(text)) return handoff(s, 'human', handoffText);
   const trouble = !s.review && needsAttention(text);
+  // What the team told the bot about this very customer: it follows that, not the standard lines.
+  const brief = briefOf(memory);
   // An order number always gets its status, from any WhatsApp number. A complaint about it still goes to the team.
   const orderNumber = orderNumberIn(text, { asked: !!s.tracking });
   if (orderNumber) {
@@ -216,7 +227,7 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     for (const k of Object.keys(s)) if (!['name', 'phoneNumberId', 'lastInboundAt'].includes(k)) delete s[k];
     return 'Let’s start again. What do you need?';
   }
-  if (text.startsWith('/')) return 'Send your question or type human for help.';
+  if (text.startsWith('/')) return 'Hi 😊 what do you need?';
 
   if (TRACK_WORDS.test(text) && !s.review) {
     s.tracking = true;
@@ -248,15 +259,16 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     delete s.review;
     const business = brain?.business?.() || {};
     // Automatic mode: payment details at once; the team only confirms the money arrived.
-    if (settings.orders === 'auto' && paymentLines(business).length && brain?.inboxOpen && s.orderData) {
+    // (Never for someone with instructions from the team: a special price would not be in this total.)
+    if (settings.orders === 'auto' && !brief && paymentLines(business).length && brain?.inboxOpen && s.orderData) {
       (s.events ||= []).push({ kind: 'order' });
       return paymentMessage(business, { total: s.orderData.total, confirmed: true });
     }
-    return handoff(s, 'order', 'Great, your order is with our team for a quick check ✅ You’ll get the payment details right here in a few minutes.');
+    return handoff(s, 'order', 'Great ✅ Let me do a quick check, then I’ll send you the payment details right here.');
   }
-  if (s.review && /^change(?: something)?[.!]?$/i.test(text)) {
+  if (s.review && (no.test(text) || /^change(?: something)?[.!]?$/i.test(text))) {
     delete s.review;
-    return 'Sure. What should we change? You can send different items, another town, or a new name or number.';
+    return 'Sure, what should I change?';
   }
   delete s.review;
   if (s.choices && /^\d{1,2}$/.test(text)) return choose(s, Number(text) - 1);
@@ -283,40 +295,43 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
   // "Can I pay on delivery?" is a question about how we work, for the AI with the shop's rules, not a request for the numbers.
   if (payQuestion.test(text) && !/\b(?:on delivery|after delivery|when (?:it|i|they) (?:arrives?|receive|get)|cash on|pay later|half|part payment|installments?)\b/i.test(text)) {
     // Approve mode: payment details only after the team has checked the order.
-    if (s.orderPending && settings.orders !== 'auto') return 'Your order is with our team for a quick check ✅ You’ll get the payment details right here as soon as it’s approved.';
+    if (s.orderPending && settings.orders !== 'auto') return 'Just doing a quick check on your order, I’ll send the payment details right here once it’s done 🙏';
     const answer = paymentMessage(brain?.business?.() || {}, { total: s.awaitingPayment ? s.orderData?.total : undefined });
     if (answer) return answer;
   }
-  if (greeting.test(text)) {
+  if (greeting.test(text) && !brief) {
     const name = first(s.name || memory?.name);
     const back = (s.history || []).length > 2 || (memory?.messages || 0) > 2;
-    return { text: (back ? `Hey${name ? ' ' + name : ''}, welcome back! What can I get you today?`
-      : `Hi${name ? ' ' + name : ''}! 👋 Welcome to REDOX DESIGNX. What are you looking for today?`)
-      + '\nAlready ordered? Send your RD number to track it.', buttons: MENU };
+    const who = name ? ' ' + name : '';
+    // "Good morning" gets a good morning back.
+    const time = /\b(morning|afternoon|evening)\b/i.exec(text)?.[1]?.toLowerCase();
+    const hello = time ? `Good ${time}${who}` : back ? `Hey${who}` : `Hi${who}`;
+    return { text: back ? `${hello} ${pick(s, ['😊 what are you looking for today?', '👋 how can I help?', '😊 what can I get you?'])}`
+      : `${hello} 👋 welcome to REDOX DESIGNX. What are you looking for?`, buttons: MENU };
   }
   // Place an order: with a basket, choose delivery or store pickup; without one, say what to send.
   if (orderWords.test(text)) {
     const pickup = await storePickup(config, request);
     const buttons = pickup === null ? [DELIVERY_BUTTON] : [DELIVERY_BUTTON, PICKUP_BUTTON];
     if (d.items?.length) {
-      return { text: `Let’s place it 🛍️ Your items:\n${itemsLine(d.items)}\n\n${pickup === null ? 'Where should we deliver it?' : 'Should we deliver it, or will you pick it up at our store' + (pickup ? ' (free)' : '') + '?'}`, buttons };
+      return { text: `Okay, so that’s:\n${itemsLine(d.items)}\n\n${pickup === null ? 'Where should we deliver it?' : 'Should we deliver it, or will you pick it up at our store' + (pickup ? ' (free)' : '') + '?'}`, buttons };
     }
     s.ordering = true;
     const url = shopUrl(config);
-    return { text: 'Let’s get your order started 🛍️\nSend me the item, colour, size and quantity, like "2 black tees, size L". I’ll check stock and price it for you.'
-      + (pickup === null ? '' : '\nYou can have it delivered or pick it up at our store' + (pickup ? ' for free' : '') + '.')
-      + (url ? `\n\nPrefer to pay right away? Order on our website with MoMo or card: ${url}` : ''), buttons: [MENU[0]] };
+    return { text: 'Sure 😊 which one do you want? Tell me the colour, size and how many.'
+      + (pickup === null ? '' : '\nWe can deliver, or you pick it up at our store' + (pickup ? ' for free' : '') + '.')
+      + (url ? `\nYou can also order and pay on our website: ${url}` : ''), buttons: [MENU[0]] };
   }
-  if (thanks.test(text)) return 'You’re welcome! 😊 Message anytime you need something.';
+  if (thanks.test(text) && !brief) return pick(s, ['You’re welcome 😊', 'Anytime 🙏', 'You’re welcome 🙏']);
   if (sizeQuestion.test(text) && !/\d{2}/.test(text)) {
     const chart = SIZE_CHART.map(([size, lo, hi]) => `${size} ${lo}–${hi}`).join(' · ');
     const url = sizeGuideUrl(config);
-    return `Our tops have a boxy fit and run true to size. Send your chest measurement in inches (like "chest 40") and I’ll tell you your size.\nChest: ${chart} in${url ? `\nFull guide: ${url}` : ''}`;
+    return `What’s your chest in inches? Like "chest 40", then I’ll tell you your size. Our tops are a bit boxy and run true to size.\nChest: ${chart} in${url ? `\nFull guide: ${url}` : ''}`;
   }
   if (pickupWord.test(text)) {
     if (!d.items?.length) {
       s.ordering = true;
-      return 'Sure, you can pick up at our store 🏬 What would you like? Send the item, colour, size and quantity, like "2 black tees, size L".';
+      return 'Sure, you can pick up at our store 😊 Which one do you want? Tell me the colour, size and how many.';
     }
     const pickup = await storePickup(config, request);
     if (pickup === null) {
@@ -330,7 +345,7 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
     const intro = `Store pickup it is! 🏬${pickup ? '\nCollect at:\n' + pickupLines(pickup) : ''}`;
     return typeof next === 'string' ? intro + '\n\n' + next : { ...next, text: intro + '\n\n' + next.text };
   }
-  if (/^(yes )?delivery$/i.test(text)) {
+  if (/^(?:yes,? )?(?:delivery|deliver(?: it)?(?: to me)?)(?: please)?[.!]*$/i.test(text)) {
     delete s.ordering;
     s.fulfilment = 'delivery';
     s.askTown = true;
@@ -411,6 +426,16 @@ export async function customerReply({ session: s, text, from, config, buttonId, 
       catch { /* the handoff still happens */ }
     }
     if (question) s.questionId = question.id;
+    // Something it does not know: it asks the team in Telegram, and passes their answer on itself.
+    const ask = String(result.handoff.question || '').trim();
+    if (ask) {
+      const open = s.asking?.question;
+      s.asking = { question: (open && !open.includes(ask) ? open + '\n' + ask : open || ask).slice(-600), at: Date.now() };
+      s.askNow = true;
+      const again = !!s.paused;
+      handoff(s, 'attention', '', result.handoff.reason + '\nQuestion: ' + ask);
+      return again ? TEAM_ON_IT : settings.handoff && settings.handoff !== DEFAULT_HANDOFF ? settings.handoff : pick(s, CHECKING);
+    }
     return handoff(s, 'attention', handoffText, result.handoff.reason + (result.handoff.question ? `\nQuestion: ${result.handoff.question}` : ''));
   }
   // The AI could not answer, even after several tries: a person answers instead. The customer is never asked to send it again.

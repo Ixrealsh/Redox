@@ -11,11 +11,11 @@ const ORDER_MODES = [
   { key: 'auto', title: 'Send payment details at once', text: 'The bot sends your payment details itself. You only confirm the money arrived.' }
 ] as const;
 
-type Texts = { handoff: string; away: string; style: string; reminder: string };
+type Texts = { handoff: string; style: string; reminder: string };
 
 export function BotSettingsSection({ data, act, busy }: { data: BotData; act: BotAct; busy: string }) {
   const s = data.settings;
-  const pick = (): Texts => ({ handoff: s.handoff, away: s.away, style: s.style, reminder: s.reminder });
+  const pick = (): Texts => ({ handoff: s.handoff, style: s.style, reminder: s.reminder });
   const [texts, setTexts] = useState<Texts>(pick);
   const dirty = (Object.keys(texts) as (keyof Texts)[]).some((key) => texts[key] !== s[key]);
   const hasPayment = paymentLines(data.business).length > 0;
@@ -32,6 +32,10 @@ export function BotSettingsSection({ data, act, busy }: { data: BotData; act: Bo
   };
 
   const bot = data.bot;
+  const count = (list: string) => list.split(',').filter(Boolean).length;
+  const tagged = s.whatsapp === 'off' ? count(s.only) : 0;
+  const stopped = count(s.stopped);
+  const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
   return (
     <>
       <section aria-labelledby="bot-behaviour-title" className={ds.panel}>
@@ -45,7 +49,9 @@ export function BotSettingsSection({ data, act, busy }: { data: BotData; act: Bo
         <div className={ds.optionCard}>
           <div>
             <strong>Answer customers on WhatsApp</strong>
-            <p>When it’s off, customers get your away message and everything they send lands in the Inbox for you.</p>
+            <p>When it’s off, the bot sends nothing and everything customers send lands in the Inbox for you.</p>
+            {tagged > 0 && <p>Right now it attends only to {people(tagged)} you tagged in Telegram.</p>}
+            {stopped > 0 && <p>It never attends to {people(stopped)} you stopped in Telegram.</p>}
           </div>
           <button
             aria-pressed={s.whatsapp !== 'off'}
@@ -111,10 +117,6 @@ export function BotSettingsSection({ data, act, busy }: { data: BotData; act: Bo
           <label className={styles.field} htmlFor="bot-handoff">
             <span>When it calls you in</span>
             <textarea className={`${styles.textarea} ${styles.textareaShort}`} id="bot-handoff" maxLength={1000} onChange={(event) => setTexts({ ...texts, handoff: event.target.value })} value={texts.handoff} />
-          </label>
-          <label className={styles.field} htmlFor="bot-away">
-            <span>While WhatsApp replies are off</span>
-            <textarea className={`${styles.textarea} ${styles.textareaShort}`} id="bot-away" maxLength={1000} onChange={(event) => setTexts({ ...texts, away: event.target.value })} value={texts.away} />
           </label>
           <label className={styles.field} htmlFor="bot-style">
             <span>How it should talk (optional)</span>

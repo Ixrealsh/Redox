@@ -34,7 +34,7 @@ test('the website order data becomes notes the bot can recommend from', () => {
 test('the bot learns from finished chats bit by bit, only from the team, and waits for approval', async () => {
   let clock = Date.now();
   const brain = await openBrain({ BRAIN_STATE_FILE: ':memory:' }, { flushMs: -1, now: () => clock });
-  const bot = openKapso(config, env, { brain, now: () => clock, debounceMs: 0, markRead: async () => {}, reminders: false,
+  const bot = openKapso(config, env, { brain, now: () => clock, debounceMs: 0, staffWaitMs: 0, markRead: async () => {}, reminders: false,
     answer: async ({ text }) => (/human/.test(text) ? (() => { throw new Error('unused'); })() : 'Bot answer about ' + text),
     send: async () => 'wamid.' + Math.random() });
   const sign = raw => createHmac('sha256', env.KAPSO_WEBHOOK_SECRET).update(raw).digest('hex');

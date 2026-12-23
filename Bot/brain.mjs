@@ -16,14 +16,17 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describeError } from './errors.mjs';
 import { extractFacts, tokens } from './smart.mjs';
-import { DEFAULT_AWAY, DEFAULT_HANDOFF } from './voice.mjs';
+import { DEFAULT_HANDOFF } from './voice.mjs';
+import { phoneList } from './attend.mjs';
 
 const DAY = 86400000;
 const num = v => (v == null ? v : Number(v));
 
 export const SETTINGS = {
-  whatsapp: { value: 'on', help: 'on or off. Off: the bot stops answering WhatsApp and every message goes to the admins.' },
-  away: { value: DEFAULT_AWAY, help: 'What customers get (once every 6 hours) while WhatsApp is off.' },
+  whatsapp: { value: 'on', help: 'on or off. Off: the bot sends nothing on WhatsApp and every message goes to the admins.' },
+  // Set with the buttons in Telegram (attend.mjs), not typed.
+  only: { value: '', hidden: true, help: 'While WhatsApp is off, the only numbers the bot attends to.' },
+  stopped: { value: '', hidden: true, help: 'Numbers the bot never attends to.' },
   handoff: { value: DEFAULT_HANDOFF, help: 'What customers get when the bot calls an admin.' },
   reminder: { value: '10', help: 'Minutes before admins are reminded about a customer still waiting. 0 turns reminders off.' },
   style: { value: '', help: 'Extra guidance for how the bot talks, for example: call customers boss, use light Pidgin.' },
@@ -191,15 +194,17 @@ export async function openBrain(env = process.env, { db, now = Date.now, flushMs
   async function setSetting(key, value) {
     if (!(key in SETTINGS)) throw new Error('Unknown setting. Send /settings to see them.');
     value = String(value ?? '').trim();
+    const max = SETTINGS[key].hidden ? 20000 : 1000;
     if (['whatsapp', 'learn'].includes(key) && !['on', 'off'].includes(value.toLowerCase())) throw new Error(`Use /set ${key} on or /set ${key} off.`);
     if (key === 'reminder' && !(/^\d{1,3}$/.test(value))) throw new Error('Use a number of minutes, for example /set reminder 10.');
-    if (['away', 'handoff'].includes(key) && value.length < 5) throw new Error('Write the full message after the setting name.');
+    if (['only', 'stopped'].includes(key)) value = phoneList(value).join(',');
+    if (key === 'handoff' && value.length < 5) throw new Error('Write the full message after the setting name.');
     if (key === 'orders' && !['approve', 'auto'].includes(value.toLowerCase())) throw new Error('Use /set orders approve or /set orders auto.');
     if (key === 'autolearn' && !['review', 'auto', 'off'].includes(value.toLowerCase())) throw new Error('Use /set autolearn review, auto or off.');
     if (['orders', 'autolearn'].includes(key)) value = value.toLowerCase();
     if (['whatsapp', 'learn'].includes(key)) value = value.toLowerCase();
-    await db.query('INSERT INTO bot_settings (key, value, updated) VALUES ($1,$2,$3) ON CONFLICT (key) DO UPDATE SET value=excluded.value, updated=excluded.updated', [key, value.slice(0, 1000), now()]);
-    settings[key] = value.slice(0, 1000);
+    await db.query('INSERT INTO bot_settings (key, value, updated) VALUES ($1,$2,$3) ON CONFLICT (key) DO UPDATE SET value=excluded.value, updated=excluded.updated', [key, value.slice(0, max), now()]);
+    settings[key] = value.slice(0, max);
     return settings[key];
   }
 

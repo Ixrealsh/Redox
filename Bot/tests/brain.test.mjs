@@ -117,7 +117,9 @@ test('a question the bot cannot answer becomes training, and the alert carries i
   const t = await whatsappSetup({ assistant: async () => ({ handoff: { reason: 'Unknown answer', question: 'Do you embroider caps?' } }) });
   post(t.bot, event('1', 'do you embroider caps?'));
   await t.bot.idle();
-  assert.match(t.sent[0], /connected you to an admin/);
+  assert.match(t.sent[0], /check|confirm|find out/);
+  assert.equal(t.alerts[0].kind, 'ask');
+  assert.match(t.alerts[0].text, /^❓ THE BOT IS ASKING YOU[^]*Do you embroider caps\?/);
   const [q] = await t.brain.questions('open');
   assert.equal(q.question, 'Do you embroider caps?');
   assert.deepEqual(q.waiting.map(w => w.phone), [from]);
@@ -126,7 +128,7 @@ test('a question the bot cannot answer becomes training, and the alert carries i
   await t.bot.close();
 });
 
-test('with WhatsApp switched off, customers get the away message once and every message reaches the admins', async () => {
+test('with WhatsApp switched off, customers get nothing at all and every message reaches the admins', async () => {
   let off = true;
   const t = await whatsappSetup({ assistant: async () => (off ? assert.fail('bot is off') : { reply: 'AI says hi' }) });
   await t.brain.setSetting('whatsapp', 'off');
@@ -134,8 +136,7 @@ test('with WhatsApp switched off, customers get the away message once and every 
   await t.bot.idle();
   post(t.bot, event('2', 'are you there?'));
   await t.bot.idle();
-  assert.equal(t.sent.length, 1, 'the away message is sent once');
-  assert.match(t.sent[0], /get back to you shortly/);
+  assert.equal(t.sent.length, 0, 'off means nothing is sent');
   assert.deepEqual(t.alerts.map(a => a.kind), ['off', 'off']);
   assert.match(t.alerts[1].text, /are you there/);
   await t.brain.setSetting('whatsapp', 'on');

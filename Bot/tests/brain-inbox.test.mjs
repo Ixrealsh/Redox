@@ -197,7 +197,7 @@ test('hand-offs, waiting messages, automatic orders and payment screenshots reac
   assert.match(alerts.at(-1).text, /payment details sent/);
   // A photo while we wait is taken as the payment screenshot.
   await say('', 'image');
-  assert.match(sent.at(-1).text || sent.at(-1), /confirming your payment/);
+  assert.match(sent.at(-1).text || sent.at(-1), /confirm the payment/);
   const claimed = await brain.inboxGet(order.id);
   assert.equal(claimed.stage, 'payment_claimed');
   assert.match(alerts.at(-1).text, /PAYMENT TO CHECK/);

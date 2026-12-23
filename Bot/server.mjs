@@ -36,17 +36,26 @@ if (process.env.KAPSO_ENABLED === 'true' && !configuredModels().length) {
 }
 process.on('unhandledRejection', error => logError('unhandled', error));
 // Long-term memory, knowledge, training questions and switches (Neon Postgres or a local file).
-// If the database cannot be reached, customers are still answered, just without memory.
+// Who the bot attends to is kept there too. If it still cannot be reached after a few tries, WhatsApp stays
+// quiet: a bot the team switched off must never come back on because the database was slow at a restart.
 let brain;
 if (process.env.BOT_ENABLED === 'true' || process.env.KAPSO_ENABLED === 'true') {
-  try {
-    brain = await openBrain(process.env);
-  } catch (error) { console.error('[brain] NOT AVAILABLE, the bot runs without memory and knowledge:', describeError(error)); }
+  for (let attempt = 1; !brain && attempt <= 4; attempt++) {
+    try { brain = await openBrain(process.env); }
+    catch (error) {
+      console.error(`[brain] could not open the database (try ${attempt} of 4):`, describeError(error));
+      if (attempt < 4) await new Promise(r => setTimeout(r, 3000 * attempt));
+    }
+  }
+  if (!brain) console.error('[brain] NOT AVAILABLE: WhatsApp answers stay OFF until the bot restarts with its database.');
 }
 // WhatsApp alerts go to the Telegram admins once Telegram is running.
 let notifyAdmins = async () => {};
 const whatsapp = process.env.KAPSO_ENABLED === 'true'
   ? (await import('./kapso.mjs')).openKapso(config, process.env, { brain, notify: event => notifyAdmins(event),
+    fallbackSettings: { whatsapp: 'off' },
+    // Replies arrive at a person's typing pace, with "typing…" showing. KAPSO_TYPING_MS=0 answers at once.
+    typingMs: Number(process.env.KAPSO_TYPING_MS ?? 40),
     // A chat the bot has no record of is read back from WhatsApp, so it continues instead of starting over.
     fetchHistory: (phoneNumberId, phone) => conversationMessages(process.env, phoneNumberId, phone, 20) }) : undefined;
 let stopTelegram = () => {};

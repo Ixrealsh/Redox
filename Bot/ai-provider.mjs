@@ -51,7 +51,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Facts that rarely change ride in the system prompt, so the provider can reuse (cache) it and the
 // chat history behind it. The live data for this one message travels with the message itself.
-const STABLE_KEYS = new Set(['policies', 'shopFacts', 'shopStyle', 'supportContact', 'shop', 'sizeGuide', 'contact', 'tracking']);
+const STABLE_KEYS = new Set(['ownerInstructions', 'policies', 'shopFacts', 'shopStyle', 'supportContact', 'shop', 'sizeGuide', 'contact', 'tracking']);
 export function splitContext(context = {}) {
   const stable = {}, live = {};
   for (const [k, v] of Object.entries(context || {})) if (v !== undefined) (STABLE_KEYS.has(k) ? stable : live)[k] = v;

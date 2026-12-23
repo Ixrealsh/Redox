@@ -114,7 +114,7 @@ export function BotPanel() {
         <div className={waiting > 0 ? ds.summaryWarn : ''}><strong>{waiting}</strong><span>{waiting === 1 ? 'thing needs you' : 'things need you'}</span></div>
         <div>
           <strong><span className={`${styles.dot} ${data.bot.online ? styles.dotOn : styles.dotOff}`} />{data.bot.online ? 'Online' : 'Offline'}</strong>
-          <span>{data.settings.whatsapp === 'off' ? 'WhatsApp replies are off' : data.bot.online ? 'answering on WhatsApp' : 'bot not reachable'}</span>
+          <span>{data.settings.whatsapp === 'off' ? data.settings.only ? 'answering only people you tagged' : 'WhatsApp replies are off' : data.bot.online ? 'answering on WhatsApp' : 'bot not reachable'}</span>
         </div>
         <div><strong>{known}</strong><span>things it knows</span></div>
         <div className={!hasPayment ? ds.summaryWarn : ''}>

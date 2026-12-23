@@ -37,8 +37,8 @@ test('raw signature, phone, direction, test sender and 24h window gate every rep
   await bot.idle();
   assert.equal(sent.length,1);
   assert.equal(sent[0].to,from);
-  assert.match(sent[0].text,/Welcome to REDOX DESIGNX/);
-  assert.deepEqual(sent[0].buttons.map(b=>b.id),['browse','order','human']);
+  assert.match(sent[0].text,/welcome to REDOX DESIGNX/);
+  assert.equal(sent[0].buttons,undefined,'no menu under a greeting');
   await bot.close();
 });
 test('a team reply to the same message wins; the bot reads it and keeps answering after giving the team a moment', async()=>{
@@ -62,12 +62,15 @@ test('a team reply to the same message wins; the bot reads it and keeps answerin
   assert.equal(sent.length,1);
   assert.deepEqual(seen.at(-1),['do you have black L?','Yes we do, GHS 55']);
   assert.deepEqual(bot.chat(from).history.slice(-2).map(m=>m.content),['ok, and delivery to Kumasi?','Bot answer']);
-  // Only an admin pressing pause keeps the bot quiet; "resume" brings it back.
+  // Only the team stopping it keeps the bot quiet, and only the team brings it back: the customer can't.
   bot.pause(from);
   post(bot,event('d','hello?'));
   await bot.idle();
   assert.equal(sent.length,1);
   post(bot,event('e','resume'));
+  await bot.idle();
+  assert.equal(sent.length,1);
+  assert.equal(bot.takeOver(from).answering,2);
   await bot.idle();
   assert.equal(sent.length,2);
   await bot.close();
@@ -183,7 +186,7 @@ test('customer model cannot invoke admin search or order creation',async()=>{
     let requests=0;
     const result=await assist({customer:true,message:'please charge now',config,search:async()=>({products:[],total:0}),
       generate:async()=>JSON.stringify({action,name:'Ama'}),request:async()=>requests++});
-    assert.match(result.reply,/human/);
+    assert.match(result.reply,/Which one do you want/);
     assert.equal(requests,0);
   }
 });

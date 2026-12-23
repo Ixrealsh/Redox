@@ -3,6 +3,7 @@
 // website's order and stock tools. Website changes always need a Confirm press.
 import { randomBytes } from 'node:crypto';
 import { SETTINGS } from './brain.mjs';
+import { attendance, attendEveryone, attendNobody } from './attend.mjs';
 import { aiStatus } from './ai-provider.mjs';
 import { adminChange, adminReport } from './assistant.mjs';
 
@@ -19,8 +20,9 @@ const ago = at => {
 export const ADMIN_HELP = [
   'Bot control:',
   '/bot: status of everything',
-  '/bot off or /bot on: stop or start WhatsApp answers',
-  '/settings and /set name value: away message, handoff message, reminders, style, learning',
+  '/control: turn the bot on or off, attend to one person only, or stop it for someone',
+  '/bot off or /bot on: stop or start WhatsApp answers for everyone',
+  '/settings and /set name value: handoff message, reminders, style, learning',
   '',
   'Teach the bot (offline business info):',
   '/teach topic: what it should know',
@@ -84,7 +86,8 @@ export function createAdminCommands({ brain, whatsapp, request, config, shelf })
     if (brain) {
       const st = await brain.stats();
       const set = brain.settings();
-      lines.push(`WhatsApp answers: ${set.whatsapp === 'off' ? 'OFF (messages go to admins)' : 'ON'}`,
+      const a = attendance(set);
+      lines.push(`WhatsApp answers: ${a.mode === 'on' ? 'ON for everyone' : a.mode === 'only' ? 'ONLY for ' + a.only.map(n => '+' + n).join(', ') : 'OFF (nothing is sent, messages come to you)'}${a.stopped.length ? `, never for ${a.stopped.length} stopped` : ''}`,
         `Memory and knowledge: ${st.store}`, `Knowledge notes: ${st.knowledge} (${st.pinned} pinned)`,
         `Open training questions: ${st.openQuestions}`, `Customers in the last 30 days: ${st.customers30d}`,
         `Reminders: ${Number(set.reminder) > 0 ? 'after ' + set.reminder + ' min' : 'off'} · Learning: ${set.learn}`);
@@ -119,20 +122,23 @@ export function createAdminCommands({ brain, whatsapp, request, config, shelf })
         case 'bot': {
           if (/^(on|off)$/i.test(args)) {
             need();
-            const v = await brain.setSetting('whatsapp', args);
-            return { text: v === 'off' ? '⏸️ WhatsApp bot is OFF. Customers get the away message once, and every message comes to you here. /bot on to start again.' : '✅ WhatsApp bot is ON and answering customers.' };
+            const off = args.toLowerCase() === 'off';
+            await (off ? attendNobody : attendEveryone)(brain);
+            return { text: off ? '🔴 The WhatsApp bot is OFF. It sends nothing to anyone, and every message comes to you here. /bot on to start again.' : '🟢 The WhatsApp bot is ON and attending to everyone.' };
           }
           return { text: await status() };
         }
         case 'settings': {
           need();
           const set = brain.settings();
-          return { text: ['Settings (change with /set name value):', ...Object.entries(SETTINGS).map(([k, v]) => `${k}: ${set[k] || '(empty)'}\n  ${v.help}`)].join('\n') };
+          return { text: ['Settings (change with /set name value):', ...Object.entries(SETTINGS).filter(([, v]) => !v.hidden).map(([k, v]) => `${k}: ${set[k] || '(empty)'}\n  ${v.help}`)].join('\n') };
         }
         case 'set': {
           need();
           const [, key, value = ''] = /^(\w+)\s*([\s\S]*)$/.exec(args) || [];
           if (!key) return { text: 'Use /set name value. Send /settings to see the names.' };
+          if (SETTINGS[key.toLowerCase()]?.hidden) return { text: 'Use 🤖 Bot control for that (/control).' };
+          if (key.toLowerCase() === 'whatsapp') return handle('/bot ' + value.trim());
           const saved = await brain.setSetting(key.toLowerCase(), value);
           return { text: `Saved. ${key.toLowerCase()}: ${saved || '(empty)'}` };
         }

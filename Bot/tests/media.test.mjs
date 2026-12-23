@@ -220,7 +220,7 @@ test('payment screenshots: thanks and the details for the team while we wait for
   const u = setup(async () => receipt);
   post(u.bot, media('p3', 'image'));
   await u.bot.idle();
-  assert.match(u.sent.at(-1), /Our team will check the payment/);
+  assert.match(u.sent.at(-1), /check the payment and confirm it/);
   assert.equal(u.bot.chat(from).paused, true);
   assert.match(u.alerts.find(a => a.kind === 'attention').text, /Payment screenshot to check: GHS 250/);
   await u.bot.close();

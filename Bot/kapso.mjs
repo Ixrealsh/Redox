@@ -7,7 +7,8 @@ import { staffInstruction } from './staff-orders.mjs';
 import { createMediaReader, photoText } from './media.mjs';
 import { KapsoError, markRead as kapsoMarkRead, phoneNumberIds, plainText, sendMessage, splitText } from './kapso-api.mjs';
 import { describeError } from './errors.mjs';
-import { humanize, DEFAULT_AWAY } from './voice.mjs';
+import { chatText, typingTime } from './voice.mjs';
+import { attendance, quietFor } from './attend.mjs';
 import { storeRequest, summarizeChat } from './assistant.mjs';
 
 const HOUR = 3600000;
@@ -22,6 +23,8 @@ const FAILED = 'whatsapp.message.failed';
 const digits = /^\d{7,15}$/;
 const RESUME = /^\/?(?:resume|bot|start bot)[.!]?$/i;
 const onlyDigits = value => String(value ?? '').replace(/\D/g, '');
+// What a chat keeps while the team is attending it, and forgets once the bot has it back.
+const TEAM_FIELDS = ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam', 'asking', 'askNow'];
 export const maskPhone = phone => String(phone || '').replace(/\d(?=\d{4})/g, '•');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -102,8 +105,9 @@ const ALERT_HEAD = {
   order: '🛒 ADMIN NEEDED: an order is ready for you to finish',
   unsupported: '🔔 ADMIN NEEDED: the bot is asking you to attend to a customer',
   reminder: '⏰ STILL WAITING: no admin has answered this customer yet',
+  ask: '❓ THE BOT IS ASKING YOU',
   message: '💬 New WhatsApp message (you are handling this chat)',
-  off: '💬 New WhatsApp message (the WhatsApp bot is OFF)',
+  off: '💬 New WhatsApp message (the bot is not attending to them)',
   failed: '⚠️ A WhatsApp reply was not delivered',
   ai: '⚠️ AI unavailable, the customer got a fallback answer',
   payment: '💰 PAYMENT TO CHECK: the customer says they have paid',
@@ -122,7 +126,7 @@ const INBOX_TITLE = {
   payment: 'Says they have paid',
   off: 'Message while the bot is off',
 };
-const PANEL_HINT = { order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
+const PANEL_HINT = { ask: 'Reply to this message with your answer. The bot tells them in its own words and carries on.', order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
 
 export function alertText(kind, phone, s = {}, detail = '') {
   const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
@@ -132,8 +136,8 @@ export function alertText(kind, phone, s = {}, detail = '') {
     detail,
     recent.length ? 'Recent:\n' + recent.join('\n') : '',
     PANEL_HINT[kind] || '',
-    s.questionId && ATTENTION_KINDS.has(kind) ? `Training question #${s.questionId}: your reply can be saved so the bot answers it next time.` : '',
-    'Reply to this message to answer them on WhatsApp, or use the buttons.',
+    s.questionId && (ATTENTION_KINDS.has(kind) || kind === 'ask') ? `Training question #${s.questionId}: your reply can be saved so the bot answers it next time.` : '',
+    kind === 'ask' ? '' : 'Reply to this message to answer them on WhatsApp, or use the buttons.',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -159,6 +163,12 @@ export function openKapso(config, env = process.env, {
   orderRetryMs = 2500,
   // (phoneNumberId, phone) => Kapso's latest messages with that customer, newest first. Rebuilds a chat the bot has no record of.
   fetchHistory,
+  // Milliseconds of "typing…" per character before a reply goes, so it arrives at a person's pace (0 = at once).
+  typingMs = 0,
+  // Buttons and menus under messages. Off: plain messages, the way a person writes.
+  buttons = env.KAPSO_BUTTONS === 'true',
+  // Settings to use when the database could not be opened, so an "off" bot is never on by accident.
+  fallbackSettings = {},
 } = {}) {
   const ids = phoneNumberIds(env);
   const secret = env.KAPSO_WEBHOOK_SECRET;
@@ -238,6 +248,8 @@ export function openKapso(config, env = process.env, {
   })();
 
   const running = new Map();
+  const settingsNow = () => (brain?.settings ? brain.settings() : fallbackSettings) || {};
+  const backToBot = c => { c.paused = false; for (const f of TEAM_FIELDS) delete c[f]; };
   let stopped = false;
   let lastArrival = 0;
 
@@ -254,7 +266,7 @@ export function openKapso(config, env = process.env, {
   }
 
   async function alert(kind, phone, s, detail) {
-    try { await notify({ kind, phone, questionId: ATTENTION_KINDS.has(kind) || kind === 'reminder' ? s.questionId : undefined, text: alertText(kind, phone, s, detail) }); }
+    try { await notify({ kind, phone, questionId: ATTENTION_KINDS.has(kind) || ['ask', 'reminder'].includes(kind) ? s.questionId : undefined, text: alertText(kind, phone, s, detail) }); }
     catch (error) { console.warn('[whatsapp] admin alert failed:', describeError(error)); }
   }
 
@@ -272,7 +284,8 @@ export function openKapso(config, env = process.env, {
   async function deliver(pid, to, message) {
     const raw = typeof message === 'string' ? { text: message } : message;
     // Every customer message sounds like a person typed it: no dashes, no markdown, smart bold.
-    const msg = { ...raw, text: humanize(raw.text) || raw.text };
+    const msg = { ...raw, text: chatText(raw.text) || raw.text };
+    if (!buttons) { delete msg.buttons; delete msg.list; }
     const chunks = splitText(msg.text);
     for (let i = 0; i < chunks.length; i++) {
       const last = i === chunks.length - 1;
@@ -327,6 +340,18 @@ export function openKapso(config, env = process.env, {
     else if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(e => console.warn('[brain] inbox update failed:', describeError(e)));
   }
 
+  // The bot is not attending to this person (switched off, or stopped for them): it sends nothing at all.
+  // Their messages are kept for the team, and for the bot if it is told to attend to them later.
+  async function leaveToTeam(k, from, s, turns, lastSeq, live, why) {
+    s.history = withTurns(s.history, turns, lastSeq);
+    save(k, s);
+    for (const j of live) setState(j.id, 'paused');
+    const said = turns.map(t => t.content).join('\n').slice(0, 1500);
+    await alert(why === 'off' ? 'off' : 'message', from, s, 'Customer: ' + said);
+    if (why === 'off' && !s.paused) await record('off', from, s, { detail: said });
+    else if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
+  }
+
   async function work(k) {
     const [pid, from] = parts(k);
     await ready;
@@ -367,40 +392,23 @@ export function openKapso(config, env = process.env, {
       const resume = live.some(j => RESUME.test(j.text || ''));
       // Picks up what the team changed in the admin panel (one tiny read, at most every 30 s).
       if (brain?.maybeReload) await brain.maybeReload().catch(error => console.warn('[brain] reload check failed:', describeError(error)));
-      const settings = brain ? brain.settings() : {};
+      const settings = settingsNow();
       // "paused" means the team is attending to this chat (an inbox item, reminders); the bot keeps answering.
-      // Only "hold" (an admin pressing pause) keeps it quiet. Both end after KAPSO_HANDOFF_HOURS.
-      if (s.paused && s.pausedAt && now() - s.pausedAt > handback) { s.paused = false; for (const f of ['hold', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam']) delete s[f]; }
-      // The team switched WhatsApp off: every message goes to them; the customer hears from us once.
-      if (settings.whatsapp === 'off' && !s.paused) {
-        s.history = withTurns(s.history, turns, lastSeq);
-        const away = !s.awayAt || now() - s.awayAt > 6 * HOUR;
-        if (away) s.awayAt = now();
-        save(k, s);
-        for (const j of live) setState(j.id, 'paused');
-        await alert('off', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
-        await record('off', from, s, { detail: turns.map(t => t.content).join('\n').slice(0, 1500) });
-        if (away && !stopped) {
-          try { await deliver(pid, from, settings.away || DEFAULT_AWAY); } catch (error) { console.warn('[whatsapp] away message to', maskPhone(from), 'failed:', describeError(error)); }
-        }
-        continue;
-      }
+      // It ends after KAPSO_HANDOFF_HOURS. A stop ("hold") does not: it lasts until the team lifts it.
+      if (s.paused && !s.hold && s.pausedAt && now() - s.pausedAt > handback) backToBot(s);
+      // Switched off, or told not to attend to this person: nothing goes out, whatever they write.
+      const why = quietFor(from, settings, s);
+      if (why) { await leaveToTeam(k, from, s, turns, lastSeq, live, why); continue; }
       // Waiting for a person (the bot had nothing helpful to say): quiet until someone on the team replies.
       // If no one has within KAPSO_TEAM_WAIT_MINUTES, the bot carries on rather than leave the customer waiting.
       if (s.waitTeam && now() - s.waitTeam.at > teamWaitMs) delete s.waitTeam;
-      if ((s.hold || s.waitTeam) && !resume) {
-        s.history = withTurns(s.history, turns, lastSeq);
-        save(k, s);
-        for (const j of live) setState(j.id, 'paused');
-        await alert('message', from, s, `Customer: ${turns.map(t => t.content).join('\n').slice(0, 1500)}`);
-        if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
-        continue;
-      }
+      if (s.waitTeam && !resume) { await leaveToTeam(k, from, s, turns, lastSeq, live, 'waiting'); continue; }
       // A team member is chatting with this customer right now: give them a moment to answer first, so the
       // customer never gets the same answer twice. If they answer, theirs stands; otherwise the bot replies.
       if (!resume && staffWaitMs > 0 && Date.now() - (s.takeoverAt || 0) < STAFF_ACTIVE_MS) {
         while (!stopped && Date.now() < arrivedAt + staffWaitMs && !teamAnswered()) await sleep(Math.min(500, arrivedAt + staffWaitMs - Date.now()));
       }
+      const seenAt = Date.now();
       const lastWamid = live.findLast(j => j.wamid)?.wamid;
       if (lastWamid) Promise.resolve().then(() => markRead(env, pid, lastWamid)).catch(() => {});
       // Voice notes and photos become what they say or show, then go on like typed messages.
@@ -418,8 +426,7 @@ export function openKapso(config, env = process.env, {
       const paymentDetails = () => shots.map(j => j.extra.seen?.details).filter(Boolean).join('\n').slice(0, 600);
       const unread = live.filter(j => j.extra.media && !j.extra.understood);
       if (resume) {
-        Object.assign(s, { paused: false });
-        for (const f of ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam']) delete s[f];
+        backToBot(s);
         reply = 'I’m back. How can I help?';
       } else if (s.awaitingPayment && shots.length && !shots.some(j => j.extra.seen?.kind === 'product')) {
         // A photo or file while we wait for their payment is almost always the payment screenshot.
@@ -430,7 +437,7 @@ export function openKapso(config, env = process.env, {
       } else if (shots.some(j => j.extra.seen?.kind === 'payment')) {
         // A payment screenshot with no order waiting for it: a person checks it.
         const details = paymentDetails();
-        reply = teamHandoff(s, 'attention', 'Thank you! 🙏 Our team will check the payment and confirm it here shortly.', 'Payment screenshot to check' + (details ? ': ' + details : ''));
+        reply = teamHandoff(s, 'attention', 'Thank you 🙏 Let me check the payment and confirm it here shortly.', 'Payment screenshot to check' + (details ? ': ' + details : ''));
       } else if (unread.length) {
         quiet = { note: unread.map(j => `Sent a ${j.extra.media} the bot could not ${j.extra.media === 'voice note' ? 'make out' : 'open'}`).join('; ') + '. Open WhatsApp to see it.' };
       } else if (text) {
@@ -455,6 +462,12 @@ export function openKapso(config, env = process.env, {
           quiet = { note: 'The bot hit a problem answering this, so it is waiting for you.', error };
         }
       }
+      // Typed at a person's pace ("typing…" shows meanwhile), counting the time the answer already took.
+      const length = String(typeof reply === 'string' ? reply : reply?.text || '').length;
+      if (typingMs > 0 && length && !quiet) {
+        const until = seenAt + typingTime(length, typingMs);
+        while (!stopped && Date.now() < until && !teamAnswered()) await sleep(Math.min(500, until - Date.now()));
+      }
       if (stopped) return;
       // A team member already answered these messages (on the phone or in the admin panel): theirs stands.
       const current = load(k);
@@ -466,14 +479,22 @@ export function openKapso(config, env = process.env, {
         continue;
       }
       if (live.some(j => j.stamp <= now() - DAY)) { for (const j of live) setState(j.id, 'expired'); continue; }
+      // Switched off or stopped while the answer was being written: it does not go out.
+      const quietNow = quietFor(from, settingsNow(), current);
+      if (quietNow) { await leaveToTeam(k, from, { ...current, name: s.name, phoneNumberId: pid, lastInboundAt: s.lastInboundAt }, turns, lastSeq, live, quietNow); continue; }
       if (quiet) { await waitForTeam(k, from, s, turns, lastSeq, live, quiet); continue; }
       const message = typeof reply === 'string' ? { text: reply } : reply?.text ? reply : { text: String(reply?.reply || '') };
       if (!message.text?.trim()) { save(k, { ...s, history: withTurns(s.history, turns, lastSeq) }); for (const j of live) setState(j.id, 'done'); continue; }
+      const words = buttons ? plainText(message) : message.text;
+      const said = chatText(words, { plain: true }) || words;
       // A holding reply is marked, so the next answer also covers what was left open.
-      s.history = [...withTurns(s.history, turns, lastSeq), { role: 'assistant', content: humanize(plainText(message), { channel: 'plain' }) || plainText(message), bot: true, ...(unanswered && { unanswered: true }) }].slice(-30);
+      s.history = [...withTurns(s.history, turns, lastSeq), { role: 'assistant', content: said, bot: true, ...(unanswered && { unanswered: true }) }].slice(-30);
       // The bot handed something to the team (a person asked for, a complaint, an order to check): alert them.
       const handoff = s.handedOff;
       delete s.handedOff;
+      // A question for the team, not a chat to take over: the bot waits for the answer and passes it on itself.
+      const asks = handoff === 'attention' && s.askNow;
+      delete s.askNow;
       if (handoff) { s.pausedAt = now(); delete s.staffReplied; delete s.reminded; }
       save(k, s);
       // Older turns fold into a short summary in long-term memory; recent turns stay word for word.
@@ -494,9 +515,10 @@ export function openKapso(config, env = process.env, {
         await alert('failed', from, c, error.message);
       }
       if (handoff) {
-        await alert(handoff, from, s, [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+        await alert(asks ? 'ask' : handoff, from, s, asks ? s.asking?.question || s.attentionNote : [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
         const item = await record(handoff, from, s, { stage: handoff === 'order' ? 'review' : '' });
         if (item && handoff === 'order') { const c = load(k); c.orderItem = item.id; save(k, c); }
+        if (item && asks) { const c = load(k); if (c.asking) { c.asking.item = item.id; save(k, c); } }
       } else if (s.paused && brain?.inboxTouch) {
         // The team is attending: their inbox item shows the conversation as it goes on, bot replies included.
         await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
@@ -574,7 +596,9 @@ export function openKapso(config, env = process.env, {
       const c = load(row.sender);
       c.reminded = true;
       save(row.sender, c);
-      await alert('reminder', phone, c, `Waiting about ${Math.round((now() - c.pausedAt) / 60000)} minutes.${c.attentionNote ? '\n' + c.attentionNote : ''}`);
+      const waited = `Waiting about ${Math.round((now() - c.pausedAt) / 60000)} minutes.`;
+      if (c.asking) await alert('ask', phone, c, `${c.asking.question}\n\n⏰ ${waited}`);
+      else await alert('reminder', phone, c, waited + (c.attentionNote ? '\n' + c.attentionNote : ''));
     }
   }
   const reminderTimer = reminders ? setInterval(() => { remind().catch(e => console.warn('[whatsapp] reminder failed', describeError(e))); }, 60000) : undefined;
@@ -636,6 +660,7 @@ export function openKapso(config, env = process.env, {
     // If it was waiting for a person, this is the reply it waited for: it attends to the customer again.
     Object.assign(s, { takeoverAt: Date.now(), staffReplied: true });
     delete s.waitTeam;
+    delete s.asking;
     save(k, s);
     follow(k, pid, to, content);
   }
@@ -727,7 +752,7 @@ export function openKapso(config, env = process.env, {
     if (!s.orderData) {
       // No order the bot put together in this chat: say so, so no one waits for an order that never comes.
       // (Quiet when the order was just finished, by the bot or in the admin panel.)
-      if (ask.kind === 'paid' && !(s.lastOrder && now() - s.lastOrder.at < 2 * DAY)) {
+      if (ask.kind === 'paid' && !quietFor(phone, settingsNow(), s) && !(s.lastOrder && now() - s.lastOrder.at < 2 * DAY)) {
         void alert('undone', phone, s, 'You said the payment came in, but this chat has no order the bot put together, so there is nothing for it to create. Create it in the admin panel (Orders → New order) and send the customer their order number.');
       }
       return;
@@ -757,10 +782,6 @@ export function openKapso(config, env = process.env, {
     if (!orderId) return { ok: false, text: 'The order could not be saved to the admin inbox (database problem), so it was not created. Try again in a minute, or create it in the admin panel.' };
     return ask.kind === 'paid' ? finishPaid(k, pid, phone, orderId, ask) : approve(k, pid, phone, orderId);
   }
-  const backToBot = c => {
-    c.paused = false;
-    for (const f of ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam']) delete c[f];
-  };
   // Both return { ok, text }: what happened, for the team.
   async function finishPaid(k, pid, phone, orderId, ask) {
     let done;
@@ -814,7 +835,8 @@ export function openKapso(config, env = process.env, {
   }
 
   // Staff replies from the admin panel (or Telegram). The bot reads them and keeps answering alongside the team.
-  async function sendTo(phone, text) {
+  // asBot: the bot's own words, passing on the team's answer to something it asked. The chat stays with the bot.
+  async function sendTo(phone, text, { asBot = false } = {}) {
     phone = onlyDigits(phone);
     const found = find(phone);
     if (!found) throw new Error('No recent WhatsApp chat with that number. They need to message the shop first.');
@@ -824,12 +846,27 @@ export function openKapso(config, env = process.env, {
     }
     await deliver(found.pid, phone, String(text));
     const c = load(found.k);
+    if (asBot) {
+      const item = c.asking?.item;
+      // Covers what they asked before it; something new they are asking right now still gets its own answer.
+      db.prepare('INSERT INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(found.k + ':answer:' + randomUUID(), found.k, c.lastInboundAt || now(), '', 'done');
+      c.history = [...(c.history || []), { role: 'assistant', content: String(text), bot: true }].slice(-30);
+      const { hold, orderPending, pausedAt } = c;
+      backToBot(c);
+      // An order still waiting for the go-ahead, or a stop, is not settled by an answer.
+      if (hold || orderPending) Object.assign(c, { paused: true, pauseReason: orderPending ? 'order' : 'staff', pausedAt, ...(hold ? { hold } : {}), ...(orderPending ? { orderPending } : {}) });
+      delete c.needsReview;
+      save(found.k, c);
+      if (item && brain?.inboxUpdate) await brain.inboxUpdate(item, { status: 'done', unread: 0, history: c.history, note: 'Answered in Telegram. The bot told the customer.' }).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
+      return found.pid;
+    }
     // Noted like a reply typed on the phone, so the bot knows the team answered and never repeats it.
     const echo = db.prepare('INSERT INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(found.k + ':staff:' + randomUUID(), found.k, now(), '', 'echo');
     c.history = [...(c.history || []), { role: 'assistant', content: String(text), staff: true, seq: Number(echo.lastInsertRowid) }].slice(-30);
     Object.assign(c, { takeoverAt: Date.now(), staffReplied: true });
     delete c.needsReview;
     delete c.waitTeam;
+    delete c.asking;
     save(found.k, c);
     follow(found.k, found.pid, phone, text);
     return found.pid;
@@ -846,10 +883,13 @@ export function openKapso(config, env = process.env, {
     const [pid, phone] = parts(k);
     const waiting = unanswered(k).length;
     const order = s.awaitingPayment ? (s.paymentClaimedAt ? 'claimed' : 'payment') : s.orderPending ? 'approve' : s.orderData ? 'review' : s.draft?.items?.length ? 'basket' : '';
-    const state = s.hold ? 'hold' : s.waitTeam || waiting ? 'waiting' : s.needsReview ? 'failed'
+    const settings = settingsNow();
+    const why = quietFor(phone, settings, s);
+    const { mode, only } = attendance(settings);
+    const state = why === 'stopped' ? 'hold' : why === 'off' ? 'off' : s.asking ? 'asking' : s.waitTeam || waiting ? 'waiting' : s.needsReview ? 'failed'
       : s.paused && ATTENTION_KINDS.has(s.pauseReason) && !s.staffReplied ? 'attention' : 'bot';
     const windowLeft = s.lastInboundAt ? Math.max(0, DAY - (now() - s.lastInboundAt)) : 0;
-    return { phone, pid, name: s.name || '', state, waiting, order, windowLeft, updated, lastInboundAt: s.lastInboundAt || 0,
+    return { phone, pid, name: s.name || '', state, tagged: mode === 'only' && only.includes(phone), asking: s.asking?.question || '', waiting, order, windowLeft, updated, lastInboundAt: s.lastInboundAt || 0,
       note: s.waitTeam?.note || s.attentionNote || (s.needsReview ? s.lastError || '' : ''), orderSummary: s.orderSummary || '',
       total: s.orderData?.total, items: s.draft?.items || [], history: s.history || [] };
   }
@@ -869,7 +909,7 @@ export function openKapso(config, env = process.env, {
     if (!found) return null;
     const { k } = found;
     const s = load(k);
-    if (brain?.settings?.().whatsapp === 'off') return { ...chatInfo(k, s), botOff: true, answering: 0 };
+    if (quietFor(parts(k)[1], settingsNow())) return { ...chatInfo(k, s), botOff: true, answering: 0 };
     backToBot(s);
     // Answer now: no waiting for a team member who may be typing.
     delete s.takeoverAt;
@@ -1033,9 +1073,9 @@ export function openKapso(config, env = process.env, {
     const found = find(phone);
     if (!found) return false;
     const s = load(found.k);
-    // Pause is the one way to keep the bot quiet in a chat: an admin's deliberate choice.
+    // A stop keeps the bot quiet in this chat until the team lifts it (attend.mjs keeps it in the settings too).
     if (paused) Object.assign(s, { paused: true, hold: true, pausedAt: now(), pauseReason: 'staff', staffReplied: true });
-    else { s.paused = false; for (const f of ['hold', 'pausedAt', 'pauseReason', 'review', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam']) delete s[f]; }
+    else { backToBot(s); delete s.review; }
     save(found.k, s);
     return true;
   }

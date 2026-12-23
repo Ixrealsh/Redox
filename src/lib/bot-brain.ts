@@ -14,9 +14,11 @@ export const BOT_SETTING_DEFAULTS = {
   autolearn: 'review',
   learn: 'on',
   reminder: '10',
-  handoff: 'I’ve connected you to an admin. They’ll attend to you within a few minutes 🙏',
-  away: 'Thanks for your message 🙏 Our team will get back to you shortly.',
-  style: ''
+  handoff: 'Give me a moment, let me get someone to sort this out for you 🙏',
+  style: '',
+  // Set from Telegram (Bot/attend.mjs): while WhatsApp is off, the only numbers the bot attends to; and those it never does.
+  only: '',
+  stopped: ''
 } as const;
 export type BotSettings = { -readonly [K in keyof typeof BOT_SETTING_DEFAULTS]: string };
 
@@ -82,6 +84,8 @@ export async function getBotSettings(): Promise<{ settings: BotSettings; busines
 
 export async function saveBotSettings(patch: Partial<BotSettings>) {
   await ensureBotTables();
+  // On or off here means everyone or no one: people tagged in Telegram are cleared.
+  if (patch.whatsapp) await setRow('only', '');
   for (const [key, value] of Object.entries(patch)) {
     if (key in BOT_SETTING_DEFAULTS && typeof value === 'string') await setRow(key, value.slice(0, 1000));
   }

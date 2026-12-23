@@ -51,7 +51,7 @@ test('human handoff alerts admins, and the bot keeps answering alongside the tea
   post(t.bot, event('1', 'can I talk to a real person'));
   await t.bot.idle();
   assert.equal(t.sent.length, 1);
-  assert.match(t.sent[0].msg.text || t.sent[0].msg, /connected you to an admin/);
+  assert.match(t.sent[0].msg.text || t.sent[0].msg, /get someone to sort this out/);
   assert.equal(t.alerts[0].kind, 'human');
   assert.equal(t.alerts[0].phone, from);
   assert.match(t.alerts[0].text, /Ama Mensah/);
@@ -67,14 +67,14 @@ test('human handoff alerts admins, and the bot keeps answering alongside the tea
   // Asking for a person again: told the team has it, and the team is alerted again.
   post(t.bot, event('3', 'human'));
   await t.bot.idle();
-  assert.match(t.sent[3].msg.text || t.sent[3].msg, /Our team has this too/);
+  assert.match(t.sent[3].msg.text || t.sent[3].msg, /Still on it/);
   assert.equal(t.alerts.at(-1).kind, 'human');
   assert.ok(t.bot.resume(from));
   assert.equal(t.bot.chat(from).paused, false);
   post(t.bot, event('4', 'thanks'));
   await t.bot.idle();
   assert.equal(t.sent.length, 5);
-  assert.match(t.sent[4].msg.text || t.sent[4].msg, /welcome/i);
+  assert.match(t.sent[4].msg.text || t.sent[4].msg, /welcome|anytime/i);
   await t.bot.close();
 });
 
@@ -110,7 +110,7 @@ test('failed deliveries are flagged and reported; our own sent echoes never paus
 
 test('interactive replies fall back to text, retryable errors retry, long replies split', async () => {
   const calls = [];
-  const t = setup({ send: async (_, to, msg) => {
+  const t = setup({ buttons: true, send: async (_, to, msg) => {
     calls.push(msg);
     if (typeof msg !== 'string' && msg.buttons) throw new KapsoError('bad interactive', { status: 400, kind: 'REQUEST' });
     if (calls.length === 2) throw new KapsoError('busy', { status: 429, kind: 'RATE_LIMIT', retryable: true });
@@ -119,7 +119,7 @@ test('interactive replies fall back to text, retryable errors retry, long replie
   post(t.bot, event('1', 'hello'));
   await t.bot.idle();
   assert.equal(typeof calls[1], 'string');
-  assert.match(calls[2], /Welcome[\s\S]*RD number[\s\S]*Place an order/);
+  assert.match(calls[2], /welcome to REDOX[\s\S]*Place an order/);
   assert.doesNotMatch(calls[2], /Track my order/);
   assert.equal(t.bot.chat(from).needsReview, undefined);
   assert.deepEqual(splitText('a'.repeat(5000) + '\nb', 4096).map(c => c.length), [4096, 906]);
@@ -153,7 +153,7 @@ test('customer flow: buttons, size advice, phone suggestion and pickup handoff',
   const ask = async (text, extra = {}) => customerReply({ session, text, from, config, assistant: async () => ({ reply: 'ok' }), request: async () => { throw new Error('offline'); }, ...extra });
   assert.match((await ask('', { buttonId: 'track' })), /order number\? It starts with RD/);
   const sizeHelp = await ask('what size should I get?');
-  assert.match(sizeHelp, /chest measurement/);
+  assert.match(sizeHelp, /chest in inches/);
   session.draft = { items: [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }] };
   // Store pickup is a real order too: name, number, then a priced summary.
   const pickup = await ask('pickup');
@@ -174,7 +174,7 @@ test('customer flow: buttons, size advice, phone suggestion and pickup handoff',
   assert.deepEqual(previewed, ['0240000000']);
   assert.match(summary.text, /Total: GHS 75/);
   assert.deepEqual(summary.buttons.map(b => b.id), ['confirm', 'change']);
-  assert.match(await customerReply({ session: s2, text: 'Yes, place it', buttonId: 'confirm', from, config }), /with our team/);
+  assert.match(await customerReply({ session: s2, text: 'Yes, place it', buttonId: 'confirm', from, config }), /quick check/);
   assert.equal(s2.pauseReason, 'order');
 });
 
@@ -187,7 +187,7 @@ test('Place an order: asks what to send, then offers delivery or free store pick
   };
   const session = {};
   const start = await customerReply({ session, text: 'Place an order', buttonId: 'order', from, config, request, assistant: async () => assert.fail('no AI needed') });
-  assert.match(start.text, /item, colour, size and quantity/);
+  assert.match(start.text, /colour, size and how many/);
   assert.match(start.text, /pick it up at our store for free/);
   assert.match(start.text, /\/shop/);
   assert.equal(session.ordering, true);
@@ -406,7 +406,7 @@ test('Telegram admins answer WhatsApp customers by replying to alerts or with /w
   await msg('/wasay +233240000001 Your parcel left today');
   assert.deepEqual(relayed, [[from, 'Yes we have it in L'], ['233240000001', 'Your parcel left today']]);
   await msg('/wabot 233240000000');
-  assert.match(notes.at(-1), /answering \+233240000000 again/);
+  assert.match(notes.at(-1), /attending to \+233240000000 again/);
   await msg('/wastatus');
   assert.match(notes.at(-1), /Last webhook: 0 min ago/);
 });

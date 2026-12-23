@@ -9,6 +9,7 @@ import { createAdminCommands, ADMIN_HELP } from './admin-commands.mjs';
 import { humanize } from './voice.mjs';
 import { liveShelf, searchStore } from './store-client.mjs';
 import { alertKeyboard, createPanel, MENU_KEYBOARD, phoneInCard } from './telegram-panel.mjs';
+import { attendAgain, attendance, stopAttending } from './attend.mjs';
 import { publicBaseUrl } from './admin-api.mjs';
 import { webhookUrl } from './kapso-api.mjs';
 
@@ -17,6 +18,7 @@ export const TELEGRAM_PATH = '/telegram/webhook';
 export const telegramSecret = secret => createHmac('sha256', String(secret || '')).update('telegram-webhook').digest('hex');
 // The panel's state is kept in the database too: on a host without a disk it survives restarts.
 const STATE_KEY = 'telegram:state';
+const KEYBOARD_VERSION = 2;
 
 const START_TEXT = [
   'REDOX control panel 👋',
@@ -24,14 +26,16 @@ const START_TEXT = [
   '💬 Chats: customers who need you',
   '🛒 Orders & drafts: orders in WhatsApp chats',
   '🔎 Find a number: open any customer (or just send their number here)',
-  '☰ Menu: website orders, sales, questions, teaching, bot on/off',
+  '🤖 Bot control: turn the bot on or off, have it attend to one person only, or stop it for someone',
+  '☰ Menu: website orders, sales, questions, teaching',
   '',
-  'In a chat: 🤖 Bot, take over lets the bot handle that customer and answer what is waiting. ✍️ Reply sends your own message. 🧠 Tell the bot what to say has it write one for you to check.',
+  'In a chat: 🤖 Bot, take over lets the bot handle that customer and answer what is waiting. ✍️ Reply sends your own message. 🧠 Tell the bot what to say has it write one for you to check. 📌 Give the bot instructions tells it how to handle that person.',
+  '❓ When the bot asks you something, reply to that message. It tells the customer in its own words.',
   'Reply to any alert or chat card to answer that customer on WhatsApp.',
   '',
   'To prepare an order here, paste or type the customer’s details. Reply to an earlier message to continue that customer’s chat. 📖 All commands is in the menu.',
 ].join('\n');
-const helpText = whatsapp => 'Send any question or order ID or name.\nReply to an earlier message to continue that customer’s chat.\n/newcustomer + message: another customer\n/ai: models and limits\n/retry: retry a failed request\n/draft: review delivery details\n/separate: pay station delivery separately\n/included: include the station fee\n/copy: last reply\n/cancel: cancel draft\n/reset: clear conversation\n\nConfirm the customer’s delivery location and your payment receipt before saving.' + (whatsapp ? '\n\nWhatsApp (the buttons do all of this too):\n/menu: the control panel\nSend a number: open that customer\n/wa: recent chats\n/wa number: copy a chat here to prepare an order\n/wasay number message: answer on WhatsApp\nReply to a WhatsApp alert: answer that customer\n/wabot number: hand the chat back to the bot\n/wahold number: pause the bot for that chat\n/wastatus: webhook and delivery health' : '') + '\n\n' + ADMIN_HELP;
+const helpText = whatsapp => 'Send any question or order ID or name.\nReply to an earlier message to continue that customer’s chat.\n/newcustomer + message: another customer\n/ai: models and limits\n/retry: retry a failed request\n/draft: review delivery details\n/separate: pay station delivery separately\n/included: include the station fee\n/copy: last reply\n/cancel: cancel draft\n/reset: clear conversation\n\nConfirm the customer’s delivery location and your payment receipt before saving.' + (whatsapp ? '\n\nWhatsApp (the buttons do all of this too):\n/menu: the control panel\nSend a number: open that customer\n/wa: recent chats\n/wa number: copy a chat here to prepare an order\n/wasay number message: answer on WhatsApp\nReply to a WhatsApp alert: answer that customer\n/wabot number: hand the chat back to the bot\n/wahold number: stop the bot attending to that person\n/wastatus: webhook and delivery health' : '') + '\n\n' + ADMIN_HELP;
 
 /** Keeps the saved state small: the last few hundred message links, and only the conversations they use. */
 export function tidyState(state) {
@@ -166,8 +170,8 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       const relay = async (phone, body) => {
         try {
           await whatsapp.sendTo(phone, body);
-          return api('sendMessage', { chat_id: chat, text: `✅ Sent to WhatsApp +${phone}.\nThe bot keeps helping in this chat. Tap ⏸ Pause bot if it should stay quiet.`, link_preview_options: { is_disabled: true },
-            reply_markup: { inline_keyboard: [[{ text: '👀 Open chat', callback_data: 'p:c:' + phone }, { text: '⏸ Pause bot', callback_data: 'p:h:' + phone }]] } });
+          return api('sendMessage', { chat_id: chat, text: `✅ Sent to WhatsApp +${phone}.\nThe bot keeps helping in this chat. Tap ⛔ if it should stay out.`, link_preview_options: { is_disabled: true },
+            reply_markup: { inline_keyboard: [[{ text: '👀 Open chat', callback_data: 'p:c:' + phone }, { text: '⛔ Stop attending', callback_data: 'p:h:' + phone }]] } });
         } catch (error) { return note(`❌ Not sent to +${phone}: ${error.message}`); }
       };
       // Replying to a WhatsApp alert or chat card answers that customer directly. After a restart the
@@ -176,7 +180,9 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
       const alertPhone = replied && (state.waAlerts?.[replied.message_id] || (!owner.messageThreads[replied.message_id] && phoneInCard(replied.text)));
       if (alertPhone && !text.startsWith('/')) {
         await panel.clearMode(chat);
-        await relay(alertPhone, text);
+        // The bot asked: the reply is for the bot, which tells the customer in its own words.
+        if (/^❓/.test(replied.text || '')) await panel.answerBot(chat, undefined, alertPhone, text);
+        else await relay(alertPhone, text);
         // The customer asked something the bot could not answer: offer to teach it.
         const questionId = state.waAlertQuestions?.[message.reply_to_message.message_id];
         if (questionId && brain) { const offer = admin.offerLearning(questionId, text); return send(chat, offer.text, offer.keyboard); }
@@ -198,9 +204,10 @@ export function createTelegramHandler({ state, save, api, config, adminIds, what
         }
         if (!phone) return note(`Use /${verb} followed by the number with country code, e.g. /${verb} 233240000000${verb === 'wasay' ? ' Hello!' : ''}`);
         if (verb === 'wasay') return body?.trim() ? relay(phone, body.trim()) : note('Add the message after the number.');
+        if (brain) { try { await (verb === 'wabot' ? attendAgain : stopAttending)(brain, phone); } catch (error) { return note('❌ ' + error.message); } }
         const done = verb === 'wabot' ? whatsapp.resume(phone) : whatsapp.pause(phone);
-        if (!done) return note('No recent WhatsApp chat with that number.');
-        return note(verb === 'wabot' ? `🤖 The bot is answering +${phone} again.` : `⏸️ The bot is paused for +${phone}. Reply to their alerts or use /wasay to answer.`);
+        if (!done && !brain) return note('No recent WhatsApp chat with that number.');
+        return note(verb === 'wabot' ? `🤖 The bot is attending to +${phone} again.` : `⛔ The bot does not attend to +${phone} until you send /wabot ${phone}. Reply to their alerts or use /wasay to answer.`);
       }
     }
     if (whatsapp && !callback && /^\/wa(?:\s|$)/i.test(text || '')) {
@@ -606,6 +613,14 @@ export async function startTelegram(config, env = process.env, whatsapp, brain) 
     }
     await save();
   };
+  // New buttons under the message box only appear with a message, so admins get one when they change.
+  if (whatsapp && brain && state.keyboard !== KEYBOARD_VERSION) {
+    state.keyboard = KEYBOARD_VERSION;
+    const { mode } = attendance(brain.settings());
+    const text = `🤖 New button: Bot control. Turn the WhatsApp bot on or off, have it attend to one person only, or stop it for someone.\n\n${mode === 'on' ? '🟢 It is ON right now.' : mode === 'only' ? '🎯 It is attending only to the people you tagged.' : '🔴 It is OFF right now and stays off until you turn it on.'}`;
+    for (const id of adminIds) await api('sendMessage', { chat_id: id, text, reply_markup: MENU_KEYBOARD }).catch(error => logError('telegram keyboard', error));
+    await save();
+  }
   const stop = () => { stopped = true; };
   stop.notify = notify;
   stop.webhook = webhook;
