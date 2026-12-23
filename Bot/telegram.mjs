@@ -26,7 +26,7 @@ const START_TEXT = [
   '💬 Chats: customers who need you',
   '🛒 Orders & drafts: orders in WhatsApp chats',
   '🔎 Find a number: open any customer (or just send their number here)',
-  '🤖 Bot control: turn the bot on or off, have it attend to one person only, or stop it for someone',
+  '🤖 Bot control: turn the bot on or off, choose who it attends to from your chats, or stop it for someone',
   '☰ Menu: website orders, sales, questions, teaching',
   '',
   'In a chat: 🤖 Bot, take over lets the bot handle that customer and answer what is waiting. ✍️ Reply sends your own message. 🧠 Tell the bot what to say has it write one for you to check. 📌 Give the bot instructions tells it how to handle that person.',
@@ -617,7 +617,7 @@ export async function startTelegram(config, env = process.env, whatsapp, brain) 
   if (whatsapp && brain && state.keyboard !== KEYBOARD_VERSION) {
     state.keyboard = KEYBOARD_VERSION;
     const { mode } = attendance(brain.settings());
-    const text = `🤖 New button: Bot control. Turn the WhatsApp bot on or off, have it attend to one person only, or stop it for someone.\n\n${mode === 'on' ? '🟢 It is ON right now.' : mode === 'only' ? '🎯 It is attending only to the people you tagged.' : '🔴 It is OFF right now and stays off until you turn it on.'}`;
+    const text = `🤖 New button: Bot control. Turn the WhatsApp bot on or off, choose who it attends to from your chats, or stop it for someone.\n\n${mode === 'on' ? '🟢 It is ON right now.' : mode === 'only' ? '🎯 It is attending only to the people you tagged.' : '🔴 It is OFF right now and stays off until you turn it on.'}`;
     for (const id of adminIds) await api('sendMessage', { chat_id: id, text, reply_markup: MENU_KEYBOARD }).catch(error => logError('telegram keyboard', error));
     await save();
   }

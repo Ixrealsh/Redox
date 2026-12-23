@@ -37,7 +37,7 @@ test('raw signature, phone, direction, test sender and 24h window gate every rep
   await bot.idle();
   assert.equal(sent.length,1);
   assert.equal(sent[0].to,from);
-  assert.match(sent[0].text,/welcome to REDOX DESIGNX/);
+  assert.match(sent[0].text,/what do u want/);
   assert.equal(sent[0].buttons,undefined,'no menu under a greeting');
   await bot.close();
 });
@@ -186,7 +186,7 @@ test('customer model cannot invoke admin search or order creation',async()=>{
     let requests=0;
     const result=await assist({customer:true,message:'please charge now',config,search:async()=>({products:[],total:0}),
       generate:async()=>JSON.stringify({action,name:'Ama'}),request:async()=>requests++});
-    assert.match(result.reply,/Which one do you want/);
+    assert.match(result.reply,/Which one do u want/);
     assert.equal(requests,0);
   }
 });

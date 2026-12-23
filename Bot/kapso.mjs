@@ -10,6 +10,7 @@ import { describeError } from './errors.mjs';
 import { chatText, typingTime } from './voice.mjs';
 import { attendance, quietFor } from './attend.mjs';
 import { storeRequest, summarizeChat } from './assistant.mjs';
+import { chatSignal, plainSignal } from './signals.mjs';
 
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -17,6 +18,11 @@ const DAY = 24 * HOUR;
 const AUTO_REPLY_MS = 8000;
 // A team member wrote within this long: they are chatting right now, so the bot gives them a moment to answer first.
 const STAFF_ACTIVE_MS = 5 * 60000;
+// Chats the bot does not attend to. A team member who wrote within this long is attending to the customer: they
+// get this long to answer before anyone is alerted.
+const ATTENDING_MS = 10 * 60000;
+// The same person is not reported again for the same thing within this long.
+const TOLD_MS = 3 * HOUR;
 const RECEIVED = 'whatsapp.message.received';
 const SENT = 'whatsapp.message.sent';
 const FAILED = 'whatsapp.message.failed';
@@ -24,7 +30,7 @@ const digits = /^\d{7,15}$/;
 const RESUME = /^\/?(?:resume|bot|start bot)[.!]?$/i;
 const onlyDigits = value => String(value ?? '').replace(/\D/g, '');
 // What a chat keeps while the team is attending it, and forgets once the bot has it back.
-const TEAM_FIELDS = ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam', 'asking', 'askNow'];
+const TEAM_FIELDS = ['hold', 'pausedAt', 'pauseReason', 'staffReplied', 'reminded', 'attentionNote', 'questionId', 'orderPending', 'waitTeam', 'asking', 'askNow', 'watch', 'told'];
 export const maskPhone = phone => String(phone || '').replace(/\d(?=\d{4})/g, '•');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -106,8 +112,8 @@ const ALERT_HEAD = {
   unsupported: '🔔 ADMIN NEEDED: the bot is asking you to attend to a customer',
   reminder: '⏰ STILL WAITING: no admin has answered this customer yet',
   ask: '❓ THE BOT IS ASKING YOU',
-  message: '💬 New WhatsApp message (you are handling this chat)',
-  off: '💬 New WhatsApp message (the bot is not attending to them)',
+  urgent: '🔴 URGENT: nobody has answered this customer',
+  buying: '🛍 SOMEONE WANTS TO BUY and nobody is attending to them',
   failed: '⚠️ A WhatsApp reply was not delivered',
   ai: '⚠️ AI unavailable, the customer got a fallback answer',
   payment: '💰 PAYMENT TO CHECK: the customer says they have paid',
@@ -126,11 +132,11 @@ const INBOX_TITLE = {
   payment: 'Says they have paid',
   off: 'Message while the bot is off',
 };
-const PANEL_HINT = { ask: 'Reply to this message with your answer. The bot tells them in its own words and carries on.', order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
+const PANEL_HINT = { buying: 'Let the bot attend to them, or attend to them yourself.', urgent: 'Attend to them yourself, or let the bot attend.', ask: 'Reply to this message with your answer. The bot tells them in its own words and carries on.', order: 'Tap 👍 Approve to send the payment details (or Bot → Inbox in the admin panel).', order_auto: 'Once the money is in, tap ✅ Payment received to create the order.', payment: 'Check your MoMo or bank, then tap ✅ Payment received to create the order.' };
 
 export function alertText(kind, phone, s = {}, detail = '') {
   const who = `${s.name ? s.name + ' · ' : ''}+${phone}`;
-  const recent = ['message', 'off'].includes(kind) ? [] : (s.history || []).slice(-6).map(m => `${m.role === 'user' ? 'Customer' : 'Shop'}: ${String(m.content).slice(0, 300)}`);
+  const recent = (s.history || []).slice(-6).map(m => `${m.role === 'user' ? 'Customer' : 'Shop'}: ${String(m.content).slice(0, 300)}`);
   return [
     `${ALERT_HEAD[kind] || ALERT_HEAD.human}\nWhatsApp ${who}`,
     detail,
@@ -149,6 +155,10 @@ export function openKapso(config, env = process.env, {
   now = Date.now,
   debounceMs = Number(env.KAPSO_DEBOUNCE_MS ?? 1000),
   brain,
+  // ({ history, said }) => { kind: 'urgent' | 'buying' | 'none', note }: is an unattended chat worth an alert?
+  classify = chatSignal,
+  // How long the team gets to answer a customer the bot does not attend to before it checks (0 = checks at once).
+  alertWaitMs = Math.max(0, Number(env.KAPSO_ALERT_WAIT_MINUTES ?? 2)) * 60000,
   summarize = summarizeChat,
   reminders = true,
   // How long the bot lets a team member who is chatting right now answer a new message first (0 = never waits).
@@ -342,15 +352,78 @@ export function openKapso(config, env = process.env, {
 
   // The bot is not attending to this person (switched off, or stopped for them): it sends nothing at all.
   // Their messages are kept for the team, and for the bot if it is told to attend to them later.
+  // The team is not told about every message: only what is urgent, or someone buying, that nobody answers (checkUnattended).
   async function leaveToTeam(k, from, s, turns, lastSeq, live, why) {
     s.history = withTurns(s.history, turns, lastSeq);
+    const at = Math.max(...live.map(j => j.arrived || 0)) || Date.now();
+    const answered = s.watch && (s.takeoverAt || 0) > s.watch.at;
+    const due = Date.now() + (Date.now() - (s.takeoverAt || 0) < ATTENDING_MS ? Math.max(alertWaitMs, ATTENDING_MS) : alertWaitMs);
+    s.watch = { at, due: s.watch && !answered ? Math.min(s.watch.due, due) : due };
     save(k, s);
     for (const j of live) setState(j.id, 'paused');
     const said = turns.map(t => t.content).join('\n').slice(0, 1500);
-    await alert(why === 'off' ? 'off' : 'message', from, s, 'Customer: ' + said);
+    if (alertWaitMs === 0) await checkUnattended(k);
     if (why === 'off' && !s.paused) await record('off', from, s, { detail: said });
     else if (brain?.inboxTouch) await brain.inboxTouch(from, s.history).catch(error => console.warn('[brain] inbox update failed:', describeError(error)));
   }
+
+  // A customer the bot does not attend to, some minutes after they wrote. Someone on the team answered: nothing to
+  // report. Otherwise the chat is read (voice notes and photos too), and the team hears about it only when it is
+  // urgent or the person is buying.
+  async function checkUnattended(k) {
+    const [pid, from] = parts(k);
+    let s = load(k);
+    const watch = s.watch;
+    if (!watch || Date.now() < watch.due) return;
+    const over = c => (c.takeoverAt || 0) > watch.at || !(quietFor(from, settingsNow(), c) || c.waitTeam) || Date.now() - watch.at > DAY / 2;
+    const finish = told => {
+      const c = load(k);
+      // They wrote again meanwhile: that message has its own check.
+      if (c.watch?.at === watch.at) delete c.watch;
+      if (told) c.told = told;
+      save(k, c);
+      return c;
+    };
+    if (over(s)) { finish(); return; }
+    const rows = unanswered(k).map(j => ({ ...j, extra: JSON.parse(j.extra || '{}') }));
+    // The bot already asked for help here, so only something new and urgent is worth another alert.
+    const told = s.told && Date.now() - s.told.at < TOLD_MS ? s.told.kind : s.waitTeam ? 'buying' : '';
+    if (told === 'urgent') { finish(); return; }
+    if (rows.some(j => j.extra.media)) {
+      const before = new Map(rows.map(j => [j.id, turnOf(j).content]));
+      await readJobs(pid, rows);
+      s = load(k);
+      for (const j of rows) {
+        const turn = j.extra.understood && (s.history || []).findLast(m => m.role === 'user' && m.content === before.get(j.id));
+        if (turn) turn.content = turnOf(j).content;
+      }
+      save(k, s);
+    }
+    // After a restart the words are only in the chat's history: everything since the shop last wrote.
+    const tail = (s.history || []).slice((s.history || []).findLastIndex(m => m.role !== 'user') + 1);
+    const said = (rows.length ? rows.map(turnOf) : tail).map(m => m.content).join('\n').slice(-1500);
+    if (!said) { finish(); return; }
+    let signal;
+    if (rows.some(j => j.extra.seen?.kind === 'payment')) signal = { kind: 'urgent', note: 'Sent a payment screenshot' };
+    else if (told) signal = plainSignal(said);
+    else {
+      const earlier = (s.history || []).slice(0, Math.max(0, (s.history || []).length - tail.length));
+      try { signal = await classify({ history: earlier, said }); } catch { signal = plainSignal(said); }
+    }
+    // Reading took a moment: someone may have answered, or the bot was let in.
+    if (over(load(k))) { finish(); return; }
+    const report = ['urgent', 'buying'].includes(signal?.kind) && signal.kind !== told;
+    const c = finish(report ? { kind: signal.kind, at: Date.now() } : undefined);
+    if (report && !stopped) await alert(signal.kind, from, c, signal.note);
+  }
+  let checking;
+  const checkAll = () => (checking ||= (async () => {
+    await ready;
+    for (const row of db.prepare("SELECT sender FROM chats WHERE updated > ? AND json_extract(data, '$.watch.due') <= ?").all(now() - DAY, Date.now())) {
+      if (stopped) return;
+      await checkUnattended(row.sender).catch(error => console.warn('[whatsapp] could not check a waiting chat:', describeError(error)));
+    }
+  })().finally(() => { checking = undefined; }));
 
   async function work(k) {
     const [pid, from] = parts(k);
@@ -437,7 +510,7 @@ export function openKapso(config, env = process.env, {
       } else if (shots.some(j => j.extra.seen?.kind === 'payment')) {
         // A payment screenshot with no order waiting for it: a person checks it.
         const details = paymentDetails();
-        reply = teamHandoff(s, 'attention', 'Thank you 🙏 Let me check the payment and confirm it here shortly.', 'Payment screenshot to check' + (details ? ': ' + details : ''));
+        reply = teamHandoff(s, 'attention', 'Okay thanks, let me check the payment and confirm it here.', 'Payment screenshot to check' + (details ? ': ' + details : ''));
       } else if (unread.length) {
         quiet = { note: unread.map(j => `Sent a ${j.extra.media} the bot could not ${j.extra.media === 'voice note' ? 'make out' : 'open'}`).join('; ') + '. Open WhatsApp to see it.' };
       } else if (text) {
@@ -495,6 +568,8 @@ export function openKapso(config, env = process.env, {
       // A question for the team, not a chat to take over: the bot waits for the answer and passes it on itself.
       const asks = handoff === 'attention' && s.askNow;
       delete s.askNow;
+      // Someone on the team is chatting with them right now: they see it themselves. The reminder still comes if nobody answers.
+      const seen = ['human', 'attention', 'unsupported'].includes(handoff) && !asks && Date.now() - (s.takeoverAt || 0) < STAFF_ACTIVE_MS && Number(brain?.settings().reminder ?? 10) > 0;
       if (handoff) { s.pausedAt = now(); delete s.staffReplied; delete s.reminded; }
       save(k, s);
       // Older turns fold into a short summary in long-term memory; recent turns stay word for word.
@@ -515,7 +590,7 @@ export function openKapso(config, env = process.env, {
         await alert('failed', from, c, error.message);
       }
       if (handoff) {
-        await alert(asks ? 'ask' : handoff, from, s, asks ? s.asking?.question || s.attentionNote : [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
+        if (!seen) await alert(asks ? 'ask' : handoff, from, s, asks ? s.asking?.question || s.attentionNote : [s.attentionNote, s.orderSummary].filter(Boolean).join('\n\n'));
         const item = await record(handoff, from, s, { stage: handoff === 'order' ? 'review' : '' });
         if (item && handoff === 'order') { const c = load(k); c.orderItem = item.id; save(k, c); }
         if (item && asks) { const c = load(k); if (c.asking) { c.asking.item = item.id; save(k, c); } }
@@ -601,7 +676,7 @@ export function openKapso(config, env = process.env, {
       else await alert('reminder', phone, c, waited + (c.attentionNote ? '\n' + c.attentionNote : ''));
     }
   }
-  const reminderTimer = reminders ? setInterval(() => { remind().catch(e => console.warn('[whatsapp] reminder failed', describeError(e))); }, 60000) : undefined;
+  const reminderTimer = reminders ? setInterval(() => { void checkAll(); remind().catch(e => console.warn('[whatsapp] reminder failed', describeError(e))); }, 60000) : undefined;
   reminderTimer?.unref?.();
 
   function schedule(k) {
@@ -659,6 +734,8 @@ export function openKapso(config, env = process.env, {
     // The bot reads what the team wrote and keeps answering alongside them; it never goes quiet for it.
     // If it was waiting for a person, this is the reply it waited for: it attends to the customer again.
     Object.assign(s, { takeoverAt: Date.now(), staffReplied: true });
+    delete s.watch;
+    delete s.told;
     delete s.waitTeam;
     delete s.asking;
     save(k, s);
@@ -864,6 +941,8 @@ export function openKapso(config, env = process.env, {
     const echo = db.prepare('INSERT INTO inbox (id,sender,stamp,text,state) VALUES (?,?,?,?,?)').run(found.k + ':staff:' + randomUUID(), found.k, now(), '', 'echo');
     c.history = [...(c.history || []), { role: 'assistant', content: String(text), staff: true, seq: Number(echo.lastInsertRowid) }].slice(-30);
     Object.assign(c, { takeoverAt: Date.now(), staffReplied: true });
+    delete c.watch;
+    delete c.told;
     delete c.needsReview;
     delete c.waitTeam;
     delete c.asking;
@@ -1090,7 +1169,7 @@ export function openKapso(config, env = process.env, {
     list: () => db.prepare(`SELECT sender, data FROM chats WHERE updated>? ORDER BY updated DESC LIMIT 30`).all(now() - memory)
       .filter(r => ids.includes(parts(r.sender)[0])).map(r => ({ phone: parts(r.sender)[1], phoneNumberId: parts(r.sender)[0], session: JSON.parse(r.data) })),
     sendTo,
-    remind,
+    remind, checkUnattended: checkAll,
     resume: phone => setPaused(phone, false),
     pause: phone => setPaused(phone, true),
     update, studyQueue, markStudied, activity,
@@ -1102,6 +1181,6 @@ export function openKapso(config, env = process.env, {
       chats: db.prepare('SELECT COUNT(*) n FROM chats WHERE updated>?').get(now() - memory).n,
     }),
     idle: async () => { while (running.size || compacting.size) await Promise.all([...running.values(), ...compacting.values()]); },
-    close: async () => { stopped = true; clearInterval(reminderTimer); await Promise.all(running.values()); await Promise.all(compacting.values()); db.close(); },
+    close: async () => { stopped = true; clearInterval(reminderTimer); await checking; await Promise.all(running.values()); await Promise.all(compacting.values()); db.close(); },
   };
 }

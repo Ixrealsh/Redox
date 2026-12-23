@@ -23,7 +23,7 @@ const DAY = 86400000;
 const num = v => (v == null ? v : Number(v));
 
 export const SETTINGS = {
-  whatsapp: { value: 'on', help: 'on or off. Off: the bot sends nothing on WhatsApp and every message goes to the admins.' },
+  whatsapp: { value: 'on', help: 'on or off. Off: the bot sends nothing on WhatsApp. Admins are alerted only when it is urgent or someone wants to buy and nobody answers.' },
   // Set with the buttons in Telegram (attend.mjs), not typed.
   only: { value: '', hidden: true, help: 'While WhatsApp is off, the only numbers the bot attends to.' },
   stopped: { value: '', hidden: true, help: 'Numbers the bot never attends to.' },

@@ -168,7 +168,7 @@ test('instructions for one person reach the AI for that person only, and skip th
   await t.say(ama, 'hi');
   assert.equal(t.sent.at(-1).text, 'Hey Ama, still want the 20 tees?');
   await t.say(kofi, 'hi');
-  assert.match(t.sent.at(-1).text, /^Hi Kofi 👋/);
+  assert.match(t.sent.at(-1).text, /^Hey, what do u want/);
   assert.equal(t.sent.at(-1).buttons, undefined, 'no menu buttons');
   assert.deepEqual(seen, ['Wholesale buyer. GHS 45 each from 20 pieces.']);
   await t.type(ama);
@@ -224,4 +224,62 @@ test('it texts like a person, and never pretends to be one', async () => {
   assert.equal(chatText('The *Heavy Hoodie* is *GHS 250*'), 'The Heavy Hoodie is GHS 250');
   assert.match(chatText('Ama Mensah\nPlain Tee Black L ×1\nTotal: GHS 70'), /\*Total: GHS 70\*/);
   assert.deepEqual([typingTime(5, 40), typingTime(100, 40), typingTime(2000, 40), typingTime(100, 0)], [2000, 5200, 9000, 0]);
+});
+
+test('the chats as a tick list: a tap gives the bot access to that person, another tap takes it back', async () => {
+  const t = await setup();
+  await t.tap('p:off');
+  await t.say(ama, 'do you have black in L?');
+  await t.say(kofi, 'price?');
+  assert.equal(t.sent.length, 0);
+  await t.tap('p:only');
+  const labels = () => t.last().reply_markup.inline_keyboard.flat().map(b => b.text);
+  assert.ok(labels().some(l => l.startsWith('⬜ Ama')) && labels().some(l => l.startsWith('⬜ Kofi')));
+  await t.tap(`p:pt:${ama}:0`);
+  await t.bot.idle();
+  assert.deepEqual(t.sent.map(s => [s.to, s.text]), [[ama, 'Reply to do you have black in L?']], 'what they asked is answered');
+  assert.match(t.last().text, /attends to Ama/);
+  assert.ok(labels().some(l => l.startsWith('✅ Ama')) && labels().some(l => l.startsWith('⬜ Kofi')));
+  await t.say(kofi, 'hello?');
+  assert.equal(t.sent.length, 1, 'nobody else gets anything');
+  // Someone not on the list: their number, typed under the list. Both quick taps count.
+  await t.tap('p:only');
+  await t.type('0270000000');
+  await Promise.all([t.tap(`p:pt:${ama}:0`), t.tap(`p:pt:${kofi}:0`)]);
+  await t.bot.idle();
+  assert.deepEqual(attendance(t.brain.settings()), { mode: 'only', only: [esi, kofi], stopped: [] });
+  // Tagged without a chat yet: still listed, so it can be unticked.
+  await t.tap('p:only');
+  assert.ok(t.buttons().includes(`p:pt:${esi}:0`));
+  await t.tap(`p:pt:${esi}:0`);
+  await t.tap(`p:pt:${kofi}:0`);
+  assert.equal(attendance(t.brain.settings()).mode, 'off', 'nobody ticked is off, never on for everyone');
+  // On for everyone: narrowing it to one person asks first.
+  await t.tap('p:on');
+  await t.tap(`p:pt:${ama}:0`);
+  assert.match(t.last().text, /Attend ONLY to Ama/);
+  assert.equal(attendance(t.brain.settings()).mode, 'on');
+  await t.close();
+});
+
+test('a long list of chats comes in pages', async () => {
+  const t = await setup();
+  await t.tap('p:off');
+  for (let i = 0; i < 10; i++) await t.say(String(233240000100 + i), 'hi');
+  await t.tap('p:only');
+  assert.equal(t.buttons().filter(b => b.startsWith('p:pt:')).length, 8);
+  assert.ok(t.buttons().includes('p:only:1'));
+  await t.tap('p:only:1');
+  assert.equal(t.buttons().filter(b => b.startsWith('p:pt:')).length, 2);
+  assert.ok(t.buttons().includes('p:only:0'));
+  await t.close();
+});
+
+test('a greeting gets a short plain one back', async () => {
+  const say = async text => chatText((await customerReply({ session: {}, text, from: ama, config, settings: {}, assistant: async () => ({ reply: 'AI' }) })).text ?? 'AI');
+  for (const text of ['Goodafternoon', 'good afternoon', 'Good Afternoon sir', 'gud afternoon', 'hello, good afternoon', 'afternoon!']) assert.equal(await say(text), 'Afternoon, what do u want? U want a tee?', text);
+  assert.equal(await say('gm'), 'Morning, what do u want? U want a tee?');
+  assert.equal(await say('Goodevening boss'), 'Evening, what do u want? U want a tee?');
+  assert.equal(await say('hi'), 'Hey, what do u want? U want a tee?');
+  for (const text of ['good', 'afternoon delivery possible?', 'hi do you have hoodies', 'g' + 'o'.repeat(5000)]) assert.equal(await say(text), 'AI', text.slice(0, 40));
 });

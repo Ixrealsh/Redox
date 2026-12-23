@@ -78,4 +78,4 @@ export function chatText(text, { plain = false } = {}) {
 export const typingTime = (length, msPerChar) => (msPerChar > 0 ? Math.min(9000, Math.max(2000, 1200 + length * msPerChar)) : 0);
 
 // What the shop tells a customer when a person is taking over.
-export const DEFAULT_HANDOFF = 'Give me a moment, let me get someone to sort this out for you 🙏';
+export const DEFAULT_HANDOFF = 'Hold on, let me get someone to sort this out for u';

@@ -119,7 +119,7 @@ test('interactive replies fall back to text, retryable errors retry, long replie
   post(t.bot, event('1', 'hello'));
   await t.bot.idle();
   assert.equal(typeof calls[1], 'string');
-  assert.match(calls[2], /welcome to REDOX[\s\S]*Place an order/);
+  assert.match(calls[2], /what do u want[\s\S]*Place an order/);
   assert.doesNotMatch(calls[2], /Track my order/);
   assert.equal(t.bot.chat(from).needsReview, undefined);
   assert.deepEqual(splitText('a'.repeat(5000) + '\nb', 4096).map(c => c.length), [4096, 906]);
@@ -157,7 +157,7 @@ test('customer flow: buttons, size advice, phone suggestion and pickup handoff',
   session.draft = { items: [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }] };
   // Store pickup is a real order too: name, number, then a priced summary.
   const pickup = await ask('pickup');
-  assert.match(pickup, /Store pickup it is/);
+  assert.match(pickup, /Okay, pickup/);
   assert.equal(session.awaiting, 'name');
   assert.equal(session.fulfilment, 'pickup');
   delete session.awaiting;
@@ -174,7 +174,7 @@ test('customer flow: buttons, size advice, phone suggestion and pickup handoff',
   assert.deepEqual(previewed, ['0240000000']);
   assert.match(summary.text, /Total: GHS 75/);
   assert.deepEqual(summary.buttons.map(b => b.id), ['confirm', 'change']);
-  assert.match(await customerReply({ session: s2, text: 'Yes, place it', buttonId: 'confirm', from, config }), /quick check/);
+  assert.match(await customerReply({ session: s2, text: 'Yes, place it', buttonId: 'confirm', from, config }), /let me check it quick/);
   assert.equal(s2.pauseReason, 'order');
 });
 
@@ -187,20 +187,19 @@ test('Place an order: asks what to send, then offers delivery or free store pick
   };
   const session = {};
   const start = await customerReply({ session, text: 'Place an order', buttonId: 'order', from, config, request, assistant: async () => assert.fail('no AI needed') });
-  assert.match(start.text, /colour, size and how many/);
-  assert.match(start.text, /pick it up at our store for free/);
+  assert.match(start.text, /colour, size and how many/i);
   assert.match(start.text, /\/shop/);
   assert.equal(session.ordering, true);
   // The basket arrives: one tap to choose delivery or pickup.
   const items = [{ productSlug: 'plain-tee-230', color: 'Black', size: 'L', quantity: 2 }];
   const priced = await customerReply({ session, text: '2 black tees size L', from, config, request, assistant: async () => ({ reply: 'Got it: 2 Plain Tee 230, Black, L, GHS 110.', items }) });
   assert.deepEqual(priced.buttons.map(b => b.id), ['delivery', 'pickup']);
-  assert.match(priced.text, /deliver it, or will you pick it up/);
+  assert.match(priced.text, /deliver it or u’ll pick it up/);
   session.name = 'Ama Mensah';
   const collect = await customerReply({ session, text: 'Pick up at store', buttonId: 'pickup', from, config, request, assistant: async () => assert.fail() });
   assert.match(collect.text, /Christal Heights Street, Amasaman/);
   assert.match(collect.text, /google\.com\/maps/);
-  assert.match(collect.text, /What name should we put on the order/);
+  assert.match(collect.text, /What name should I put on the order/);
   assert.deepEqual(collect.buttons.map(b => b.title), ['Use Ama Mensah']);
   const number = await customerReply({ session, text: 'Use Ama Mensah', buttonId: 'usename', from, config, request, assistant: async () => assert.fail() });
   assert.equal(session.draft.customerName, 'Ama Mensah');
@@ -214,7 +213,7 @@ test('Place an order: asks what to send, then offers delivery or free store pick
   assert.equal(session.orderData.fulfilment, 'pickup');
   assert.equal(session.orderData.total, 110);
   const placed = await customerReply({ session, text: 'Yes, place it', buttonId: 'confirm', from, config, request, settings: {} });
-  assert.match(placed, /quick check/);
+  assert.match(placed, /let me check it quick/);
   assert.equal(session.pauseReason, 'order');
   assert.match(session.orderSummary, /Store pickup/);
   // With a basket already, Place an order goes straight to the choice; pickup switched off offers delivery only.

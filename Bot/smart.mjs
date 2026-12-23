@@ -95,11 +95,11 @@ export function sizeAdvice(chestInches, sizeGuideUrl) {
   if (!Number.isFinite(c)) return;
   const fits = SIZE_CHART.filter(([, lo, hi]) => c >= lo && c <= hi);
   const guide = sizeGuideUrl ? `\nFull size guide: ${sizeGuideUrl}` : '';
-  if (c < SIZE_CHART[0][1]) return `With a ${c}-inch chest, XS (34–36 in) is our smallest size and should fit relaxed. Our tops have a boxy streetwear fit.${guide}`;
-  if (!fits.length) return `A ${c}-inch chest is bigger than our XL (42–45 in chest). Tell me the item you like and I'll check if it comes bigger.${guide}`;
+  if (c < SIZE_CHART[0][1]) return `With a ${c}-inch chest, XS (34–36 in) is our smallest, it'll fit u a bit loose.${guide}`;
+  if (!fits.length) return `A ${c}-inch chest is bigger than our XL (42–45 in chest). Which one do u want? I'll check if it comes bigger.${guide}`;
   const [size, lo, hi] = fits.at(-1);
-  const between = fits.length > 1 ? ` You're between ${fits[0][0]} and ${size}, and we advise sizing up.` : '';
-  return `With a ${c}-inch chest, go for ${size} (${lo}–${hi} in chest).${between} Our tops have a boxy streetwear fit and run true to size.${guide}`;
+  const between = fits.length > 1 ? ` U're between ${fits[0][0]} and ${size}, so take the bigger one.` : '';
+  return `With a ${c}-inch chest, go for ${size} (${lo}–${hi} in chest).${between}${guide}`;
 }
 
 const sizeOrder = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL'];
@@ -175,18 +175,18 @@ export function priceAnswer(products = [], message = '', history = []) {
   if (!scored.length || (scored.length > 1 && scored[0][0] < scored[1][0] + 3)) return;
   const [, p] = scored[0];
   const name = String(p.name || '').trim();
-  if (!(p.stock || []).length) return `The *${name}* is GHS ${p.price}, but it's sold out right now. Want me to suggest something similar?`;
+  if (!(p.stock || []).length) return `The *${name}* is GHS ${p.price} but it's sold out now. U want something like it?`;
   const colour = facts.colours?.[0];
   const size = facts.sizes?.[0];
   if (colour || size) {
-    if (hasVariant(p, colour, size)) return `The *${name}* is *GHS ${p.price}*, and yes, we have it${colour ? ' in ' + colour : ''}${size ? ', size ' + size : ''}. How many would you like?`;
+    if (hasVariant(p, colour, size)) return `The *${name}* is *GHS ${p.price}*, we have it${colour ? ' in ' + colour : ''}${size ? ', size ' + size : ''}. How many do u want?`;
     return;
   }
   const colours = [...new Set(p.stock.map(([c]) => c))];
   const sizes = sortSizes([...new Set(p.stock.map(([, s]) => canonicalSize(s)))]);
   const range = sizes.length > 2 ? `${sizes[0]} to ${sizes.at(-1)}` : sizes.join(' and ');
   const shades = colours.length > 4 ? colours.slice(0, 4).join(', ') + ' and more' : colours.length > 1 ? colours.slice(0, -1).join(', ') + ' and ' + colours.at(-1) : colours[0];
-  return `The *${name}* is *GHS ${p.price}*. We have it in ${shades.toLowerCase()}, ${range}. Which colour and size would you like?`;
+  return `The *${name}* is *GHS ${p.price}*. We have ${shades.toLowerCase()}, ${range}. Which colour and size?`;
 }
 
 // "What do you have?": everything in stock, from the live shelf. Exact, instant and free.
@@ -195,9 +195,9 @@ export function shelfReply(shelf, limit = 15) {
   const products = (shelf.products || []).filter(p => (p.stock || []).length && Number.isFinite(Number(p.price)));
   if (!products.length) return;
   const shown = products.slice(0, limit);
-  return ['This is what we have now:', ...shown.map(line),
-    ...(products.length > shown.length ? [`And ${products.length - shown.length} more. If you want something else, tell me and I’ll check.`] : []),
-    'Which one do you like?'].join('\n');
+  return ['This is what we have:', ...shown.map(line),
+    ...(products.length > shown.length ? [`And ${products.length - shown.length} more, tell me if u want something else.`] : []),
+    'Which one do u want?'].join('\n');
 }
 
 // A complete, honest answer built only from the live shelf. Used when no model
@@ -215,10 +215,10 @@ export function catalogueReply(shelf, message = '', history = []) {
   if (colour || size) {
     const exact = picks.filter(p => hasVariant(p, colour, size));
     const want = [colour, size && `size ${size}`].filter(Boolean).join(', ');
-    if (exact.length) return [`Yes, we have ${exact.length > 1 ? 'these' : 'this'} in ${want}:`, ...exact.map(line), exact.length > 1 ? 'Which one would you like?' : 'How many would you like?'].join('\n');
-    return [`We don't have ${want} right now. Here's what's in stock:`, ...picks.map(line), 'Would any of these work?'].join('\n');
+    if (exact.length) return [`Yes, we have ${exact.length > 1 ? 'these' : 'this'} in ${want}:`, ...exact.map(line), exact.length > 1 ? 'Which one do u want?' : 'How many do u want?'].join('\n');
+    return [`We don't have ${want} right now. This is what we have:`, ...picks.map(line), 'U want any of these?'].join('\n');
   }
-  return ['This is what we have now:', ...picks.map(line), 'Which one do you like?'].join('\n');
+  return ['This is what we have:', ...picks.map(line), 'Which one do u want?'].join('\n');
 }
 
 // Map a model's item to the exact live variant (case and size spelling tolerant).

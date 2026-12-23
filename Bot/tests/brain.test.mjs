@@ -128,7 +128,7 @@ test('a question the bot cannot answer becomes training, and the alert carries i
   await t.bot.close();
 });
 
-test('with WhatsApp switched off, customers get nothing at all and every message reaches the admins', async () => {
+test('with WhatsApp switched off, customers get nothing at all, and small talk does not reach the admins', async () => {
   let off = true;
   const t = await whatsappSetup({ assistant: async () => (off ? assert.fail('bot is off') : { reply: 'AI says hi' }) });
   await t.brain.setSetting('whatsapp', 'off');
@@ -137,8 +137,7 @@ test('with WhatsApp switched off, customers get nothing at all and every message
   post(t.bot, event('2', 'are you there?'));
   await t.bot.idle();
   assert.equal(t.sent.length, 0, 'off means nothing is sent');
-  assert.deepEqual(t.alerts.map(a => a.kind), ['off', 'off']);
-  assert.match(t.alerts[1].text, /are you there/);
+  assert.deepEqual(t.alerts, []);
   await t.brain.setSetting('whatsapp', 'on');
   off = false;
   post(t.bot, event('3', 'what do you sell'));
@@ -184,8 +183,8 @@ const shelf = [
 const search = async () => ({ total: 2, products: shelf.map(p => ({ ...p, stock: undefined, variants: p.stock.map(([color, size, quantity]) => ({ color, size, quantity, available: true })) })) });
 
 test('answers it can give exactly cost no AI, and doubt goes to a person instead of a guess', async () => {
-  assert.match(priceAnswer(shelf, 'how much is the hoodie'), /\*Heavy Hoodie\* is \*GHS 250\*\. We have it in grey and black, L and XL\./);
-  assert.match(priceAnswer(shelf, 'price of hoodie in grey xl'), /yes, we have it in grey, size XL/);
+  assert.match(priceAnswer(shelf, 'how much is the hoodie'), /\*Heavy Hoodie\* is \*GHS 250\*\. We have grey and black, L and XL\./);
+  assert.match(priceAnswer(shelf, 'price of hoodie in grey xl'), /we have it in grey, size XL/);
   assert.equal(priceAnswer(shelf, 'how much is the hoodie or the tee'), undefined, 'comparisons go to the AI');
   assert.equal(priceAnswer(shelf, 'how much for delivery to Kasoa'), undefined);
   const brain = await openBrain({}, { db: await connect({ BRAIN_STATE_FILE: ':memory:' }), flushMs: -1 });

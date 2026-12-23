@@ -225,12 +225,12 @@ test('when the AI cannot answer, the bot never asks to resend: it waits quietly 
   assert.equal(t.bot.chat(from).paused, true);
   assert.equal(alerts.at(-1).kind, 'attention');
   assert.match(alerts.at(-1).text, /waiting for you/);
-  // More messages while it waits: still quiet (the team is told), no AI spent.
+  // More messages while it waits: still quiet, no AI spent.
   post(t.bot, event('f2', 'hello?'));
   await t.bot.idle();
   assert.equal(t.sent.length, 0);
   assert.equal(calls, 1);
-  assert.equal(alerts.at(-1).kind, 'message');
+  assert.equal(alerts.filter(a => a.kind !== 'attention').length, 0, 'they were told already: one more hello is not another alert');
   assert.deepEqual(t.bot.chat(from).history.map(m => m.content), ['Do you deliver to Kumasi?', 'hello?']);
   // Someone on the team replies: the bot attends to the customer again.
   await t.bot.sendTo(from, 'Yes, we deliver to Kumasi in 2 days.');

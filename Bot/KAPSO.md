@@ -87,7 +87,9 @@ The old commands keep working:
 | `/wa 233XXXXXXXXX` then `/draft` | Opens the chat here to prepare and save the order with the usual payment buttons. |
 | `/wastatus` | Numbers, last webhook, last delivery problem. |
 
-You get an alert when a customer asks for a person, confirms an order (with the summary), sends messages while you are handling the chat, when a reply cannot be delivered, or when the AI is down (at most every 30 minutes).
+You get an alert when a customer asks for a person, confirms an order (with the summary), when a reply cannot be delivered, or when the AI is down (at most every 30 minutes).
+
+**Chats the bot is not attending to** (it is off, or you stopped it for them) do not send every message to Telegram. The bot gives the team 2 minutes to answer (10 if someone on the team wrote to that person in the last 10 minutes; `KAPSO_ALERT_WAIT_MINUTES` changes the 2). If nobody has, it reads the chat and alerts you only when it is 🔴 urgent (a complaint, a payment, someone asking for a person) or 🛍 someone wants to buy, with buttons to let the bot attend or to reply yourself. The same person is not reported again for the same thing for 3 hours, unless the team answers and they come back.
 
 ## 4. The brain: memory, teaching and training
 
@@ -104,7 +106,7 @@ The bot keeps a long-term brain in **Neon Postgres** (set `DATABASE_URL`) or, wi
 | `/pin N` | The note goes into every answer (good for hours or a current promo). |
 | `/editnote N new text`, `/forget N` | Change or delete a note. |
 
-**Who it attends to (🤖 Bot control in Telegram).** *Pause completely* sends nothing to anyone, not even in chats it was handling. *Attend to one person only* (type their number, or tap 🎯 on their card) leaves everyone else alone and starts with whatever that person already asked. *⛔ Stop attending* keeps it away from one person while it serves the rest, for as long as you like. These are saved in the database, so restarts and deploys never change them; if the database can't be reached at a restart, the bot stays off.
+**Who it attends to (🤖 Bot control in Telegram).** *Pause completely* sends nothing to anyone, not even in chats it was handling. *🎯 Choose who it attends to* lists the recent chats: tap a name to give the bot access (✅), tap again to take it back, or send a number that is not on the list. Everyone else is left alone, and it starts with whatever that person already asked. *⛔ Stop attending* keeps it away from one person while it serves the rest, for as long as you like. These are saved in the database, so restarts and deploys never change them; if the database can't be reached at a restart, the bot stays off.
 
 **Instructions for one person.** *📌 Give the bot instructions* on a customer's card ("Wholesale buyer, GHS 45 each from 20 pieces, ask me if he wants less"). The bot follows them with that person only until you change them. Orders from someone with instructions always wait for your go-ahead, because the website's total doesn't include a special price.
 
@@ -123,7 +125,7 @@ The bot keeps a long-term brain in **Neon Postgres** (set `DATABASE_URL`) or, wi
 | --- | --- |
 | `/bot` | Status of everything: on or off, database, notes, open questions, who is waiting, AI. |
 | `/control` (or **🤖 Bot control**) | Who the bot attends to: everyone, only the numbers you tag, or nobody. Also who it never attends to. |
-| `/bot off` / `/bot on` | Off: the bot sends nothing to anyone, and every message comes to you. On: everyone, except people you stopped. |
+| `/bot off` / `/bot on` | Off: the bot sends nothing to anyone. On: everyone, except people you stopped. |
 | `/settings`, `/set handoff …` | The message customers get when the bot calls a person. |
 | `/set reminder 10` | Admins are reminded once if a waiting customer has no answer after 10 minutes (`0` = off). |
 | `/set style call customers boss, light Pidgin` | Extra guidance for how the bot talks. |

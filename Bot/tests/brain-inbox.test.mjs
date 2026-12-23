@@ -143,7 +143,7 @@ test('automatic mode sends payment details on confirm; "I have paid" is passed t
   assert.equal(session.paused, undefined, 'the bot keeps answering while they pay');
   // Approve mode (the default): the team checks first.
   const s2 = { review: true, orderData: { total: 110 }, draft: {} };
-  assert.match(await customerReply({ session: s2, text: 'yes', from, config, brain, settings: {} }), /quick check/);
+  assert.match(await customerReply({ session: s2, text: 'yes', from, config, brain, settings: {} }), /let me check it quick/);
   assert.equal(s2.pauseReason, 'order');
   // Waiting for payment: the claim goes to the team, not the AI.
   const s3 = { awaitingPayment: 5, draft: {} };

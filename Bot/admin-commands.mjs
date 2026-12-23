@@ -20,7 +20,7 @@ const ago = at => {
 export const ADMIN_HELP = [
   'Bot control:',
   '/bot: status of everything',
-  '/control: turn the bot on or off, attend to one person only, or stop it for someone',
+  '/control: turn the bot on or off, choose who it attends to from your chats, or stop it for someone',
   '/bot off or /bot on: stop or start WhatsApp answers for everyone',
   '/settings and /set name value: handoff message, reminders, style, learning',
   '',
@@ -124,7 +124,7 @@ export function createAdminCommands({ brain, whatsapp, request, config, shelf })
             need();
             const off = args.toLowerCase() === 'off';
             await (off ? attendNobody : attendEveryone)(brain);
-            return { text: off ? '🔴 The WhatsApp bot is OFF. It sends nothing to anyone, and every message comes to you here. /bot on to start again.' : '🟢 The WhatsApp bot is ON and attending to everyone.' };
+            return { text: off ? '🔴 The WhatsApp bot is OFF. It sends nothing to anyone. You get an alert here only when it is urgent or someone wants to buy and nobody is answering them. /bot on to start again.' : '🟢 The WhatsApp bot is ON and attending to everyone.' };
           }
           return { text: await status() };
         }

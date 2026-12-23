@@ -30,7 +30,7 @@ test('while the team checks an order, payment details wait for their approval', 
   const session = { paused: true, pauseReason: 'order', orderPending: true, draft: {} };
   const brain = { business: () => business };
   const wait = await customerReply({ session, text: 'how do I pay?', from: '233240000000', config, brain, settings: { orders: 'approve' }, assistant: async () => assert.fail('no AI') });
-  assert.match(wait, /quick check/);
+  assert.match(wait, /Still checking your order/);
   assert.doesNotMatch(wait, /0551234567/);
   // The AI does not get the payment details either.
   let facts;

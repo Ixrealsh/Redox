@@ -72,8 +72,8 @@ export function alertKeyboard(kind, phone) {
   const open = btn('👀 Open chat', 'p:c:' + phone);
   if (['done', 'undone', 'failed', 'ai'].includes(kind)) return [[open]];
   if (kind === 'ask') return [[btn('✍️ Answer the bot', 'p:an:' + phone), open], [btn('💬 Reply to them myself', 'p:rp:' + phone)]];
-  // Alerts from a chat the bot is not attending to: one tap has it attend to that person.
-  if (kind === 'off') return [[open, btn('🎯 Let the bot attend', 'p:oa:' + phone)], [btn('✍️ Reply', 'p:rp:' + phone), btn('🧠 Tell the bot what to say', 'p:i:' + phone)]];
+  // Someone the bot is not attending to is buying, or it is urgent: hand them to the bot, or attend to them yourself.
+  if (['buying', 'urgent'].includes(kind)) return [[btn('🎯 Let the bot attend', 'p:oa:' + phone)], [btn('✍️ I’ll attend', 'p:rp:' + phone), open]];
   const rows = [[open, btn('🤖 Bot, take over', 'p:t:' + phone)]];
   if (['payment', 'order_auto', 'order'].includes(kind)) rows.push([btn('✅ Payment received', 'p:pd:' + phone)]);
   if (kind === 'order') rows.push([btn('👍 Approve: send payment details', 'p:ok:' + phone)]);
@@ -81,6 +81,7 @@ export function alertKeyboard(kind, phone) {
   return rows;
 }
 
+const PICK_PAGE = 8;
 const PAY_OPTIONS = [['MTN', 'MTN MoMo'], ['Telecel', 'Telecel Cash'], ['AT', 'AT Money']];
 
 export function createPanel({ api, state, save, whatsapp, brain, admin, writer = writeForCustomer, help = () => '' }) {
@@ -148,16 +149,55 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
     const keyboard = [];
     if (a.mode !== 'on') keyboard.push([btn('🟢 Turn ON for everyone', 'p:on')]);
     if (a.mode !== 'off') keyboard.push([btn('🔴 Pause completely', 'p:off')]);
-    keyboard.push([btn(a.mode === 'only' ? '🎯 Tag another number' : '🎯 Attend to one person only', 'p:only')], [btn('⛔ Stop attending to someone', 'p:stop')]);
+    keyboard.push([btn('🎯 Choose who it attends to', 'p:only')], [btn('⛔ Stop attending to someone', 'p:stop')]);
     if (a.mode === 'only') for (const n of a.only.slice(0, 10)) keyboard.push([btn('👤 ' + shortName(n), 'p:c:' + n), btn('✖️ Remove tag', 'p:ou:' + n)]);
     for (const n of a.stopped.slice(-10)) keyboard.push([btn('⛔ ' + shortName(n), 'p:c:' + n), btn('✅ Attend again', 'p:ag:' + n)]);
     keyboard.push([btn('🔄 Refresh', 'p:bc'), ...back()]);
     return {
       text: [note, '🤖 Bot control', modeLine(),
         a.stopped.length ? '⛔ Never attending to: ' + a.stopped.slice(-10).map(nameOf).join(', ') + (a.stopped.length > 10 ? ` and ${a.stopped.length - 10} more` : '') : '',
-        a.mode === 'on' ? '' : 'Messages the bot does not attend to still come to you here.'].filter(Boolean).join('\n\n'),
+        a.mode === 'on' ? '' : 'For everyone else, you get an alert only when it is urgent or they want to buy, and nobody on the team is answering them. Every chat is under 📋 All recent chats.'].filter(Boolean).join('\n\n'),
       keyboard,
     };
+  }
+  // The chats as a tick list: tap a name to give the bot access to that person, tap again to take it back.
+  // A typed number does the same for someone who is not on the list.
+  async function pickView(chat, page = 0, note = '') {
+    if (!brain) return controlView();
+    await setMode(chat, { mode: 'only' });
+    const a = attending();
+    const recent = whatsapp.chats();
+    const seen = new Set(recent.map(c => c.phone));
+    // People given access who have not written lately stay on the list, first, so they can always be unticked.
+    const rows = [...a.only.filter(n => a.mode === 'only' && !seen.has(n)).map(phone => ({ phone })), ...recent.filter((c, i) => recent.findIndex(x => x.phone === c.phone) === i)];
+    const pages = Math.max(1, Math.ceil(rows.length / PICK_PAGE));
+    page = Math.min(Math.max(0, Math.trunc(Number(page)) || 0), pages - 1);
+    const keyboard = rows.slice(page * PICK_PAGE, (page + 1) * PICK_PAGE).map(c => {
+      const mark = a.stopped.includes(c.phone) ? '⛔' : a.mode === 'only' && a.only.includes(c.phone) ? '✅' : '⬜';
+      return [btn(`${mark} ${clip(c.name || prettyPhone(c.phone), 24)}${c.updated ? ' · ' + ago(c.updated) : ''}`, `p:pt:${c.phone}:${page}`), btn('👀 Open', 'p:c:' + c.phone)];
+    });
+    if (pages > 1) keyboard.push([...(page ? [btn('◀️ Newer', 'p:only:' + (page - 1))] : []), ...(page < pages - 1 ? [btn('Older ▶️', 'p:only:' + (page + 1))] : [])]);
+    keyboard.push([btn('🔄 Refresh', 'p:only:' + page), ...back('p:bc', '⬅️ Bot control')]);
+    return {
+      text: [note, '🎯 Choose who the bot attends to', modeLine(),
+        rows.length ? `Tap a name to give the bot access. Tap again to take it back.${a.stopped.length ? ' ⛔ means you stopped it for them.' : ''}` : 'No WhatsApp chats in the last 7 days.',
+        'Not on the list? Send their number here, like 0241234567.'].filter(Boolean).join('\n\n'),
+      keyboard,
+    };
+  }
+  async function pick(chat, messageId, phone, page) {
+    if (!brain) return show(chat, messageId, controlView());
+    const a = attending();
+    const stopped = a.stopped.includes(phone);
+    if (a.mode === 'on' && !stopped) return tag(chat, messageId, phone);
+    if (a.mode === 'only' && a.only.includes(phone)) {
+      await untag(brain, phone);
+      return show(chat, messageId, pickView(chat, page, `⬜ The bot no longer attends to ${nameOf(phone)}.`));
+    }
+    await attendAgain(brain, phone);
+    // Whatever they already asked and nobody answered gets its answer now.
+    const r = whatsapp.takeOver(phone);
+    return show(chat, messageId, pickView(chat, page, `✅ The bot attends to ${nameOf(phone)} now${r?.answering ? ' and is answering their last message' : ', starting with their next message'}. Tap 👀 Open to give it instructions for them.`));
   }
   /** Tag a person. Asks first when that changes what happens to everyone else. */
   async function tag(chat, messageId, phone, how = '') {
@@ -375,7 +415,7 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
   async function callback(chat, cb) {
     const [, action, arg = '', extra = ''] = String(cb.data || '').split(':');
     const at = cb.message?.message_id;
-    const needWhatsapp = ['l', 'c', 't', 'h', 'rp', 'i', 'fu', 's', 'rw', 'det', 'ok', 'pd', 'pm', 'dc', 'dcw', 'dcq', 'mem', 'find', 'bc', 'on', 'off', 'only', 'stop', 'o', 'o1', 'oa', 'ou', 'ag', 'in', 'inx', 'go', 'an'].includes(action);
+    const needWhatsapp = ['l', 'c', 't', 'h', 'rp', 'i', 'fu', 's', 'rw', 'det', 'ok', 'pd', 'pm', 'dc', 'dcw', 'dcq', 'mem', 'find', 'bc', 'on', 'off', 'only', 'stop', 'o', 'pt', 'o1', 'oa', 'ou', 'ag', 'in', 'inx', 'go', 'an'].includes(action);
     if (needWhatsapp && !whatsapp) return show(chat, at, { text: 'WhatsApp is switched off on this bot (KAPSO_ENABLED is not true).', keyboard: [back()] });
     if (['m', 'x'].includes(action)) { await clearMode(chat); return show(chat, at, await menuView(action === 'x' ? 'Cancelled.' : '')); }
     switch (action) {
@@ -385,7 +425,8 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
       case 't': return takeOver(chat, at, arg);
       case 'h': return stop(chat, at, arg);
       case 'bc': await clearMode(chat); return show(chat, at, controlView());
-      case 'only': await setMode(chat, { mode: 'only' }); return show(chat, at, prompt('🎯 Send the WhatsApp number the bot should attend to, like 0241234567 or +233241234567.', 'p:bc'));
+      case 'only': return show(chat, at, pickView(chat, arg));
+      case 'pt': return pick(chat, at, arg, extra);
       case 'stop': await setMode(chat, { mode: 'stop' }); return show(chat, at, prompt('⛔ Send the WhatsApp number the bot should not attend to, like 0241234567 or +233241234567.', 'p:bc'));
       case 'o': return tag(chat, at, arg);
       case 'o1': return tag(chat, at, arg, 'only');
@@ -509,9 +550,9 @@ export function createPanel({ api, state, save, whatsapp, brain, admin, writer =
         case 'only': case 'stop': {
           const phone = phoneFrom(text);
           if (!phone) { await setMode(chat, { mode: step.mode }); await show(chat, undefined, prompt('That doesn’t look like a WhatsApp number. Send it like 0241234567 or +233241234567.', 'p:bc')); return true; }
-          // Picked from Bot control as "only this person": no need to ask again.
           if (step.mode === 'stop') await stop(chat, undefined, phone);
-          else await tag(chat, undefined, phone, attending().mode === 'only' ? '' : 'only');
+          // Sent from the tick list: the same as ticking them. While the bot is on for everyone, it asks first.
+          else await tag(chat, undefined, phone, attending().mode === 'on' ? '' : 'add');
           return true;
         }
         case 'brief': {
