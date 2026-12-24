@@ -50,3 +50,81 @@ export function formatAdminDateTime(value: string | Date) {
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? 'Date unavailable' : dateTimeFormatter.format(date);
 }
+
+/** Order list dates, on the same Ghana calendar day as the revenue figures. */
+export type OrderDateFilter = 'all' | 'today' | 'yesterday' | 'last7' | 'month' | 'day';
+export type OrderSort = 'newest' | 'oldest' | 'highest';
+
+export interface DateWindow {
+  start: number;
+  end: number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ALL_DATES: DateWindow = { start: Number.NEGATIVE_INFINITY, end: Number.POSITIVE_INFINITY };
+
+function dayStart(date: Date) {
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+/** "2026-12-24": the Ghana calendar day of a moment, as a date input writes it. */
+export function ghanaDayKey(value: Date | string | number): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+}
+
+/** The span of time a date filter covers. `day` is a "YYYY-MM-DD" for the 'day' filter. */
+export function orderDateWindow(filter: OrderDateFilter, now = new Date(), day = ''): DateWindow {
+  const today = dayStart(now);
+  switch (filter) {
+    case 'today':
+      return { start: today, end: today + DAY_MS };
+    case 'yesterday':
+      return { start: today - DAY_MS, end: today };
+    case 'last7':
+      return { start: today - 6 * DAY_MS, end: today + DAY_MS };
+    case 'month':
+      return { start: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1), end: today + DAY_MS };
+    case 'day': {
+      const picked = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : Number.NaN;
+      return Number.isFinite(picked) ? { start: picked, end: picked + DAY_MS } : ALL_DATES;
+    }
+    default:
+      return ALL_DATES;
+  }
+}
+
+/** Whether an order was placed inside the window. Undated orders only show under all dates. */
+export function placedWithin(order: { createdAt: string }, window: DateWindow): boolean {
+  if (window.start === Number.NEGATIVE_INFINITY && window.end === Number.POSITIVE_INFINITY) return true;
+  const placed = Date.parse(order.createdAt);
+  return Number.isFinite(placed) && placed >= window.start && placed < window.end;
+}
+
+/** How many orders each quick date filter holds, for the counts on its button. */
+export function countOrdersByDate(orders: { createdAt: string }[], now = new Date()) {
+  const windows = {
+    today: orderDateWindow('today', now),
+    yesterday: orderDateWindow('yesterday', now),
+    last7: orderDateWindow('last7', now),
+    month: orderDateWindow('month', now)
+  };
+  const counts = { all: orders.length, today: 0, yesterday: 0, last7: 0, month: 0 };
+  for (const order of orders) {
+    for (const key of ['today', 'yesterday', 'last7', 'month'] as const) {
+      if (placedWithin(order, windows[key])) counts[key] += 1;
+    }
+  }
+  return counts;
+}
+
+/** A sorted copy. Ties fall back to newest first, so the list never jumps around. */
+export function sortOrders<T extends { id: number; createdAt: string; price: number }>(orders: T[], sort: OrderSort): T[] {
+  const placed = (order: T) => Date.parse(order.createdAt) || 0;
+  const newestFirst = (a: T, b: T) => placed(b) - placed(a) || b.id - a.id;
+  const sorted = [...orders];
+  if (sort === 'oldest') sorted.sort((a, b) => -newestFirst(a, b));
+  else if (sort === 'highest') sorted.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0) || newestFirst(a, b));
+  else sorted.sort(newestFirst);
+  return sorted;
+}

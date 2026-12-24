@@ -1,0 +1,181 @@
+/* ── Navbar "Get app" ─────────────────────────────── */
+.navButton {
+  display: inline-flex;
+  height: 40px;
+  min-width: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px solid rgba(215, 38, 56, 0.6);
+  border-radius: 11px;
+  background: rgba(215, 38, 56, 0.16);
+  color: #ffd9de;
+  font: 700 0.82rem var(--font-body), sans-serif;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.navButton:hover { border-color: #d72638; background: rgba(215, 38, 56, 0.3); color: #fff; }
+
+/* ── Banner ───────────────────────────────────────── */
+.banner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  margin: 0 0 24px;
+  padding: 16px 18px;
+  border: 1px solid rgba(215, 38, 56, 0.5);
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 160% at 0% 0%, rgba(215, 38, 56, 0.24), transparent 62%),
+    #0b0b0b;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  animation: rise 0.32s ease-out;
+}
+
+.bannerIcon,
+.dialogIcon {
+  flex-shrink: 0;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.bannerText h2 {
+  margin: 0 0 4px;
+  color: #fff;
+  font: 800 1.05rem/1.25 var(--font-display), sans-serif;
+}
+
+.bannerText p { margin: 0; color: #b8b8b8; font-size: 0.85rem; line-height: 1.45; }
+
+.bannerActions { display: flex; align-items: center; gap: 8px; }
+
+.primary,
+.secondary {
+  display: inline-flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 11px;
+  font: 800 0.9rem var(--font-body), sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.primary { padding: 0 20px; border: 0; background: #d72638; color: #fff; }
+.primary:hover { background: #ec3044; }
+.primary:disabled { opacity: 0.7; cursor: progress; }
+.secondary { padding: 0 14px; border: 1px solid rgba(255, 255, 255, 0.14); background: transparent; color: #c4c4c4; font-weight: 600; }
+.secondary:hover { border-color: rgba(255, 255, 255, 0.3); color: #fff; }
+.wide { width: 100%; }
+
+:is(.navButton, .primary, .secondary, .close):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* ── Install steps ────────────────────────────────── */
+.dialog {
+  width: min(430px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 20px;
+  background: #0c0c0c;
+  color: #f3f3f3;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+}
+
+.dialog[open] { animation: rise 0.22s ease-out; }
+.dialog::backdrop { background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(3px); }
+.dialogBody { padding: 20px; }
+
+.dialogHead { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.dialogHead h2 { margin: 0; font: 800 1.15rem/1.2 var(--font-display), sans-serif; }
+.dialogHead p { margin: 3px 0 0; color: #9c9c9c; font-size: 0.8rem; }
+
+.close {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  align-self: flex-start;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  border: 0;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #ccc;
+  cursor: pointer;
+}
+
+.close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+
+.lead { margin: 0 0 16px; color: #cfcfcf; font-size: 0.95rem; line-height: 1.5; }
+
+.steps { display: grid; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; counter-reset: step; }
+
+.steps li {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 13px;
+  background: #121212;
+  font-size: 0.93rem;
+  line-height: 1.4;
+}
+
+.steps li::before {
+  counter-increment: step;
+  content: counter(step);
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(215, 38, 56, 0.18);
+  color: #ff8d97;
+  font-weight: 800;
+  font-size: 0.86rem;
+}
+
+.steps strong { color: #fff; }
+.inlineIcon { display: inline-block; margin: 0 1px; vertical-align: -3px; color: #3b9bff; }
+
+.tip {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #ababab;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.note { margin: 14px 0 0; color: #7b7b7b; font-size: 0.74rem; line-height: 1.45; text-align: center; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 900px) {
+  .navButton { width: 40px; padding: 0; }
+  .navLabel { display: none; }
+}
+
+@media (max-width: 640px) {
+  .banner { grid-template-columns: auto minmax(0, 1fr); gap: 14px; padding: 14px; }
+  .bannerActions { grid-column: 1 / -1; }
+  .bannerActions .primary { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .banner, .dialog[open] { animation: none; }
+}

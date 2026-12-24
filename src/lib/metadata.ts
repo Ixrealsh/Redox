@@ -49,11 +49,8 @@ export function buildMetadata({
       shortcut: '/icon1?brand=2'
     },
     applicationName: siteMeta.siteName,
-    appleWebApp: {
-      capable: true,
-      title: siteMeta.siteName,
-      statusBarStyle: 'black'
-    },
+    // The shop is a website, not an app: only the admin console can be
+    // installed, and only by a signed-in admin (app/admin/page.tsx).
     openGraph: {
       title: pageTitle,
       description: pageDescription,

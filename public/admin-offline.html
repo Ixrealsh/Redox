@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#050505" />
+    <meta name="robots" content="noindex" />
+    <title>Offline | REDOX Admin</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 24px; background: #050505; color: #f3f3f3; font: 16px/1.5 system-ui, -apple-system, sans-serif; }
+      main { max-width: 380px; text-align: center; }
+      .mark { display: inline-flex; align-items: center; gap: 8px; font-weight: 900; letter-spacing: 0.08em; }
+      .mark span { padding: 2px 9px; border-radius: 99px; background: #d72638; color: #fff; font-size: 12px; letter-spacing: 0.12em; }
+      h1 { margin: 26px 0 8px; font-size: clamp(26px, 7vw, 34px); line-height: 1.1; }
+      p { margin: 0 0 26px; color: #b5b5b5; }
+      button { min-height: 48px; padding: 10px 28px; border: 0; border-radius: 10px; background: #d72638; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+      button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark">REDOX <span>ADMIN</span></div>
+      <h1>You're offline</h1>
+      <p>Orders and sales need the internet. Nothing is lost: this page reloads by itself when the connection is back.</p>
+      <button type="button" onclick="location.reload()">Try again</button>
+    </main>
+    <script>
+      window.addEventListener('online', function () { location.reload(); });
+    </script>
+  </body>
+</html>

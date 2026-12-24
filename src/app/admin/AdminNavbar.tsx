@@ -18,6 +18,7 @@ import {
   WhatsappIcon,
   XIcon
 } from '@/components/ui/Icons';
+import { AdminInstallButton } from './AdminInstall';
 import styles from './AdminNavbar.module.css';
 
 export type AdminSection = 'overview' | 'products' | 'orders' | 'bot' | 'delivery';
@@ -459,6 +460,7 @@ export function AdminNavbar({
           </div>
 
           <div className={styles.actions}>
+            <AdminInstallButton />
             <a className={styles.iconButton} href="/" rel="noopener noreferrer" target="_blank" title="Open the shop in a new tab">
               <StorefrontIcon size={19} />
               <span className={styles.actionLabel}>Store</span>

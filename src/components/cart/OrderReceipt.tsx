@@ -71,9 +71,15 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
           <div>
             <dt>Payment</dt>
             <dd>
-              {receipt.paymentStatus === 'paid'
-                ? `Paid · Paystack${receipt.paymentChannel ? ` (${receipt.paymentChannel.replace(/_/g, ' ')})` : ''}`
-                : 'Awaiting confirmation'}
+              {/* Paid or not is what the customer needs; the gateway and wallet are not named. */}
+              {receipt.paymentStatus === 'paid' ? (
+                <span className={styles.paidMark}>
+                  <CheckIcon height={13} width={13} />
+                  Paid
+                </span>
+              ) : (
+                'Awaiting confirmation'
+              )}
             </dd>
           </div>
           {receipt.reference && <div><dt>Payment ref</dt><dd className={styles.mono}>{receipt.reference}</dd></div>}
@@ -150,7 +156,7 @@ export function PendingNotice({ reference, checking, onCheck, onDone, onTrack }:
           </div>
           <h3 className={styles.resultTitle}>Your order is saved</h3>
           <p className={styles.resultText}>
-            Your order is recorded and we&apos;re finalising the payment confirmation with Paystack. You&apos;ll get
+            Your order is recorded and we&apos;re finalising your payment confirmation. You&apos;ll get
             an SMS with your order number the moment it clears — there&apos;s nothing more to do, and you will not be
             charged twice.
           </p>

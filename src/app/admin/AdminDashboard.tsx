@@ -34,6 +34,8 @@ import { DeliverySettingsPanel } from './DeliverySettingsPanel';
 import { RelayOrderCell } from './RelayOrderCell';
 import { ProductOrderPanel } from './ProductOrderPanel';
 import { HomepagePicturePanel } from './HomepagePicturePanel';
+import { AdminInstallBanner } from './AdminInstall';
+import { OrderDateFilters, useOrderView } from './OrderDateFilters';
 import { AdminNavbar, type AdminCommand, type AdminSection } from './AdminNavbar';
 import styles from './Admin.module.css';
 
@@ -136,6 +138,17 @@ function needsAttention(order: Order): boolean {
   );
 }
 
+/** How the order summary names each payment filter: "4 paid orders today". */
+const PAYMENT_FILTER_WORDS: Record<PaymentFilter, string> = {
+  all: '',
+  paid: 'paid',
+  unpaid: 'unpaid',
+  attention: 'needs-checking',
+  failed: 'failed',
+  unconfirmed: 'unconfirmed',
+  instore: 'in-store'
+};
+
 function matchesPaymentFilter(order: Order, filter: PaymentFilter): boolean {
   switch (filter) {
     case 'paid':
@@ -182,17 +195,35 @@ function paymentMethodLabel(order: Order): string {
   }
 }
 
-/** Build a self-contained, white, print-ready order slip for a single order. */
+/**
+ * Build a self-contained, white, print-ready order slip for a single order:
+ * small (80 × 100 mm), black on white for thermal printers, and readable at a
+ * glance. It says whether the order is paid, never which gateway or wallet.
+ */
 function buildOrderSlipHtml(order: Order, origin: string): string {
   // A slip is only as good as its number: an unconfirmed checkout says so plainly.
   const ref = order.orderNumber ? `#${order.orderNumber}` : 'UNCONFIRMED';
-  const paymentLine = order.paymentStatus === 'paid'
-    ? `Paid · ${paymentMethodLabel(order)}`
-    : order.paymentMethod === 'COD' ? 'Pay on delivery' : 'Not paid yet';
+  const payment = order.paymentStatus === 'paid'
+    ? { label: 'Paid', tone: 'paid' }
+    : order.paymentMethod === 'COD' ? { label: 'Pay on delivery', tone: 'due' } : { label: 'Not paid', tone: 'due' };
   const statusLine = order.deliveryMethod === 'store-pickup' && order.status === 'Shipped' ? 'Ready for pickup'
     : order.deliveryMethod === 'store-pickup' && order.status === 'Delivered' ? 'Collected'
       : order.deliveryMethod === 'none' && order.status === 'Delivered' ? 'Collected in person'
         : order.status;
+  const placedOn = new Date(order.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const placeLabel = order.deliveryMethod === 'station' || order.deliveryMethod === 'standard' || order.deliveryMethod === 'urgent' ? 'Town' : 'Location';
+  const place = order.deliveryMethod === 'store-pickup' ? order.shippingAddress : `${order.shippingAddress}, ${order.shippingCity}`;
+  const delivery = order.deliveryMethod === 'store-pickup'
+    ? `${STORE_PICKUP_LABEL} (customer collects)`
+    : !order.deliveryMethod || order.deliveryMethod === 'none'
+      ? ''
+      : usesRelay(order.deliveryMethod)
+        ? `${describeDelivery(order.deliveryMethod, order.deliveryFee || 0, { urgent: order.relay?.urgent }).label} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${order.relay.ref}` : ''}${order.relay?.digital ? ` · ${order.relay.digital}` : ''}`
+        : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL
+          : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})`
+            : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}`
+              : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`;
+  const items = Number(order.totalQuantity) || 0;
   const logoSrc = `${origin}/assets/icons/redoxlogo.png`;
 
   return `<!DOCTYPE html>
@@ -205,126 +236,83 @@ function buildOrderSlipHtml(order: Order, origin: string): string {
   html, body { margin: 0; padding: 0; background: #f2f2f2; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-    color: #111;
+    color: #000;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
   .sheet {
     width: 80mm;
-    height: 130mm;
+    height: 100mm;
     margin: 12px auto;
     background: #fff;
-    padding: 4mm 5mm;
+    padding: 4mm 4.5mm;
     box-shadow: 0 4px 24px rgba(0,0,0,0.12);
     overflow: hidden;
   }
   .receipt-content { height: 100%; display: flex; flex-direction: column; transform-origin: top left; }
   .receipt-content > * { flex-shrink: 0; }
-  .brand {
-    text-align: center;
-    border-bottom: 2px solid #111;
-    padding-bottom: 6px;
-  }
-  .brand img { height: 32px; width: auto; object-fit: contain; display: block; margin: 0 auto; filter: brightness(0); }
-  .brand .name {
-    margin-top: 4px;
-    font-size: 15px;
-    font-weight: 800;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
-  .gap { margin-top: 8px; }
-  .section-title {
-    font-size: 11px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
-    color: #222; margin-bottom: 4px;
-  }
-  .recipient { font-size: 16px; font-weight: 800; margin-bottom: 4px; }
-  .field { padding: 3px 0; border-bottom: 1px solid #d4d4d4; }
-  .field:last-child { border-bottom: none; }
-  .field .l { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #333; }
-  .field .d { font-size: 14px; font-weight: 600; color: #111; margin-top: 2px; word-break: break-word; }
-  .stats { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 6px; }
-  .stat { min-width: 0; border: 1px solid #bdbdbd; border-radius: 5px; padding: 7px; text-align: left; background: #fafafa; }
-  .stat .l { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #333; }
-  .stat .d { font-size: 18px; font-weight: 800; line-height: 1.2; margin-top: 4px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-  .stat.order-id { text-align: right; }
-  .stat.order-id .d { font-size: 15px; }
-  .total {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-top: 9px; margin-bottom: 8px; padding: 9px 11px; background: #111; border-radius: 5px;
-  }
-  .total .k { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #fff; }
-  .total .v { font-size: 24px; font-weight: 800; color: #fff; }
-  .foot {
-    margin-top: auto; padding-top: 7px; border-top: 1px solid #333;
-    text-align: center; font-size: 11px; font-weight: 600; color: #222; line-height: 1.4;
-  }
-  .foot .thanks { font-weight: 800; color: #111; margin-bottom: 3px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 2.5px solid #000; }
+  .brand { min-width: 0; }
+  .brand img { display: block; height: 26px; width: auto; object-fit: contain; filter: brightness(0); }
+  .brand span { display: block; margin-top: 2px; font-size: 9px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
+  .no { text-align: right; }
+  .no .k { display: block; font-size: 9px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; }
+  .no .v { display: block; font-size: 21px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .to { padding: 7px 0 6px; }
+  .name { font-size: 17px; font-weight: 900; line-height: 1.2; overflow-wrap: anywhere; }
+  .phone { margin-top: 1px; font-size: 16px; font-weight: 800; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+  .row { display: grid; grid-template-columns: 17mm 1fr; gap: 6px; margin-top: 4px; font-size: 12px; line-height: 1.3; }
+  .row .k { font-size: 9px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; padding-top: 2px; }
+  .row .v { font-weight: 700; overflow-wrap: anywhere; }
+  .total { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 5px; background: #000; color: #fff; }
+  .total .items { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+  .total .amount { font-size: 21px; font-weight: 900; font-variant-numeric: tabular-nums; }
+  .state { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 12px; font-weight: 700; }
+  .pay { flex-shrink: 0; padding: 3px 9px; border: 2px solid #000; border-radius: 4px; font-size: 13px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; }
+  .pay.paid { background: #000; color: #fff; }
+  .foot { margin-top: auto; padding-top: 6px; border-top: 1px solid #000; text-align: center; font-size: 10px; font-weight: 600; line-height: 1.4; }
+  .foot .thanks { font-size: 11px; font-weight: 800; }
   @media print {
     html, body { background: #fff; }
     .sheet { margin: 0; box-shadow: none; }
-    @page { size: 80mm 130mm; margin: 0; }
+    @page { size: 80mm 100mm; margin: 0; }
   }
 </style>
 </head>
 <body>
   <div class="sheet">
     <div class="receipt-content">
-    <div class="brand">
-      <img src="${escapeHtml(logoSrc)}" alt="RedoxDesignx" />
-      <div class="name">RedoxDesignx</div>
-    </div>
-
-    <div class="gap">
-      <div class="section-title">Customer</div>
-      <div class="recipient">${escapeHtml(order.customerName)}</div>
-      <div class="field">
-        <div class="l">${order.deliveryMethod === 'station' || order.deliveryMethod === 'standard' || order.deliveryMethod === 'urgent' ? 'Town' : 'Location'}</div>
-        <div class="d">${order.deliveryMethod === 'store-pickup' ? escapeHtml(order.shippingAddress) : `${escapeHtml(order.shippingAddress)}, ${escapeHtml(order.shippingCity)}`}</div>
+    <div class="head">
+      <div class="brand">
+        <img src="${escapeHtml(logoSrc)}" alt="RedoxDesignx" />
+        <span>RedoxDesignx</span>
       </div>
-      <div class="field">
-        <div class="l">Phone</div>
-        <div class="d">${escapeHtml(order.customerPhone)}</div>
-      </div>
-      ${order.deliveryMethod === 'store-pickup' ? `<div class="field"><div class="l">Delivery</div><div class="d">${escapeHtml(STORE_PICKUP_LABEL)} (customer collects)</div></div>` : ''}
-      ${order.deliveryMethod && order.deliveryMethod !== 'none' && order.deliveryMethod !== 'store-pickup' ? `<div class="field"><div class="l">Delivery</div><div class="d">${usesRelay(order.deliveryMethod) ? `${escapeHtml(describeDelivery(order.deliveryMethod, order.deliveryFee || 0, { urgent: order.relay?.urgent }).label)} GH₵${Number(order.deliveryFee || 0).toFixed(2)}${order.relay?.ref ? ` · ${escapeHtml(order.relay.ref)}` : ''}${order.relay?.digital ? ` · ${escapeHtml(order.relay.digital)}` : ''}` : order.deliveryMethod === 'urgent' ? URGENT_STATION_DELIVERY_LABEL : order.deliveryMethod === 'station' ? `${OUTSIDE_ACCRA_STATION_DELIVERY_LABEL} (${formatCurrency(order.deliveryFee || 0)})` : order.deliveryMethod === 'location' ? `${describeDelivery('location', order.deliveryFee || 0).label}${order.deliveryFee ? ` GH₵${Number(order.deliveryFee).toFixed(2)}` : ''}` : `${FREE_STATION_DELIVERY_LABEL} (Mon/Wed/Fri)`}</div></div>` : ''}
-      <div class="field">
-        <div class="l">Email</div>
-        <div class="d">${escapeHtml(order.customerEmail)}</div>
+      <div class="no">
+        <span class="k">Order</span>
+        <span class="v">${escapeHtml(ref)}</span>
       </div>
     </div>
 
-    <div class="gap">
-      <div class="section-title">Order</div>
-      <div class="stats">
-        <div class="stat">
-          <div class="l">Total Amount</div>
-          <div class="d">${ghs(order.price)}</div>
-        </div>
-        <div class="stat order-id">
-          <div class="l">Order No.</div>
-          <div class="d">${escapeHtml(ref)}</div>
-        </div>
-      </div>
-      <div class="field">
-        <div class="l">Payment</div>
-        <div class="d">${escapeHtml(paymentLine)}</div>
-      </div>
-      <div class="field">
-        <div class="l">Status</div>
-        <div class="d">${escapeHtml(statusLine)} · ${escapeHtml(new Date(order.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }))}</div>
-      </div>
+    <div class="to">
+      <div class="name">${escapeHtml(order.customerName)}</div>
+      <div class="phone">${escapeHtml(order.customerPhone)}</div>
+      <div class="row"><span class="k">${placeLabel}</span><span class="v">${escapeHtml(place)}</span></div>
+      ${delivery ? `<div class="row"><span class="k">Delivery</span><span class="v">${escapeHtml(delivery)}</span></div>` : ''}
     </div>
 
     <div class="total">
-      <span class="k">Total Items</span>
-      <span class="v">${escapeHtml(order.totalQuantity)}</span>
+      <span class="items">${items} ${items === 1 ? 'item' : 'items'}</span>
+      <span class="amount">${ghs(order.price)}</span>
+    </div>
+
+    <div class="state">
+      <span class="pay ${payment.tone}">${payment.label}</span>
+      <span>${escapeHtml(statusLine)} · ${escapeHtml(placedOn)}</span>
     </div>
 
     <div class="foot">
       <div class="thanks">Thank you for shopping with RedoxDesignx.</div>
-      <div>${escapeHtml(BRAND_PHONE)}</div>
-      <div>${escapeHtml(BRAND_URL)}</div>
+      <div>${escapeHtml(BRAND_PHONE)} · ${escapeHtml(BRAND_URL.replace(/^https?:\/\//, ''))}</div>
     </div>
     </div>
   </div>
@@ -359,6 +347,9 @@ export function AdminDashboard({
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [isDbConnected, setIsDbConnected] = useState(initialDbStatus);
   const revenue = useMemo(() => revenueForRange(orders, revenueRange, reportNow), [orders, revenueRange, reportNow]);
+  const matchesPayment = useCallback((order: Order) => matchesPaymentFilter(order, paymentFilter), [paymentFilter]);
+  /** Dates (Today, Yesterday…) and sort for the order list, on top of the payment filter. */
+  const orderView = useOrderView(orders, matchesPayment, reportNow);
   const activeOrder = orders.find((order) => order.id === activeOrderId);
 
   // Database Initializing State
@@ -1796,6 +1787,7 @@ export function AdminDashboard({
   const goToOrder = (order: Order) => {
     setActiveTab('orders');
     if (!matchesPaymentFilter(order, paymentFilter)) setPaymentFilter('all');
+    if (!orderView.includes(order)) orderView.setDate('all');
     setActiveOrderId(order.id);
     setHighlightOrderId(order.id);
     scrollToId(`order-row-${order.id}`, 'center');
@@ -1846,6 +1838,8 @@ export function AdminDashboard({
           <h1 className={styles.adminTitle}>REDOXDESIGNX Admin</h1>
         </div>
       </header>
+
+      <AdminInstallBanner />
 
       {notification && (
         <div className={`${styles.notification} ${notification.type === 'success' ? styles.notificationSuccess : styles.notificationError}`} role={notification.type === 'error' ? 'alert' : 'status'}>
@@ -2275,15 +2269,18 @@ export function AdminDashboard({
           )}
 
           {orders.length > 0 && (
+            <>
+            <OrderDateFilters paymentWord={PAYMENT_FILTER_WORDS[paymentFilter]} view={orderView} />
+            {/* Payment counts follow the chosen dates: "Paid (4)" under Today means 4 paid today. */}
             <div className={styles.orderFilters}>
               {([
-                ['paid', `Paid (${orders.filter((o) => o.paymentStatus === 'paid').length})`],
-                ['unpaid', `Unpaid (${orders.filter((o) => o.paymentStatus === 'unpaid').length})`],
-                ['attention', `Needs checking (${orders.filter(needsAttention).length})`],
-                ['failed', `Failed (${orders.filter((o) => o.paymentStatus === 'failed' || o.paymentStatus === 'abandoned').length})`],
-                ['unconfirmed', `No number yet (${orders.filter((o) => !o.orderNumber).length})`],
-                ['instore', `In-store (${orders.filter((o) => o.source === 'admin').length})`],
-                ['all', `All (${orders.length})`]
+                ['paid', `Paid (${orderView.dated.filter((o) => o.paymentStatus === 'paid').length})`],
+                ['unpaid', `Unpaid (${orderView.dated.filter((o) => o.paymentStatus === 'unpaid').length})`],
+                ['attention', `Needs checking (${orderView.dated.filter(needsAttention).length})`],
+                ['failed', `Failed (${orderView.dated.filter((o) => o.paymentStatus === 'failed' || o.paymentStatus === 'abandoned').length})`],
+                ['unconfirmed', `No number yet (${orderView.dated.filter((o) => !o.orderNumber).length})`],
+                ['instore', `In-store (${orderView.dated.filter((o) => o.source === 'admin').length})`],
+                ['all', `All (${orderView.dated.length})`]
               ] as [PaymentFilter, string][]).map(([key, label]) => (
                 <button
                   className={styles.filterButton}
@@ -2308,14 +2305,15 @@ export function AdminDashboard({
                 </button>
               ))}
             </div>
+            </>
           )}
 
           {activeOrder && (
             <div className={styles.activeOrderBar}>
               <span><strong>Active order</strong> {orderLabel(activeOrder)} · {activeOrder.customerName}</span>
               <div className={styles.activeOrderBarActions}>
-                {!matchesPaymentFilter(activeOrder, paymentFilter) && (
-                  <button onClick={() => setPaymentFilter('all')} type="button">Show order</button>
+                {!orderView.visible.some((o) => o.id === activeOrder.id) && (
+                  <button onClick={() => { setPaymentFilter('all'); orderView.setDate('all'); }} type="button">Show order</button>
                 )}
                 <button onClick={() => setActiveOrderId(null)} type="button">Clear</button>
               </div>
@@ -2328,6 +2326,18 @@ export function AdminDashboard({
                 No orders yet. Checkouts from the website land here live — and you can record an
                 in-person sale yourself with <strong style={{ color: '#10b981' }}>+ New Order</strong>.
               </p>
+            </div>
+          ) : orderView.visible.length === 0 ? (
+            <div className={styles.ordersFilteredEmpty}>
+              <p>No orders here for these filters.</p>
+              <div>
+                {orderView.date !== 'all' && (
+                  <button onClick={() => orderView.setDate('all')} type="button">Show all dates</button>
+                )}
+                {paymentFilter !== 'all' && (
+                  <button onClick={() => setPaymentFilter('all')} type="button">Show all payments</button>
+                )}
+              </div>
             </div>
           ) : (
             <div className={styles.orderTableWrap}>
@@ -2347,7 +2357,7 @@ export function AdminDashboard({
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.filter((o) => matchesPaymentFilter(o, paymentFilter)).map((o) => (
+                  {orderView.visible.map((o) => (
                     <tr
                       key={o.id}
                       id={`order-row-${o.id}`}

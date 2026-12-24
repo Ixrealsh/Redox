@@ -43,11 +43,17 @@ const nextConfig = {
 
     return [
       {
+        // Retired storefront worker: kept uncached so old installs pick up the version that removes itself.
         source: '/sw.js',
         headers: [
           { key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' },
           { key: 'Service-Worker-Allowed', value: '/' }
         ]
+      },
+      {
+        // The admin app's worker: never cached, so an update reaches phones on their next open.
+        source: '/admin-sw.js',
+        headers: [{ key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' }]
       },
       {
         source: '/:path*',

@@ -1980,6 +1980,11 @@
 .modalContent { max-height: min(90dvh, 900px); border-color: var(--color-border-light); }
 .orderTableWrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--color-border-light); border-radius: 8px; background: #111; }
 .orderFilters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.ordersFilteredEmpty { display: grid; justify-items: center; gap: 12px; padding: 36px 16px; border: 1px dashed rgba(255, 255, 255, 0.1); border-radius: 10px; background: #090909; text-align: center; }
+.ordersFilteredEmpty p { margin: 0; color: #9a9a9a; font-size: 0.9rem; }
+.ordersFilteredEmpty div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.ordersFilteredEmpty button { min-height: 40px; padding: 0 16px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 999px; background: transparent; color: #eee; font: 700 0.8rem var(--font-body), sans-serif; cursor: pointer; }
+.ordersFilteredEmpty button:hover { border-color: #d72638; background: rgba(215, 38, 56, 0.12); }
 .filterButton { min-height: 40px; }
 .activeOrderBar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; padding: 9px 12px; border: 1px solid rgba(215, 38, 56, 0.4); border-radius: 6px; background: rgba(215, 38, 56, 0.08); color: #f5f3ee; font-size: 0.76rem; }
 .activeOrderBar strong { color: #ff6b7a; margin-right: 6px; }

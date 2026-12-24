@@ -3,7 +3,6 @@ import Link from 'next/link';
 import type { CSSProperties } from 'react';
 import { InstagramIcon, TiktokIcon } from '@/components/ui/Icons';
 import { whatsappLink } from '@/lib/product-display';
-import { InstallApp } from './InstallApp';
 import styles from './Footer.module.css';
 
 const LINKS = [
@@ -37,7 +36,6 @@ export function Footer() {
                 {link.label}
               </Link>
             ))}
-            <InstallApp />
           </nav>
 
           <div className={styles.contact}>
