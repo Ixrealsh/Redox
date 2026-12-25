@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   countOrdersByDate,
+  countOrdersByStatus,
   formatAdminDateTime,
   ghanaDayKey,
   orderDateWindow,
@@ -70,4 +71,16 @@ test('orders sort newest, oldest or by amount without jumping on ties', () => {
   assert.deepEqual(sortOrders(orders, 'oldest').map((o) => o.id), [1, 3, 2]);
   assert.deepEqual(sortOrders(orders, 'highest').map((o) => o.id), [3, 2, 1]);
   assert.deepEqual(orders.map((o) => o.id), [1, 2, 3], 'the original list is left alone');
+});
+
+test('pending orders can be counted and put first', () => {
+  const orders = [
+    { id: 1, createdAt: '2026-12-20T10:00:00Z', price: 100, status: 'Delivered' },
+    { id: 2, createdAt: '2026-12-22T10:00:00Z', price: 100, status: 'Pending' },
+    { id: 3, createdAt: '2026-12-24T10:00:00Z', price: 100, status: 'Processing' },
+    { id: 4, createdAt: '2026-12-23T10:00:00Z', price: 100, status: 'Pending' },
+    { id: 5, createdAt: '2026-12-24T11:00:00Z', price: 100, status: 'Cancelled' }
+  ];
+  assert.deepEqual(countOrdersByStatus(orders), { Delivered: 1, Pending: 2, Processing: 1, Cancelled: 1 });
+  assert.deepEqual(sortOrders(orders, 'pending').map((o) => o.id), [4, 2, 3, 1, 5], 'newest pending first, done and cancelled last');
 });

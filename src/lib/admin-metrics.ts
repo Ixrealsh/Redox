@@ -53,7 +53,7 @@ export function formatAdminDateTime(value: string | Date) {
 
 /** Order list dates, on the same Ghana calendar day as the revenue figures. */
 export type OrderDateFilter = 'all' | 'today' | 'yesterday' | 'last7' | 'month' | 'day';
-export type OrderSort = 'newest' | 'oldest' | 'highest';
+export type OrderSort = 'newest' | 'oldest' | 'highest' | 'pending';
 
 export interface DateWindow {
   start: number;
@@ -118,12 +118,32 @@ export function countOrdersByDate(orders: { createdAt: string }[], now = new Dat
   return counts;
 }
 
+/** Work still to do comes first: Pending, then the steps after it, finished and dead orders last. */
+const STATUS_RANK: Record<string, number> = {
+  Pending: 0,
+  'Awaiting Payment': 1,
+  Processing: 2,
+  Shipped: 3,
+  Delivered: 4,
+  Cancelled: 5,
+  'Payment Failed': 6
+};
+
+/** How many orders hold each fulfilment status. */
+export function countOrdersByStatus(orders: { status: string }[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const order of orders) counts[order.status] = (counts[order.status] || 0) + 1;
+  return counts;
+}
+
 /** A sorted copy. Ties fall back to newest first, so the list never jumps around. */
-export function sortOrders<T extends { id: number; createdAt: string; price: number }>(orders: T[], sort: OrderSort): T[] {
+export function sortOrders<T extends { id: number; createdAt: string; price: number; status?: string }>(orders: T[], sort: OrderSort): T[] {
   const placed = (order: T) => Date.parse(order.createdAt) || 0;
   const newestFirst = (a: T, b: T) => placed(b) - placed(a) || b.id - a.id;
+  const rank = (order: T) => STATUS_RANK[order.status || ''] ?? 7;
   const sorted = [...orders];
   if (sort === 'oldest') sorted.sort((a, b) => -newestFirst(a, b));
+  else if (sort === 'pending') sorted.sort((a, b) => rank(a) - rank(b) || newestFirst(a, b));
   else if (sort === 'highest') sorted.sort((a, b) => (Number(b.price) || 0) - (Number(a.price) || 0) || newestFirst(a, b));
   else sorted.sort(newestFirst);
   return sorted;

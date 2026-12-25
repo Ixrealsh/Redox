@@ -46,6 +46,13 @@
 
 .chip[aria-pressed='true'] .count { background: rgba(0, 0, 0, 0.28); }
 
+/* Status row: its own line under the dates. */
+.chips.statusRow { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+
+/* Pending orders waiting on the shop: amber, so they are seen. */
+.chip[data-waiting='true']:not([aria-pressed='true']) { border-color: rgba(245, 158, 11, 0.55); color: #fbbf24; }
+.chip[data-waiting='true']:not([aria-pressed='true']) .count { background: #f59e0b; color: #1a1205; }
+
 /* The real date input covers the chip, invisible, so a tap anywhere opens the calendar. */
 .dayInput {
   position: absolute;
