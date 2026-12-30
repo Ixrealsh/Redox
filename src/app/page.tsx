@@ -6,6 +6,7 @@ import { Steps } from '@/components/home/Steps';
 import { TypeTiles, type TypeTile } from '@/components/home/TypeTiles';
 import { WeightScale, type WeightItem } from '@/components/home/WeightScale';
 import { getVisibleDbProducts } from '@/lib/catalog-db';
+import { shopOffers } from '@/lib/discounts-db';
 import { currentStaff } from '@/lib/admin-auth';
 import { can } from '@/lib/staff-permissions';
 import { pickHeroProduct, resolveHero, stockedColors, type HeroSlide } from '@/lib/hero-product';
@@ -114,9 +115,11 @@ function printShots(heroProducts: Product[], products: Product[]): PrintShot[] {
 
 export default async function HomePage() {
   // Already in the admin's shop order, so everything below follows it.
-  const [products, heroPicks, staff] = await Promise.all([
+  const [products, heroPicks, { offers }, staff] = await Promise.all([
     getVisibleDbProducts(),
     getHeroPicksOrAutomatic(),
+    // Without the discounts the shop still opens.
+    shopOffers().catch(() => ({ offers: [] })),
     currentStaff()
   ]);
   const hero = resolveHero(products, heroPicks);
@@ -135,7 +138,7 @@ export default async function HomePage() {
       <Steps bulkMin={bulkMins.length ? Math.min(...bulkMins) : null} />
       <PreorderTeaser />
       <WeightScale items={weightItems(products)} />
-      <ShopGrid id="shop" products={products} />
+      <ShopGrid id="shop" offers={offers} products={products} />
       <PrintBand shots={printShots(hero.products, products)} />
     </>
   );

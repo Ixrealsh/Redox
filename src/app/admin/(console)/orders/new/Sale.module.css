@@ -17,6 +17,8 @@
 .price { color: var(--ink-2); font-size: 14px; }
 .price em { color: var(--bad); font-style: normal; }
 .side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.shelfTitle { margin-bottom: 10px; font-size: 17px; font-weight: 650; }
+.change { display: block; width: fit-content; padding: 5px 0; font-size: 14px; }
 .line { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
 .stepper { display: inline-flex; align-items: center; flex: none; border: 1px solid var(--line-2); border-radius: 11px; }
 .stepper button { display: grid; place-items: center; width: 40px; height: 40px; }
@@ -47,6 +49,8 @@
 .done h1 { font-size: 26px; }
 .doneButtons { width: min(100%, 320px); margin-top: 16px; }
 
+/* Changing an order: on a phone, what is in it comes first. */
+@media (max-width: 1023.9px) { .editing .side { order: -1; } }
 @media (min-width: 640px) { .shelf { grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); } }
 @media (min-width: 1024px) {
   .shelfArea:has(.side > *) { grid-template-columns: minmax(0, 1fr) 360px; gap: 26px; }

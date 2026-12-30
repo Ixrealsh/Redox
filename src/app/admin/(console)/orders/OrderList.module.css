@@ -23,7 +23,7 @@
 
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; grid-column: 1 / -1; padding: 0 14px 13px; }
 .tools:empty { display: none; }
-.tools > button { min-height: 40px; }
+.tools > button, .tools > a { min-height: 40px; }
 .step { flex: 1 1 128px; max-width: 210px; }
 
 .body { padding: 14px; border-top: 1px solid var(--line); background: var(--canvas); animation: open 200ms ease-out; }
@@ -48,11 +48,11 @@
   .item > .head > .open:first-child { grid-column: 1 / 3; }
   .item .tools { flex-wrap: nowrap; grid-column: auto; padding: 0 16px 0 6px; }
   .item .step { flex: none; width: 158px; }
-  .item .tools > button { flex: none; min-height: 38px; }
+  .item .tools > button, .item .tools > a { flex: none; min-height: 38px; }
   .item .arrow { order: -1; align-self: center; margin-top: 0; rotate: -90deg; }
   .itemOpen .arrow { rotate: 0deg; }
-  .wide { display: block; }
-  .narrow { display: none; }
+  .item .wide { display: block; }
+  .item .narrow { display: none; }
   .body { padding: 18px; }
   .foot button { flex: none; }
 }

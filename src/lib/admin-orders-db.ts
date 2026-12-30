@@ -3,6 +3,7 @@ import { activityQuery, claimUndo, ensureActivityTable, releaseUndo, type Stored
 import { orderDateWindow, type OrderDateFilter } from '@/lib/admin-metrics';
 import { deliverDueDbOrders, ensureOrdersSchema, mapOrderRow } from '@/lib/catalog-db';
 import { isDbConfigured, sql } from '@/lib/db';
+import { whyNotEditable } from '@/lib/order-edit';
 import { madeBy, missingText, moneyOf, movable, quickOrder, stepOf, type MadeBy, type Movable, type QuickOrder, type Tone } from '@/lib/order-steps';
 import { isRelayOrderActive } from '@/lib/relay-shared';
 import { soldKey, type Sold } from '@/lib/stock-watch';
@@ -90,6 +91,8 @@ export interface OrderLine {
   quick: QuickOrder | null;
   /** A text the customer has not had. */
   textMissing: 'sent' | 'confirmed' | null;
+  /** Its items can be changed, by whoever may. */
+  editable: boolean;
 }
 
 const like = (text: string) => `%${text.replace(/[%_\\]/g, '\\$&')}%`;
@@ -187,7 +190,8 @@ export async function listOrders(filters: OrderFilters): Promise<{ rows: OrderLi
       packer: packers.get(order.id) ?? null,
       move: movable(order),
       quick: quickOrder(order),
-      textMissing: missingText(order)
+      textMissing: missingText(order),
+      editable: whyNotEditable(order) === null
     })),
     counts,
     tab,

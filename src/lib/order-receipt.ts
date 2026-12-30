@@ -23,6 +23,8 @@ export interface CustomerReceipt {
   /** Printing, customisation and the like — the customer paid for these too. */
   extras: OrderExtra[];
   discount: number;
+  /** What the customer knows the discount as. */
+  discountName?: string;
   price: number;
   customerName: string;
   customerPhone: string;
@@ -56,6 +58,7 @@ export function toCustomerReceipt(order: Order): CustomerReceipt {
     ...(order.relay ? { relay: { area: order.relay.area, urgent: order.relay.urgent } } : {}),
     extras: order.extras,
     discount: order.discount,
+    discountName: order.offer?.name,
     price: order.price,
     customerName: order.customerName,
     customerPhone: order.customerPhone,

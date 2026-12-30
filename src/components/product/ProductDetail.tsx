@@ -4,6 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import Script from 'next/script';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { OfferLines } from '@/components/commerce/OfferLines';
 import { Button } from '@/components/ui/Button';
 import { CheckIcon, ChevronLeftIcon, HeartIcon, LockIcon, MinusIcon, PlusIcon, RulerIcon, ShareIcon } from '@/components/ui/Icons';
 import { calcOrderTotal, calcServiceCharge, formatCurrency } from '@/lib/format';
@@ -291,6 +292,7 @@ export function ProductDetail({ product, preview = false }: ProductDetailProps) 
               </span>
             ) : null}
           </div>
+          {canBuy ? <OfferLines product={product} /> : null}
 
           {/* ── 1. Colour ───────────────────────────── */}
           <div className={styles.optionGroup}>

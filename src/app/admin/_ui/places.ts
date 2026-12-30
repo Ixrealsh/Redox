@@ -1,6 +1,6 @@
 import { ReceiptIcon, TruckIcon, TShirtIcon, WhatsappIcon } from '@/components/ui/Icons';
 import { canAny, type Permission, type Staff } from '@/lib/staff-permissions';
-import { ApproveIcon, GearIcon, HistoryIcon, HomeIcon, PictureIcon, ReportIcon, TeamIcon, TextIcon } from './icons';
+import { ApproveIcon, GearIcon, HistoryIcon, HomeIcon, PercentIcon, PictureIcon, ReportIcon, TeamIcon, TextIcon } from './icons';
 
 /** Every place in the admin, grouped by how often it is needed, and who may open it. */
 export interface Place {
@@ -31,6 +31,7 @@ export const GROUPS: Array<{ title: string; places: Place[] }> = [
   {
     title: 'Shop',
     places: [
+      { href: '/admin/discounts', label: 'Discounts', icon: PercentIcon, needs: ['discounts'] },
       { href: '/admin/homepage', label: 'Homepage', icon: PictureIcon, needs: ['shop_look'] },
       { href: '/admin/delivery', label: 'Delivery', icon: TruckIcon, needs: ['delivery'] },
       { href: '/admin/texts', label: 'Text customers', icon: TextIcon, needs: ['texts'] }

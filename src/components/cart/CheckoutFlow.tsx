@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/Button';
 import { BagIcon, CheckIcon, ChevronLeftIcon, LightningIcon, LockIcon, MapPinIcon, StorefrontIcon } from '@/components/ui/Icons';
 import { DeliveryPicker } from '@/components/cart/DeliveryPicker';
+import { OfferBox } from '@/components/cart/OfferBox';
 import { PickupPointPicker } from '@/components/cart/PickupPointPicker';
 import { RelayPicker, type RelayPatch } from '@/components/cart/RelayPicker';
 import { RelayBadge, RelayLogo } from '@/components/delivery/RelayLogo';
@@ -33,14 +34,16 @@ import {
   STORE_PICKUP_TIME,
   storePickupAvailable
 } from '@/lib/delivery';
+import { billWith } from '@/lib/discounts';
 import { formatCurrency } from '@/lib/format';
 import type { CustomerReceipt } from '@/lib/order-receipt';
 import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import { normalizeGhanaPostAddress, relayDirections, type RelayAreaOption, type RelayLandmarkOption } from '@/lib/relay-shared';
 import { useDeliverySettings } from '@/lib/use-delivery-settings';
+import { useOffer } from '@/lib/use-offers';
 import { useRelayCatalog } from '@/lib/use-relay-catalog';
 import { effectiveUnitPrice } from '@/lib/wholesale';
-import { getCartTotals, type CartItem } from '@/store/cart.store';
+import { getCartTotals, useCartStore, type CartItem } from '@/store/cart.store';
 import styles from './CartDrawer.module.css';
 
 const STEPS = ['Details', 'Delivery', 'Pay'] as const;
@@ -250,8 +253,11 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
       ? placeChosen ? OUTSIDE_ACCRA_STATION_DELIVERY_FEE : 0
       : isOtherDelivery && placeChosen && !quote.error ? quote.fee : 0;
 
-  const { totalItems, subtotal, serviceCharge, orderTotal, quantityByProductSlug } = getCartTotals(items);
-  const total = Math.round((orderTotal + deliveryFee) * 100) / 100;
+  const { totalItems, subtotal, quantityByProductSlug } = getCartTotals(items);
+  const code = useCartStore((state) => state.code);
+  // The phone number counts once it is past its own step, so it is not asked at every key.
+  const { ready: offerReady, correct: correctOffer, ...offered } = useOffer(items, { phone: step > 0 ? details.phone : '', fee: placeChosen && !deliveryLoading ? deliveryFee : null, active: true });
+  const { serviceCharge, discount, total } = billWith(subtotal, deliveryFee, offered.offer);
 
   // A saved town the merchant has since removed must not stay selected.
   useEffect(() => {
@@ -500,7 +506,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
         color: item.color,
         size: item.size,
         quantity: item.quantity
-      })));
+      })), { code, expected: discount });
     } catch (error) {
       setPaying(false);
       setStage('');
@@ -530,6 +536,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
         window.setTimeout(() => setServerError(message), 0);
         return;
       }
+      if (error instanceof CheckoutError && error.code === 'discount_changed' && error.offered) correctOffer(error.offered);
       if (error instanceof CheckoutError && error.code === 'delivery_price_changed') {
         if (isRelay && error.deliveryFee !== undefined) {
           setNewRelayFee({ choice: relayChoice, fee: error.deliveryFee });
@@ -879,6 +886,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
                       : quote.method === 'location' && location?.note ? ` · ${location.note}` : quote.method !== 'location' ? ` · ${deliveryWords.detail}` : ''}
                 </p>
               </div>
+              <div className={styles.offers}><OfferBox {...offered} nudge={null} /></div>
             </section>
           )}
         </div>
@@ -893,13 +901,15 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
         {step === 2 ? (
           <dl className={styles.totals}>
             <div><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
+            {offered.offer && offered.offer.goods > 0 && <div className={styles.offRow}><dt>{offered.offer.name}</dt><dd>−{formatCurrency(discount)}</dd></div>}
             <div><dt>Service fee (2%)</dt><dd>{formatCurrency(serviceCharge)}</dd></div>
             <div><dt>{isStorePickup ? 'Store pickup' : 'Delivery'}</dt><dd>{deliveryPriceText}</dd></div>
+            {offered.offer && offered.offer.delivery > 0 && <div className={styles.offRow}><dt>{offered.offer.name}</dt><dd>−{formatCurrency(discount)}</dd></div>}
             <div className={styles.totalRow}><dt>Total</dt><dd>{formatCurrency(total)}</dd></div>
           </dl>
         ) : (
           <div className={styles.compactTotal}>
-            <span>Total{step === 1 && placeChosen && !isStorePickup ? ' incl. delivery' : ''}</span>
+            <span>Total{step === 1 && placeChosen && !isStorePickup ? ' incl. delivery' : ''}{discount > 0 && `, ${formatCurrency(discount)} off`}</span>
             <strong>{formatCurrency(total)}</strong>
           </div>
         )}
@@ -909,7 +919,7 @@ export function CheckoutFlow({ items, fromCart, onExit, exitLabel, onSuccess, on
             Continue
           </Button>
         ) : (
-          <Button disabled={deliveryLoading} fullWidth loading={paying} onClick={pay} size="lg">
+          <Button disabled={deliveryLoading || !offerReady} fullWidth loading={paying} onClick={pay} size="lg">
             {paying ? stage || 'Connecting…' : <><LockIcon height={18} width={18} /> Pay {formatCurrency(total)}</>}
           </Button>
         )}

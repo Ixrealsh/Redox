@@ -332,6 +332,67 @@
   font-weight: 600;
 }
 
+.offRow {
+  color: var(--success) !important;
+  font-weight: 600;
+}
+
+.offRow dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.offerRemove {
+  margin-left: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.offers {
+  display: grid;
+  gap: 10px;
+}
+
+.codeForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.codeForm .input {
+  text-transform: uppercase;
+}
+
+.codeForm .input::placeholder {
+  text-transform: none;
+}
+
+.codeForm button {
+  min-height: var(--control-h);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0 18px;
+  font-weight: 650;
+}
+
+.codeForm button:disabled {
+  opacity: 0.5;
+}
+
+.codeForm p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
 .checkoutNote {
   margin: 0;
   color: var(--fg-3);

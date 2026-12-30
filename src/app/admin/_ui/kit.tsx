@@ -144,3 +144,5 @@ export function when(value: string, now = new Date()): string {
 }
 
 export const onDay = (value: string) => dayYear.format(new Date(value));
+/** The end of a day needs no clock: "6 Jan 2027". Any other moment does. */
+export const until = (value: string, now?: Date) => (value.slice(11, 16) === '23:59' ? onDay(value) : when(value, now));

@@ -1,0 +1,39 @@
+.lines {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* On a product: right under the price. */
+.under {
+  margin-top: 12px;
+}
+
+.lines li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--radius-md);
+  background: var(--success-soft);
+  color: var(--success);
+  padding: 8px 12px;
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.lines svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.lines small {
+  color: var(--fg-2);
+  font-size: 0.82rem;
+  font-weight: 500;
+  white-space: nowrap;
+}

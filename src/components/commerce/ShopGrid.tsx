@@ -1,9 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { OfferLines } from '@/components/commerce/OfferLines';
 import { ProductCard } from '@/components/product/ProductCard';
 import { ChevronDownIcon } from '@/components/ui/Icons';
 import { KIND_LABELS, isKind, kindsIn, productKind, type ProductKind } from '@/lib/product-display';
+import type { ShopOffer } from '@/lib/discounts';
 import type { Product } from '@/types/product';
 import styles from './ShopGrid.module.css';
 
@@ -19,13 +21,15 @@ interface ShopGridProps {
   /** Keep `?kind=` in the address bar so a filtered shop can be shared. */
   syncUrl?: boolean;
   id?: string;
+  /** Running discounts, said once under the heading. */
+  offers?: ShopOffer[];
 }
 
 /**
  * The whole shop in one view: tap a type, everything else stays put. No
  * sidebar, no "apply" button — the grid answers immediately.
  */
-export function ShopGrid({ products, title = 'Shop all', initialKind, searchQuery = '', syncUrl = false, id }: ShopGridProps) {
+export function ShopGrid({ products, title = 'Shop all', initialKind, searchQuery = '', syncUrl = false, id, offers }: ShopGridProps) {
   const [kind, setKind] = useState<ProductKind | 'all'>(isKind(initialKind) ? initialKind : 'all');
   const [sort, setSort] = useState<Sort>('featured');
 
@@ -87,6 +91,8 @@ export function ShopGrid({ products, title = 'Shop all', initialKind, searchQuer
           <ChevronDownIcon aria-hidden="true" height={16} width={16} />
         </label>
       </div>
+
+      {offers?.length ? <div className={styles.offers}><OfferLines offers={offers} /></div> : null}
 
       {kinds.length > 1 ? (
         <div aria-label="Filter by type" className={styles.chips} role="group">

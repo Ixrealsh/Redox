@@ -76,6 +76,7 @@ const mocks = {
   }});`),
   '@/lib/payment-service': mockModule('export const notifyOrderOnce = async () => { s.sms++; return true; }; export const settleOrderPayment = async (order) => { s.settlements++; return { order, message: "Payment verification pending" }; };'),
   '@/lib/delivery-settings-db': mockModule('export const getDeliverySettings = async () => s.settings;'),
+  '@/lib/discounts-db': mockModule('export const offerById = async () => ({ error: "No discounts here." });'),
   '@/lib/relay-dispatch': mockModule('export const queueRelayDispatch = (order) => s.queued.push(order);'),
   '@/lib/relay': mockModule(`
     export const isRelayConfigured = () => true;

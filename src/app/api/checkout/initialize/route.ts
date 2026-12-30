@@ -4,6 +4,8 @@ import { createDbOrderWithStock, findDbOrderByClientRequestId } from '@/lib/cata
 import { isDbConfigured } from '@/lib/db';
 import { deliveryFeeChanged, quoteDeliveryForCheckout } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
+import { findOffer } from '@/lib/discounts-db';
+import { billWith } from '@/lib/discounts';
 import { priceOrderDraft } from '@/lib/order-pricing';
 import { checkoutInitSchema, toRequestedLines } from '@/lib/order-schema';
 import {
@@ -29,6 +31,7 @@ function checkoutResponse(order: Order, reference: string, publicKey: string, re
     amount: Math.round(order.price * 100),
     subtotal: order.subtotal,
     serviceCharge: order.serviceCharge,
+    discount: order.discount,
     total: order.price,
     totalQuantity: order.totalQuantity,
     items: order.items,
@@ -116,7 +119,18 @@ export async function POST(request: Request) {
         deliveryFee: delivery.fee
       }, { status: 409 });
     }
-    const grandTotal = Math.round((draft.grandTotal + delivery.fee) * 100) / 100;
+    // The best discount for this basket, this phone number and this delivery.
+    const look = () => findOffer(draft.offerLines, { phone: input.customerPhone, code: input.discountCode, fee: delivery.fee });
+    const offered = await look();
+    const { offer } = offered;
+    // Never another price than the one on the screen: it goes back with the new one, and they decide.
+    const discountChanged = (now: typeof offered) => NextResponse.json({
+      error: 'Your discount just changed. Check the new total, then tap Pay again.',
+      code: 'discount_changed',
+      offered: now
+    }, { status: 409 });
+    if (input.expectedDiscount !== undefined && Math.round(input.expectedDiscount * 100) !== Math.round((offer?.off ?? 0) * 100)) return discountChanged(offered);
+    const { serviceCharge, discount, total: grandTotal } = billWith(draft.subtotal, delivery.fee, offer);
 
     // 2. Reserve stock and persist the unpaid order in one database transaction.
     const primary = draft.items[0];
@@ -133,7 +147,9 @@ export async function POST(request: Request) {
         items: draft.items,
         totalQuantity: draft.totalQuantity,
         subtotal: draft.subtotal,
-        serviceCharge: draft.serviceCharge,
+        serviceCharge,
+        discount,
+        offer: offer ? { id: offer.id, name: offer.name, code: offer.code ?? undefined } : undefined,
         deliveryMethod: delivery.method,
         deliveryFee: delivery.fee,
         relay: delivery.relay,
@@ -160,6 +176,7 @@ export async function POST(request: Request) {
           return checkoutResponse(existing, existing.paymentReference || existing.momoNumber || '', publicKey, request);
         }
       }
+      if (error?.code === 'RD001') return discountChanged(await look());
       if (error?.code === 'P0001') {
         return NextResponse.json({ error: error.message || 'Requested stock is unavailable.' }, { status: 400 });
       }

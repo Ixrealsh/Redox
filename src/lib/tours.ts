@@ -44,6 +44,7 @@ const tours = {
     path: '/admin/orders/:id', auto: true,
     stops: [
       { at: 'next', title: 'Move it from here', text: 'Pick any step in the list, or press the button for the next one.' },
+      { at: 'edit-order', title: 'Something wrong in it?', text: 'Change the pieces, the customer, a charge or the discount. It works after it is delivered too.' },
       { at: 'reprint', title: 'Print it again', text: 'As many times as you need. Nothing else changes.' },
       { at: 'payment', title: 'The money', text: 'If it is paid, how, and who confirmed it.' },
       { at: 'history', title: 'Who did what', text: 'Every step is written down with a name and a time.' }
@@ -107,6 +108,25 @@ const tours = {
     stops: [
       { at: 'delivery-tabs', title: 'One tab for each way', text: 'Places and prices, store pickup, riders, and what checkout offers.' },
       { at: 'delivery-tool', title: 'It counts at once', text: 'What you change here, customers see right away.' }
+    ]
+  },
+  discounts: {
+    path: '/admin/discounts', auto: true,
+    stops: [
+      { at: 'discount-ideas', title: 'Start from an idea', text: 'Each one is filled in for you, with amounts that fit your own orders.' },
+      { at: 'discount-new', title: 'Make one here', text: 'Pick an idea, change what you like, and start it.' },
+      { at: 'discount-row', title: 'Tap to change it', text: 'You also see how often it was used.' },
+      { at: 'discount-share', title: 'Tell people', text: 'It writes the message. Send it on WhatsApp, or as a text.' },
+      { at: 'discount-switch', title: 'Stop it any time', text: 'Off counts at once. You can switch it on again.' }
+    ]
+  },
+  discount: {
+    path: '/admin/discounts/new', auto: true,
+    stops: [
+      { at: 'discount-kind', title: 'What they get', text: 'Percent, cedis, free pieces or free delivery.' },
+      { at: 'discount-need', title: 'What they must buy', text: 'Ask for a little more than people usually spend, and orders get bigger.' },
+      { at: 'discount-limits', title: 'Keep it safe', text: 'Give it an end, or a number of orders, so it can’t cost more than you want.' },
+      { at: 'discount-check', title: 'See it before it starts', text: 'What customers read, and what it would have cost on your own past orders.' }
     ]
   },
   texts: {

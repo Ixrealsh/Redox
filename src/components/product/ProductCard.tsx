@@ -17,6 +17,8 @@ import {
 } from '@/lib/product-display';
 import { rememberProduct } from '@/lib/product-preview';
 import { getWholesaleRule } from '@/lib/wholesale';
+import { useShopOffers } from '@/lib/use-offers';
+import { offerIsOn } from '@/components/commerce/OfferLines';
 import { useWishlistStore } from '@/store/wishlist.store';
 import type { Product } from '@/types/product';
 import styles from './ProductCard.module.css';
@@ -41,6 +43,9 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
   const isWishlisted = useWishlistStore((state) => state.isWishlisted(product.id));
   const stock = useMemo(() => getProductStockSummary(product), [product]);
   const bulkRule = useMemo(() => getWholesaleRule(product), [product]);
+  // One for the whole shop is said once, at the top. Only a chosen product gets a label.
+  const { offers } = useShopOffers();
+  const offer = offers.find((candidate) => candidate.on !== 'all' && offerIsOn(candidate, product));
   const previewable = useMemo(() => colorsWithPhotos(product), [product]);
   const [preview, setPreview] = useState<string | null>(null);
   const [pinned, setPinned] = useState(false);
@@ -159,6 +164,7 @@ export function ProductCard({ product, priority = false }: ProductCardProps) {
             </div>
           ) : null}
 
+          {offer && !stock.isSoldOut ? <span className={styles.bulk} title={offer.words}>{offer.label}</span> : null}
           {bulkRule && !stock.isSoldOut ? (
             <span className={styles.bulk} title={`${bulkRule.minQuantity} or more: ${formatCurrency(bulkRule.unitPrice)} each`}>
               {bulkRule.minQuantity}+ for {formatCurrency(bulkRule.unitPrice)}

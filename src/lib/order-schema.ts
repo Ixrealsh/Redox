@@ -86,6 +86,9 @@ function requireBasket(data: any, ctx: z.RefinementCtx) {
 export const checkoutInitSchema = customerSchema.extend({
   ...basketShape,
   expectedDeliveryFee: z.number().finite().min(0).max(10000).optional(),
+  /** What the customer typed, and the discount on their screen. The server works out its own. */
+  discountCode: z.string().trim().max(40).optional(),
+  expectedDiscount: z.number().finite().min(0).max(1_000_000).optional(),
   clientRequestId: z.string().trim().min(8).max(80).optional()
 }).superRefine(requireBasket);
 
@@ -139,6 +142,8 @@ const adminOrderBaseSchema = z.object({
 
   discountType: z.enum(['amount', 'percent']).optional(),
   discountValue: z.number().nonnegative().max(1_000_000).optional(),
+  /** A discount from the admin (lib/discounts.ts), instead of one typed in by hand. */
+  offerId: z.number().int().positive().optional(),
 
   /** Sells a variant the catalogue believes is sold out. */
   allowOutOfStock: z.boolean().optional(),

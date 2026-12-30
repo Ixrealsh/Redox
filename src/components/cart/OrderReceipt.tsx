@@ -58,6 +58,7 @@ export function OrderReceipt({ receipt, onDone }: { receipt: CustomerReceipt; on
             {receipt.deliveryMethod !== 'none' && (
               <div><dt>{delivery.label}</dt><dd>{receipt.deliveryFee > 0 ? formatCurrency(receipt.deliveryFee) : 'Free'}</dd></div>
             )}
+            {receipt.discount > 0 && <div className={styles.offRow}><dt>{receipt.discountName || 'Discount'}</dt><dd>−{formatCurrency(Number(receipt.discount))}</dd></div>}
             <div className={styles.totalRow}><dt>Total paid</dt><dd>{formatCurrency(Number(receipt.price) || 0)}</dd></div>
           </dl>
         </div>

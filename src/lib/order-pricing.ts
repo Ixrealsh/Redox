@@ -6,7 +6,10 @@ import {
 } from '@/lib/catalog-db';
 import { getVariantStockLimit, isProductVisible, isVariantInStock } from '@/lib/inventory';
 import { calcOrderTotal, calcServiceCharge } from '@/lib/format';
-import { effectiveUnitPrice, quantityByProduct } from '@/lib/wholesale';
+import { editedUnitPrice, type Sold } from '@/lib/order-edit';
+import { quantityByProduct } from '@/lib/wholesale';
+import type { OfferLine } from '@/lib/discounts';
+import { productKind } from '@/lib/product-display';
 import type { Order, OrderItem, Product } from '@/types/product';
 
 /**
@@ -32,6 +35,8 @@ export interface PricedOrderDraft {
   serviceCharge: number;
   grandTotal: number;
   totalQuantity: number;
+  /** The same lines, with what a discount needs to know about them. */
+  offerLines: OfferLine[];
   /** Comma-joined summaries retained for legacy columns, SMS and track-order. */
   summaryColor: string;
   summarySize: string;
@@ -54,6 +59,8 @@ export interface PricingOptions {
    * the public can see it has no bearing on a sale made in person.
    */
   allowOutOfStock?: boolean;
+  /** Changing a saved order: what its pieces were sold at (lib/order-edit.ts). */
+  sold?: Sold;
 }
 
 /** Collapse duplicate variant lines so stock checks see the true total quantity. */
@@ -73,7 +80,7 @@ export function mergeLines(lines: RequestedLine[]): RequestedLine[] {
   return Array.from(merged.values());
 }
 
-function buildOrderItems(lines: RequestedLine[], productsBySlug: Map<string, Product>): OrderItem[] {
+function buildOrderItems(lines: RequestedLine[], productsBySlug: Map<string, Product>, sold?: Sold): OrderItem[] {
   // Bulk pricing is decided per product, across every colour and size of it in
   // the basket — three mediums and two larges are five shirts. The totals are
   // taken before any line is priced, so every line of a qualifying product gets
@@ -86,7 +93,7 @@ function buildOrderItems(lines: RequestedLine[], productsBySlug: Map<string, Pro
       (candidate) => candidate.color === line.color && candidate.size === line.size
     );
 
-    const unitPrice = effectiveUnitPrice(product, totals.get(line.productSlug) || 0);
+    const unitPrice = editedUnitPrice(product, totals.get(line.productSlug) || 0, sold?.get(line.productSlug));
 
     return {
       productId: product.id,
@@ -183,7 +190,7 @@ export async function priceOrderDraft(
     }
   }
 
-  const items = buildOrderItems(canonicalLines, productsBySlug);
+  const items = buildOrderItems(canonicalLines, productsBySlug, options.sold);
   const subtotal = Math.round(items.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100;
   const chargesFee = options.applyServiceCharge !== false;
 
@@ -197,6 +204,10 @@ export async function priceOrderDraft(
       serviceCharge: chargesFee ? calcServiceCharge(subtotal) : 0,
       grandTotal: chargesFee ? calcOrderTotal(subtotal) : subtotal,
       totalQuantity: items.reduce((sum, item) => sum + item.quantity, 0),
+      offerLines: items.map((item) => {
+        const product = productsBySlug.get(item.productSlug)!;
+        return { slug: product.slug, kind: productKind(product), price: product.price, unitPrice: item.unitPrice, quantity: item.quantity };
+      }),
       summaryColor: Array.from(new Set(items.map((item) => item.color))).join(', '),
       summarySize: items
         .map((item) => `${item.color} / ${item.size}${item.quantity > 1 ? ` (x${item.quantity})` : ''}`)

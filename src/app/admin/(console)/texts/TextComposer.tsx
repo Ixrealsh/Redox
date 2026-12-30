@@ -17,7 +17,7 @@ type Counts = { sent: number; failed: number; waiting: number };
 const newId = () => (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `sms-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 const people = (count: number) => `${count.toLocaleString('en-GH')} ${count === 1 ? 'person' : 'people'}`;
 
-export function TextComposer({ groups, batches, campaigns, left, problem, importing: first }: { groups: { id: BroadcastAudience; label: string; hint: string; count: number }[]; batches: SavedBatch[]; campaigns: SmsCampaign[]; left: number | null; problem: string | null; /** Opens with the pop-up for a file. */ importing: boolean }) {
+export function TextComposer({ groups, batches, campaigns, left, problem, importing: first, say }: { groups: { id: BroadcastAudience; label: string; hint: string; count: number }[]; batches: SavedBatch[]; campaigns: SmsCampaign[]; left: number | null; problem: string | null; /** Opens with the pop-up for a file. */ importing: boolean; /** Words written somewhere else, like a discount. */ say: string }) {
   const router = useRouter();
   const { ask, sheet } = useAsk();
   const [to, setTo] = useState<BroadcastAudience>('paid');
@@ -33,7 +33,7 @@ export function TextComposer({ groups, batches, campaigns, left, problem, import
     if (!open && first) router.replace('/admin/texts', { scroll: false });
   };
   const [numbers, setNumbers] = useState('');
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState(say);
   const [going, setGoing] = useState<({ total: number } & Counts) | null>(null);
   const stopped = useRef(false);
 

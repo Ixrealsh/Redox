@@ -371,6 +371,8 @@ export interface OrderMetadataInput {
   serviceCharge: number;
   deliveryMethod?: DeliveryMethod;
   deliveryFee?: number;
+  discount?: number;
+  discountName?: string;
   grandTotal: number;
   siteUrl?: string;
 }
@@ -416,6 +418,7 @@ export function buildOrderMetadata(input: OrderMetadataInput): Record<string, an
     { display_name: 'Service Fee (2%)', variable_name: 'service_charge', value: ghs(input.serviceCharge) },
     { display_name: 'Delivery', variable_name: 'delivery_method', value: input.deliveryMethod === 'urgent' ? 'Urgent Delivery to Station' : input.deliveryMethod === 'standard' ? 'Free Delivery to Station (Mon/Wed/Fri)' : input.deliveryMethod === 'station' ? 'Station delivery (GH₵10 only)' : input.deliveryMethod === 'location' ? `Delivery to ${clip(input.shippingCity, 120)}` : input.deliveryMethod === 'store-pickup' ? 'Pick up at our store (free)' : 'Local' },
     { display_name: 'Delivery Fee', variable_name: 'delivery_fee', value: ghs(input.deliveryFee || 0) },
+    ...(input.discount ? [{ display_name: 'Discount', variable_name: 'discount', value: `-${ghs(input.discount)}${input.discountName ? ` (${clip(input.discountName, 60)})` : ''}` }] : []),
     { display_name: 'Order Total', variable_name: 'order_total', value: ghs(input.grandTotal) },
     { display_name: 'Track Order', variable_name: 'track_url', value: clip(trackUrl) }
   ];
@@ -467,6 +470,8 @@ export function buildOrderMetadataFromOrder(order: Order, siteUrl?: string): Rec
     serviceCharge: order.serviceCharge,
     deliveryMethod: order.deliveryMethod,
     deliveryFee: order.deliveryFee,
+    discount: order.discount,
+    discountName: order.offer?.name,
     grandTotal: order.price,
     siteUrl
   });

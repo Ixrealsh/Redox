@@ -1,4 +1,5 @@
 import { loadPaystackScript } from '@/lib/paystack';
+import type { OfferAnswer } from '@/lib/discounts';
 import type { RelayLandmark } from '@/lib/relay-shared';
 import type { OrderItem } from '@/types/product';
 
@@ -44,12 +45,15 @@ export class CheckoutError extends Error {
   code?: string;
   /** The real delivery fee, when the one on screen was out of date. */
   deliveryFee?: number;
+  /** The discount this order really gets, when the one on screen was out of date. */
+  offered?: OfferAnswer;
 
-  constructor(message: string, code?: string, deliveryFee?: number) {
+  constructor(message: string, code?: string, deliveryFee?: number, offered?: OfferAnswer) {
     super(message);
     this.name = 'CheckoutError';
     this.code = code;
     this.deliveryFee = deliveryFee;
+    this.offered = offered;
   }
 }
 
@@ -170,9 +174,11 @@ export function claimPendingCheckoutRecovery(): PendingCheckout | null {
 /** Records the order server-side and returns everything Paystack needs. */
 export async function startCheckout(
   customer: CheckoutCustomer,
-  lines: CheckoutLine[]
+  lines: CheckoutLine[],
+  /** The code they typed, and the discount they see. */
+  discount: { code?: string; expected: number }
 ): Promise<CheckoutSession> {
-  const signature = JSON.stringify({ customer, lines });
+  const signature = JSON.stringify({ customer, lines, discount });
   let clientRequestId = crypto.randomUUID();
   try {
     const previous = JSON.parse(sessionStorage.getItem(ATTEMPT_KEY) || 'null');
@@ -202,6 +208,8 @@ export async function startCheckout(
       relayLandmark: customer.relayLandmark,
       relayPoint: customer.relayPoint,
       expectedDeliveryFee: customer.expectedDeliveryFee,
+      discountCode: discount.code || undefined,
+      expectedDiscount: discount.expected,
       items: lines,
       clientRequestId
     })
@@ -213,7 +221,8 @@ export async function startCheckout(
     throw new CheckoutError(
       data?.error || 'We could not start your checkout. Please try again.',
       typeof data?.code === 'string' ? data.code : undefined,
-      typeof data?.deliveryFee === 'number' ? data.deliveryFee : undefined
+      typeof data?.deliveryFee === 'number' ? data.deliveryFee : undefined,
+      data?.offered
     );
   }
 

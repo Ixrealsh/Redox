@@ -27,6 +27,8 @@ const JOBS: Job[] = [
   { label: 'Delivery prices', href: '/admin/delivery', words: 'places town fee pickup relay rider', needs: ['delivery'] },
   { label: 'Text customers', href: '/admin/texts', words: 'sms message send everyone', needs: ['texts'] },
   { label: 'Import phone numbers', href: '/admin/texts?import=1', words: 'contacts file excel csv upload save sms', needs: ['texts'] },
+  { label: 'Make a discount', href: '/admin/discounts/new', words: 'promo code sale offer percent off free delivery buy get coupon new', needs: ['discounts'] },
+  { label: 'Discounts', href: '/admin/discounts', words: 'promo code sale offer running stop switch', needs: ['discounts'], page: true },
   { label: 'Homepage picture', href: '/admin/homepage', words: 'banner photo hero site', needs: ['shop_look'] },
   { label: 'Which products show first', href: '/admin/homepage?tab=order', words: 'arrange sort move shop', needs: ['shop_look'] },
   { label: 'Report', href: '/admin/report', words: 'money sales worker best figures', needs: ['figures'] },

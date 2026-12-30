@@ -60,6 +60,11 @@ const ACTIONS: Record<string, string> = {
   numbers_saved: 'Saved phone numbers',
   numbers_removed: 'Removed phone numbers',
   delivery_changed: 'Changed delivery',
+  discount_added: 'Set up a discount',
+  discount_edited: 'Changed a discount',
+  discount_on: 'Switched a discount on',
+  discount_off: 'Switched a discount off',
+  discount_removed: 'Removed a discount',
   settings_changed: 'Changed the settings',
   bot_changed: 'Changed the WhatsApp bot',
   chat_answered: 'Answered a chat',
@@ -73,6 +78,7 @@ const FIELDS: Record<string, string> = {
   variants: 'Stock', wholesale: 'Bulk price', material: 'Material', fit: 'Fit', details: 'Details', care: 'Care', story: 'Story', slug: 'Link', colorHex: 'Colours',
   status: 'Step', items: 'Items', total: 'Total', customerName: 'Customer', customerPhone: 'Phone', customerEmail: 'Email', shippingAddress: 'Address', shippingCity: 'Area',
   amount: 'Amount', note: 'Note', message: 'Message', people: 'People', reason: 'Why', method: 'Paid with', job: 'Job', can: 'Can do', count: 'How many',
+  deal: 'What it does', code: 'Code', starts: 'Starts', ends: 'Ends', limit: 'Can be used', who: 'For',
   smsMaster: 'All texts', smsConfirmed: 'Text: order confirmed', smsSent: 'Text: order sent', smsTeam: 'Text the team about paid orders', smsDailyLimit: 'Most texts in a day',
   alertPaid: 'Alert: paid order', alertApprove: 'Alert: product to approve', alertTeam: 'Alert: team'
 };

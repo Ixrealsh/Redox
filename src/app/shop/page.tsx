@@ -1,5 +1,6 @@
 import { ShopGrid } from '@/components/commerce/ShopGrid';
 import { getVisibleDbProducts } from '@/lib/catalog-db';
+import { shopOffers } from '@/lib/discounts-db';
 import { buildMetadata } from '@/lib/metadata';
 import styles from '../pages.module.css';
 
@@ -16,11 +17,12 @@ interface ShopPageProps {
 }
 
 export default async function ShopPage({ searchParams }: ShopPageProps) {
-  const [{ kind }, products] = await Promise.all([searchParams, getVisibleDbProducts()]);
+  // Without the discounts the shop still opens.
+  const [{ kind }, products, { offers }] = await Promise.all([searchParams, getVisibleDbProducts(), shopOffers().catch(() => ({ offers: [] }))]);
 
   return (
     <div className={styles.storePage}>
-      <ShopGrid initialKind={kind} products={products} syncUrl title="Shop" />
+      <ShopGrid initialKind={kind} offers={offers} products={products} syncUrl title="Shop" />
     </div>
   );
 }

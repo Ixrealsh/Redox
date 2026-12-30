@@ -871,6 +871,83 @@ async function applyOrdersSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS auto_delivered_at TIMESTAMP WITH TIME ZONE
       `;
 
+      // Discounts (lib/discounts.ts), and which one an order got. The amount is
+      // already in `discount`; the name stays on the order when the discount is gone.
+      await sql`
+        CREATE TABLE IF NOT EXISTS discounts (
+          id SERIAL PRIMARY KEY,
+          name TEXT NOT NULL,
+          code TEXT,
+          rule JSONB NOT NULL,
+          is_on BOOLEAN NOT NULL DEFAULT TRUE,
+          starts_at TIMESTAMPTZ,
+          ends_at TIMESTAMPTZ,
+          max_uses INTEGER,
+          once BOOLEAN NOT NULL DEFAULT FALSE,
+          new_only BOOLEAN NOT NULL DEFAULT FALSE,
+          created_by_name TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          removed_at TIMESTAMPTZ
+        )
+      `;
+      await sql`CREATE UNIQUE INDEX IF NOT EXISTS discounts_code_uidx ON discounts (code) WHERE code IS NOT NULL AND removed_at IS NULL`;
+      await sql`
+        ALTER TABLE orders
+          ADD COLUMN IF NOT EXISTS discount_id INTEGER,
+          ADD COLUMN IF NOT EXISTS discount_name TEXT,
+          ADD COLUMN IF NOT EXISTS discount_code TEXT
+      `;
+      await sql`CREATE INDEX IF NOT EXISTS orders_discount_idx ON orders (discount_id) WHERE discount_id IS NOT NULL`;
+
+      // How often a discount was used. Someone at the payment screen holds their
+      // place for an hour, except against themselves: they may close it and try again.
+      await sql`
+        CREATE OR REPLACE FUNCTION discount_uses(p_id INTEGER, p_phone TEXT DEFAULT '')
+        RETURNS INTEGER LANGUAGE sql STABLE AS $fn$
+          SELECT COUNT(*)::INTEGER FROM orders
+          WHERE discount_id = p_id AND status <> 'Cancelled' AND (
+            payment_status = 'paid'
+            OR (payment_status = 'unpaid' AND source = 'admin')
+            OR (payment_status = 'unpaid' AND status = 'Awaiting Payment' AND created_at > NOW() - INTERVAL '1 hour'
+              AND (p_phone = '' OR RIGHT(regexp_replace(customer_phone, '[^0-9]', '', 'g'), 9) <> p_phone))
+          )
+        $fn$
+      `;
+      // What one phone number (its last nine digits) already did: bought before, and used this discount.
+      await sql`
+        CREATE OR REPLACE FUNCTION discount_history(p_id INTEGER, p_phone TEXT)
+        RETURNS TABLE (bought BOOLEAN, used BOOLEAN) LANGUAGE sql STABLE AS $fn$
+          SELECT COALESCE(BOOL_OR(payment_status = 'paid'), FALSE), COALESCE(BOOL_OR(discount_id = p_id), FALSE) FROM orders
+          WHERE p_phone <> '' AND RIGHT(regexp_replace(customer_phone, '[^0-9]', '', 'g'), 9) = p_phone AND status <> 'Cancelled'
+            AND (payment_status = 'paid' OR (payment_status = 'unpaid' AND source = 'admin'))
+        $fn$
+      `;
+      // The last check, in the same transaction as the order. The row lock lets
+      // one customer through at a time, so the last use is never given twice.
+      await sql`
+        CREATE OR REPLACE FUNCTION claim_discount(p_id INTEGER, p_phone TEXT)
+        RETURNS VOID LANGUAGE plpgsql AS $fn$
+        DECLARE
+          offer RECORD;
+          past RECORD;
+        BEGIN
+          SELECT * INTO offer FROM discounts WHERE id = p_id FOR UPDATE;
+          IF NOT FOUND OR offer.removed_at IS NOT NULL OR NOT offer.is_on
+            OR offer.starts_at > NOW() OR offer.ends_at <= NOW()
+            OR discount_uses(p_id, p_phone) >= offer.max_uses THEN
+            RAISE EXCEPTION 'That discount has just ended.' USING ERRCODE = 'RD001';
+          END IF;
+          IF offer.once OR offer.new_only THEN
+            SELECT * INTO past FROM discount_history(p_id, p_phone);
+            IF p_phone = '' OR (offer.once AND past.used) OR (offer.new_only AND past.bought) THEN
+              RAISE EXCEPTION 'That discount was already used with this phone number.' USING ERRCODE = 'RD001';
+            END IF;
+          END IF;
+        END;
+        $fn$
+      `;
+
       // Orders already in fulfilment when this shipped have no clock. When they
       // went in is unknown, so their 24 hours start now: nothing is marked
       // delivered early. Also catches any row an older build moved into
@@ -1238,6 +1315,8 @@ async function applyOrdersSchema(): Promise<void> {
           new_quantity INTEGER;
           delta INTEGER;
           remaining INTEGER;
+          holds BOOLEAN;
+          takes BOOLEAN;
         BEGIN
           SELECT * INTO order_row FROM orders WHERE id = p_id FOR UPDATE;
           IF NOT FOUND OR order_row.source <> 'admin' THEN
@@ -1246,6 +1325,9 @@ async function applyOrdersSchema(): Promise<void> {
           IF order_row.payment_status NOT IN ('paid', 'unpaid') THEN
             RAISE EXCEPTION 'This payment state cannot be edited.' USING ERRCODE = 'P0001';
           END IF;
+          holds := COALESCE(order_row.stock_reserved AND NOT order_row.stock_released, FALSE);
+          -- A cancelled order whose pieces went back on the shelf takes none out again.
+          takes := order_row.payment_status = 'paid' AND (order_row.status <> 'Cancelled' OR holds);
 
           FOR item IN
             SELECT slug FROM (
@@ -1256,7 +1338,8 @@ async function applyOrdersSchema(): Promise<void> {
           LOOP
             SELECT * INTO product_row FROM products WHERE slug = item.slug FOR UPDATE;
             IF NOT FOUND THEN
-              RAISE EXCEPTION 'A product in this order no longer exists.' USING ERRCODE = 'P0001';
+              -- Taken out of the shop since: there is no count left to keep.
+              CONTINUE;
             END IF;
             updated_variants := '[]'::jsonb;
             FOR variant IN SELECT value FROM jsonb_array_elements(product_row.variants)
@@ -1267,8 +1350,7 @@ async function applyOrdersSchema(): Promise<void> {
               SELECT COALESCE(SUM(x.quantity), 0)::INTEGER INTO new_quantity
               FROM jsonb_to_recordset(p_order->'items') AS x("productSlug" TEXT, color TEXT, size TEXT, quantity INTEGER)
               WHERE x."productSlug" = item.slug AND x.color = variant->>'color' AND x.size = variant->>'size';
-              delta := CASE WHEN order_row.payment_status = 'paid' THEN new_quantity ELSE 0 END
-                - CASE WHEN order_row.stock_reserved AND NOT order_row.stock_released THEN old_quantity ELSE 0 END;
+              delta := CASE WHEN takes THEN new_quantity ELSE 0 END - CASE WHEN holds THEN old_quantity ELSE 0 END;
               IF delta <> 0 AND jsonb_typeof(variant->'inventory') = 'number' THEN
                 remaining := (variant->>'inventory')::INTEGER - delta;
                 IF remaining < 0 AND NOT p_allow_shortfall THEN
@@ -1300,7 +1382,8 @@ async function applyOrdersSchema(): Promise<void> {
             payment_note = p_order->>'paymentNote',
             sms_sent = CASE WHEN customer_phone = p_order->>'customerPhone' THEN sms_sent ELSE FALSE END,
             sms_deferred = CASE WHEN customer_phone = p_order->>'customerPhone' THEN sms_deferred ELSE TRUE END,
-            stock_reserved = payment_status = 'paid', stock_released = FALSE
+            stock_reserved = CASE WHEN status = 'Cancelled' AND NOT holds THEN stock_reserved ELSE payment_status = 'paid' END,
+            stock_released = CASE WHEN status = 'Cancelled' AND NOT holds THEN stock_released ELSE FALSE END
           WHERE id = p_id RETURNING *;
         END;
         $fn$;
@@ -1512,6 +1595,7 @@ export function mapOrderRow(row: any): Order {
     relay: parseRelayInfo(row.relay),
     extras: parseOrderExtras(row.extras),
     discount: row.discount != null ? Number(row.discount) : 0,
+    offer: row.discount_id != null ? { id: Number(row.discount_id), name: row.discount_name || 'Discount', code: row.discount_code || undefined } : undefined,
     price,
     customerName: row.customer_name,
     customerPhone: row.customer_phone,
@@ -1850,6 +1934,26 @@ export async function createDbOrderWithStock(
       ${allowShortfall}
     )
   `;
+  // The discount is claimed in the same transaction: if it just ended, there is no order either.
+  if (order.offer) {
+    const phone = order.customerPhone.replace(/\D/g, '').slice(-9);
+    const [, , , saved] = await (sql as any).transaction([
+      create,
+      sql`SELECT claim_discount(${order.offer.id}, ${phone})`,
+      sql`
+        UPDATE orders SET discount_id = ${order.offer.id}, discount_name = ${order.offer.name}, discount_code = ${order.offer.code ?? null}
+        WHERE client_request_id = ${order.clientRequestId ?? null} OR (${order.clientRequestId ?? null}::TEXT IS NULL AND payment_reference = ${order.paymentReference ?? null})
+      `,
+      sql`
+        UPDATE orders SET created_by_id = ${by?.id ?? null}, created_by_name = ${by?.name ?? null},
+          paid_by_id = CASE WHEN payment_status = 'paid' THEN ${by?.id ?? null} END, paid_by_name = CASE WHEN payment_status = 'paid' THEN ${by?.name ?? null} END
+        WHERE client_request_id = ${order.clientRequestId ?? null} OR (${order.clientRequestId ?? null}::TEXT IS NULL AND payment_reference = ${order.paymentReference ?? null})
+        RETURNING *
+      `
+    ]);
+    if (!saved?.[0]) throw new Error('The order could not be saved. Please try again.');
+    return mapOrderRow(saved[0]);
+  }
   // Saved together with the order, so an order never exists without its maker's name.
   const rows = by && order.clientRequestId
     ? (await (sql as any).transaction([

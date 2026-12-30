@@ -20,6 +20,7 @@ import { sql } from '@/lib/db';
 import { isPhonePayment } from '@/lib/in-person-payment';
 import { clearUnconfirmedOrders, describeCleanup } from '@/lib/order-cleanup';
 import { parseCleanupCriteria, SINGLE_ORDER_CRITERIA } from '@/lib/order-cleanup-rules';
+import { samePieces, soldAt, whyNotEditable } from '@/lib/order-edit';
 import { priceOrderDraft } from '@/lib/order-pricing';
 import { orderLabel } from '@/lib/order-reference';
 import { adminOrderEditSchema, resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
@@ -79,16 +80,22 @@ async function mayEdit(staff: Staff, orderId: number): Promise<boolean> {
 }
 
 async function editInPerson(staff: Staff, order: Order, body: any) {
-  if (order.source !== 'admin') return no('Only sales recorded by the team can be changed like this.', 400);
+  const why = whyNotEditable(order);
+  if (why) return no(why, 409);
   if (!(await mayEdit(staff, order.id))) return no('Only the person who recorded this sale, or someone who confirms payments, can change it.', 403);
-  const parsed = adminOrderEditSchema.safeParse(body);
+  // A number that was already on the order is not questioned again.
+  const samePhone = String(body?.customerPhone ?? '').trim() === order.customerPhone;
+  const parsed = adminOrderEditSchema.safeParse(samePhone ? { ...body, customerPhone: '' } : body);
   if (!parsed.success) return no(parsed.error.issues[0]?.message ?? 'Check the order.', 400);
-  const input = parsed.data;
-  // Pieces already sold on this order may have brought the count to zero. The
-  // database checks only the extra ones needed.
-  const pricing = await priceOrderDraft(input.items, { applyServiceCharge: false, allowOutOfStock: true });
-  if (!pricing.ok) return no(pricing.error, pricing.status);
-  const { draft } = pricing;
+  const input = { ...parsed.data, ...(samePhone ? { customerPhone: order.customerPhone } : {}) };
+  // The same pieces: they stay exactly as sold, even when the product has since changed or gone.
+  const pricing = samePieces(input.items, order.items) ? null : await priceOrderDraft(input.items, {
+    // Pieces already sold on this order may have brought the count to zero. The
+    // database checks only the extra ones needed.
+    applyServiceCharge: false, allowOutOfStock: true, sold: soldAt(order.items)
+  });
+  if (pricing && !pricing.ok) return no(pricing.error, pricing.status);
+  const draft = pricing?.draft ?? { items: order.items, subtotal: Math.round(order.items.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100, summaryColor: order.selectedColor, summarySize: order.selectedSize, totalQuantity: order.totalQuantity };
   const extras = (input.extras || []).map((extra) => ({ label: extra.label.trim(), amount: Math.round(extra.amount * 100) / 100 }));
   const bill = Math.round((draft.subtotal + sumOrderExtras(extras) + (order.deliveryFee || 0)) * 100) / 100;
   const discount = resolveDiscount(bill, input.discountType, input.discountValue);
@@ -103,6 +110,8 @@ async function editInPerson(staff: Staff, order: Order, body: any) {
     customerName: input.customerName || 'Walk-in customer', customerPhone: input.customerPhone, customerEmail: input.customerEmail,
     shippingAddress: input.shippingAddress, shippingCity: input.shippingCity, paymentNote: input.note
   }, input.allowOutOfStock === true);
+  // Taken off by hand, so it is free for somebody else again.
+  if (order.offer && !discount) await sql`UPDATE orders SET discount_id = NULL, discount_name = NULL, discount_code = NULL WHERE id = ${order.id}`;
   const shape = (o: Order) => ({
     items: o.items.map((item) => `${item.quantity} × ${item.productName.trim()} ${item.color} ${item.size}`), total: o.price, customerName: o.customerName,
     customerPhone: o.customerPhone, customerEmail: o.customerEmail, shippingAddress: o.shippingAddress, shippingCity: o.shippingCity, note: o.paymentNote ?? ''

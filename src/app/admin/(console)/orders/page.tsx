@@ -23,7 +23,7 @@ export default async function OrdersPage({ searchParams }: PageProps<'/admin/ord
   const [staff, raw] = await Promise.all([staffPage('/admin/orders', 'orders_view'), searchParams]);
   const params = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, Array.isArray(value) ? value[0] : value])) as Record<string, string | undefined>;
   const [list, people, settings] = await Promise.all([listOrders({ ...params, page: Number(params.page) || 1 }), listTeamNames(), getShopSettings()]);
-  const may = { pack: packs(staff), print: printsSlips(staff), remove: can(staff, 'orders_remove') };
+  const may = { pack: packs(staff), print: printsSlips(staff), remove: can(staff, 'orders_remove'), edit: can(staff, 'orders_money') || can(staff, 'orders_sell') ? { all: can(staff, 'orders_money'), by: staff.id } : null };
   const texts = smsAllowed(settings, 'sent');
   // A text that is switched off in Settings is not missing.
   const rows = list.rows.map((row) => (row.textMissing && !smsAllowed(settings, row.textMissing) ? { ...row, textMissing: null } : row));

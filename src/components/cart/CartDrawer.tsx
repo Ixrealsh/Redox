@@ -7,7 +7,9 @@ import { Button } from '@/components/ui/Button';
 import { MinusIcon, PlusIcon, TrashIcon, XIcon } from '@/components/ui/Icons';
 import { LinkButton } from '@/components/ui/LinkButton';
 import { CheckoutFlow } from '@/components/cart/CheckoutFlow';
+import { OfferBox } from '@/components/cart/OfferBox';
 import { OrderReceipt, PendingNotice } from '@/components/cart/OrderReceipt';
+import { billWith } from '@/lib/discounts';
 import { formatCurrency } from '@/lib/format';
 import { displayColorName, displayProductName } from '@/lib/product-display';
 import { getCartTotals, useCartStore } from '@/store/cart.store';
@@ -20,6 +22,7 @@ import {
 } from '@/lib/wholesale';
 import { claimPendingCheckoutRecovery, confirmPayment, forgetPendingCheckout } from '@/lib/checkout-client';
 import type { CustomerReceipt } from '@/lib/order-receipt';
+import { useOffer } from '@/lib/use-offers';
 import styles from './CartDrawer.module.css';
 
 export function CartDrawer() {
@@ -37,7 +40,8 @@ export function CartDrawer() {
   const clearCart = useCartStore((state) => state.clearCart);
   const completeBuyNow = useCartStore((state) => state.completeBuyNow);
 
-  const { subtotal, serviceCharge, orderTotal, wholesaleSaving, quantityByProductSlug } = getCartTotals(items);
+  const setCode = useCartStore((state) => state.setCode);
+  const { subtotal, wholesaleSaving, quantityByProductSlug } = getCartTotals(items);
 
   const [receipt, setReceipt] = useState<CustomerReceipt | null>(null);
   /** Paid, but this browser could not get the confirmation back. The order is safe server-side. */
@@ -47,6 +51,8 @@ export function CartDrawer() {
   const buyingNow = Boolean(buyNowItems?.length);
   const checkoutItems = buyingNow ? buyNowItems! : items;
   const showCheckout = view === 'checkout' && checkoutItems.length > 0;
+  const { ready: _ready, correct: _correct, ...offered } = useOffer(items, { fee: null, active: isOpen && !showCheckout });
+  const { serviceCharge, discount, total } = billWith(subtotal, 0, offered.offer);
 
   /**
    * Products in the bag that have a bulk price the customer has not reached yet,
@@ -71,7 +77,8 @@ export function CartDrawer() {
       .values()
   )
     .sort((a, b) => a.needed - b.needed)
-    .slice(0, 2);
+    // One line for each kind of saving, so it stays a hint.
+    .slice(0, offered.nudge ? 1 : 2);
 
   // A receipt is shown once; closing the drawer puts it away. The pending
   // notice stays so the customer sees it again next time they open the bag.
@@ -145,6 +152,7 @@ export function CartDrawer() {
 
   const handleSuccess = (order: CustomerReceipt) => {
     setPending(null);
+    setCode('');
     setReceipt(order);
     if (buyingNow) completeBuyNow();
     else clearCart();
@@ -316,10 +324,12 @@ export function CartDrawer() {
                     ✓ Wholesale price applied — you&apos;re saving {formatCurrency(wholesaleSaving)}
                   </div>
                 )}
+                <OfferBox {...offered} />
                 <dl className={styles.totals}>
                   <div><dt>Subtotal</dt><dd>{formatCurrency(subtotal)}</dd></div>
+                  {discount > 0 && <div className={styles.offRow}><dt>{offered.offer?.name}</dt><dd>−{formatCurrency(discount)}</dd></div>}
                   <div><dt>Service fee (2%)</dt><dd>{formatCurrency(serviceCharge)}</dd></div>
-                  <div className={styles.totalRow}><dt>Total</dt><dd>{formatCurrency(orderTotal)}</dd></div>
+                  <div className={styles.totalRow}><dt>Total</dt><dd>{formatCurrency(total)}</dd></div>
                 </dl>
                 <Button fullWidth onClick={() => setView('checkout')} size="lg">
                   Proceed to checkout

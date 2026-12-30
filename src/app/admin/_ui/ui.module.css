@@ -104,7 +104,7 @@ button.row { width: 100%; }
 
 /* ── Forms ────────────────────────────────────────── */
 .form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
-.field { display: grid; gap: 6px; min-width: 0; }
+.field { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .label { font-size: 14px; font-weight: 600; }
 .help { color: var(--ink-2); font-size: 13.5px; }
 .wrong { color: var(--bad); font-size: 14px; font-weight: 550; }

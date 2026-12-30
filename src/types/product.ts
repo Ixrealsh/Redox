@@ -162,14 +162,13 @@ export interface Order {
   relay?: RelayOrderInfo;
   /** Non-product charges: printing, customisation, delivery. Empty for web orders. */
   extras: OrderExtra[];
-  /**
-   * Amount taken off the total. Only in-person orders carry one — web checkout
-   * always charges the catalogue price, so this is 0 there.
-   */
+  /** Amount taken off the total: by a discount from the admin, or by hand on an in-person sale. */
   discount: number;
+  /** The discount it came from (lib/discounts.ts). Missing when it was typed in by hand. */
+  offer?: { id: number; name: string; code?: string };
   /**
    * Grand total actually charged.
-   *   web   → subtotal + service charge + delivery fee
+   *   web   → subtotal + service charge + delivery fee − discount
    *   admin → subtotal + extras − discount (no service charge on an in-person sale)
    */
   price: number;

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CopyIcon, WhatsappIcon } from '@/components/ui/Icons';
+import { CopyIcon, PhoneIcon, WhatsappIcon } from '@/components/ui/Icons';
 import { cedis } from '@/lib/activity';
 import type { OrderDeskData } from '@/lib/admin-order-desk';
 import { AUTO_DELIVER_AFTER_HOURS, autoDeliveryDueAt } from '@/lib/auto-delivery';
@@ -15,7 +15,7 @@ import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import type { Order } from '@/types/product';
 import { ActivityList } from '../../../_ui/ActivityList';
 import { call } from '../../../_ui/call';
-import { NoteIcon } from '../../../_ui/icons';
+import { EditIcon, NoteIcon } from '../../../_ui/icons';
 import { Block, cx, Facts, Field, LinkRow, Status, Thumb, ui, when } from '../../../_ui/kit';
 import { StatusPicker, useMove } from '../../../_ui/MoveOrders';
 import { OrderActions } from '../../../_ui/OrderActions';
@@ -40,7 +40,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
   const [busy, setBusy] = useState('');
   const [open, setOpen] = useState<'paid' | 'contact' | 'phone' | 'note' | null>(null);
   const [whole, setWhole] = useState(!inList);
-  const { found, history, may, texts, move, quick } = desk;
+  const { found, history, may, texts, move, quick, fixed } = desk;
   const { order, by, earlier } = found;
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const timer = window.setInterval(() => setNow(new Date()), 60_000); return () => window.clearInterval(timer); }, []);
@@ -107,6 +107,9 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
   const owes = move.owes && ['Processing', 'Shipped', 'Delivered'].includes(order.status) && order.paymentStatus !== 'refunded';
   const checkable = !order.orderNumber && !closed && order.paymentMethod === 'PAYSTACK' && !momo;
 
+  const contact = may.pack && order.source !== 'admin' && !closed && order.status !== 'Shipped' && !found.riderActive;
+  const numbers = order.source === 'admin' && writes;
+
   return (
     <div className={styles.desk}>
       {step && (
@@ -114,6 +117,13 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
           <StatusPicker className={styles.step} may={may} onDone={onChanged} order={move} texts={texts.sent} />
           {!inList && quick && <OrderActions may={{ pack: may.pack, print: writes }} onDone={onChanged} order={quick} texts={texts.sent} />}
         </section>
+      )}
+      {(may.edit || numbers || contact) && (
+        <div className={styles.edits}>
+          {may.edit && <Link className={cx(ui.btn, ui.quiet)} data-tour="edit-order" href={`/admin/orders/new?edit=${order.id}`}><EditIcon />Edit order</Link>}
+          {numbers && <button className={cx(ui.btn, ui.quiet)} onClick={() => setOpen('phone')} type="button"><PhoneIcon size={19} />Edit phone / SMS</button>}
+          {contact && <button className={cx(ui.btn, ui.quiet)} onClick={() => setOpen('contact')} type="button"><EditIcon />Edit customer</button>}
+        </div>
       )}
       {owes && <p className={cx(ui.note, ui.noteBad)}>It is going out, but it is not paid.</p>}
       {(waiting || checkable) && (
@@ -125,7 +135,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
 
       <div className={styles.columns}>
         <div className={styles.column}>
-          <Block title={order.items.length === 1 ? 'What they bought' : `What they bought (${order.totalQuantity} items)`} action={may.edit && !momo && !closed && <Link className={cx(ui.btn, ui.quiet, ui.small)} href={`/admin/orders/new?edit=${order.id}`}>Edit</Link>}>
+          <Block title={order.items.length === 1 ? 'What they bought' : `What they bought (${order.totalQuantity} items)`} hint={fixed}>
             <ul className={ui.rows}>
               {order.items.map((item, index) => (
                 <li className={styles.item} key={index}>
@@ -145,7 +155,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
                 ...order.extras.map((extra): [string, string] => [extra.label, cedis(extra.amount)]),
                 ['Delivery', order.deliveryFee ? cedis(order.deliveryFee) : null],
                 ['Payment fee', order.serviceCharge > 0 ? cedis(order.serviceCharge) : null],
-                ['Discount', order.discount > 0 ? `−${cedis(order.discount)}` : null],
+                [order.offer ? `Discount: ${order.offer.name}` : 'Discount', order.discount > 0 ? `−${cedis(order.discount)}` : null],
                 ['Total', <b key="total" style={{ fontSize: 17 }}>{cedis(order.price)}</b>]
               ]}
             />
@@ -154,7 +164,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
         </div>
 
         <div className={styles.column}>
-          <Block title="Customer" action={may.pack && order.source !== 'admin' && !closed && order.status !== 'Shipped' && !found.riderActive && <button className={cx(ui.btn, ui.quiet, ui.small)} onClick={() => setOpen('contact')} type="button">Edit</button>}>
+          <Block title="Customer">
             <p className={styles.who}><b>{order.customerName || 'Walk-in customer'}</b>{reachable && <span>{order.customerPhone}</span>}</p>
             {reachable && (
               <div className={styles.reach}>
@@ -174,7 +184,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
             />
           </Block>
 
-          <Block title="Texts to the customer" action={order.source === 'admin' && writes && !momo && <button className={cx(ui.btn, ui.quiet, ui.small)} onClick={() => setOpen('phone')} type="button">Edit phone / SMS</button>}>
+          <Block title="Texts to the customer">
             <ul className={ui.rows}>
               <Sms name="Order confirmed" note={confirmedNote} sent={order.smsSent === true}>{confirmable && writes && text({ onClick: () => void act('sms', { action: 'resendSms' }), children: busy === 'sms' ? 'Sending…' : 'Send', small: true })}</Sms>
               <Sms name={pickup ? 'Ready to collect' : 'On its way'} note={sentNote} sent={order.shippedSmsSent === true}>{sendable && may.pack && text({ onClick: () => void act('sms-sent', { action: 'updateStatus', status: 'Shipped' }), children: busy === 'sms-sent' ? 'Sending…' : 'Send', small: true })}</Sms>
@@ -187,6 +197,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
             <Facts
               rows={[
                 ['Paid', order.paymentStatus === 'paid' ? cedis(order.amountPaid ?? order.price) : null],
+                ['Paid too much', order.paymentStatus === 'paid' && (order.amountPaid ?? 0) - order.price >= 0.01 ? <b key="over">{cedis(order.amountPaid! - order.price)}</b> : null],
                 ['Paid with', order.paymentStatus === 'paid' || order.paymentMethod === 'COD' ? paidWith(order) : null],
                 ['When', order.paidAt ? when(order.paidAt, now) : null],
                 ['Confirmed by', order.paymentStatus === 'paid' ? (found.paidBy ?? (order.paymentVerifiedBy === 'admin' ? 'Not recorded' : 'Paystack')) : null],
@@ -226,7 +237,7 @@ export function OrderDesk({ desk, inList = false, step = !inList, onChanged, onG
 
       {open === 'paid' && <PaidSheet onClose={() => setOpen(null)} onSave={(body) => act('paid', { action: 'markPaid', ...body })} order={order} textable={texts.confirmed && reachable && !order.smsSent} />}
       {open === 'contact' && <ContactSheet onClose={() => setOpen(null)} onSave={(contact) => act('contact', { action: 'editContact', ...contact })} order={order} phoneLocked={momo} />}
-      {open === 'phone' && <PhoneSheet onClose={() => setOpen(null)} onSave={(body) => act('phone', { action: 'updateSms', ...body })} order={order} texts={texts.confirmed} />}
+      {open === 'phone' && <PhoneSheet onClose={() => setOpen(null)} onSave={(body) => act('phone', { action: 'updateSms', ...body })} order={order} phoneLocked={momo} texts={texts.confirmed && (!momo || order.paymentStatus === 'paid')} />}
       {open === 'note' && <NoteSheet onClose={() => setOpen(null)} onSave={(note) => act('note', { action: 'note', note })} />}
       {sheet}
       {moves}
@@ -281,7 +292,7 @@ function ContactSheet({ order, phoneLocked, onSave, onClose }: { order: Order; p
 }
 
 /** For sales the team wrote down: put the number right, and send the text if it should go. */
-function PhoneSheet({ order, texts, onSave, onClose }: { order: Order; texts: boolean; onSave: (body: { customerPhone: string; sendSms: boolean }) => Promise<boolean>; onClose: () => void }) {
+function PhoneSheet({ order, phoneLocked, texts, onSave, onClose }: { order: Order; phoneLocked: boolean; texts: boolean; onSave: (body: { customerPhone: string; sendSms: boolean }) => Promise<boolean>; onClose: () => void }) {
   const [phone, setPhone] = useState(order.customerPhone);
   const [send, setSend] = useState(false);
   const good = isValidGhanaPhone(formatGhanaPhone(phone));
@@ -290,10 +301,10 @@ function PhoneSheet({ order, texts, onSave, onClose }: { order: Order; texts: bo
   return (
     <Sheet footer={<button className={cx(ui.btn, ui.main)} disabled={saving || !good || (same && !send)} onClick={save} type="button">{saving ? 'Saving…' : send && texts ? 'Save and send the text' : 'Save the number'}</button>} onClose={onClose} title="Phone and SMS">
       <div className={ui.form}>
-        <Field help="A Ghana number, like 024 123 4567." id="sms-phone" label="Phone" wrong={phone.trim() && !good ? 'That is not a Ghana phone number.' : null}><input className={ui.input} id="sms-phone" inputMode="tel" maxLength={20} onChange={(event) => setPhone(event.target.value)} type="tel" value={phone} /></Field>
+        <Field help={phoneLocked ? 'The MoMo request went to this number, so it stays.' : 'A Ghana number, like 024 123 4567.'} id="sms-phone" label="Phone" wrong={phone.trim() && !good ? 'That is not a Ghana phone number.' : null}><input className={ui.input} disabled={phoneLocked} id="sms-phone" inputMode="tel" maxLength={20} onChange={(event) => setPhone(event.target.value)} type="tel" value={phone} /></Field>
         {texts
           ? <button aria-checked={send} className={ui.switchRow} onClick={() => setSend(!send)} role="switch" type="button"><span className={ui.switchText}><b>Send “Order confirmed” now</b><small>{order.smsSent && same ? 'They already got it once. ' : ''}Costs one or two texts.</small></span><span aria-hidden="true" className={ui.switch} /></button>
-          : <p className={ui.help}>“Order confirmed” texts are off in Settings.</p>}
+          : <p className={ui.help}>{phoneLocked && order.paymentStatus !== 'paid' ? 'The text can go out once it is paid.' : '“Order confirmed” texts are off in Settings.'}</p>}
       </div>
     </Sheet>
   );

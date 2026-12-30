@@ -9,14 +9,15 @@ import type { OrderLine } from '@/lib/admin-orders-db';
 import { stepChoices } from '@/lib/order-steps';
 import type { OrderStatus } from '@/types/product';
 import { call } from '../../_ui/call';
-import { PrintIcon } from '../../_ui/icons';
+import { EditIcon, PrintIcon } from '../../_ui/icons';
 import { cx, Status, Thumb, ui, when } from '../../_ui/kit';
 import { StatusPicker } from '../../_ui/MoveOrders';
 import { OrderActions, useOrderActions } from '../../_ui/OrderActions';
 import { OrderDesk } from './[id]/OrderDesk';
 import styles from './OrderList.module.css';
 
-interface May { pack: boolean; print: boolean; remove: boolean }
+/** `edit`: any sale, or only those this person recorded. */
+interface May { pack: boolean; print: boolean; remove: boolean; edit?: { all: boolean; by: string } | null }
 interface Look { may: May; texts: boolean; me: string; now: string }
 
 /**
@@ -70,6 +71,7 @@ function Row({ row, open, ticked, onOpen, onTick, short, may, texts, me, now }: 
   // "Paid" is the normal case and needs no words; anything else about the money does.
   const money = row.money.label !== 'Paid' && row.money.label !== row.step.label && row.step.label !== 'Not paid yet' && row.step.label !== 'Payment failed';
   const body = `order-${row.id}`;
+  const edits = !short && row.editable && may.edit && (may.edit.all || may.edit.by === row.by.id);
   return (
     <li className={cx(styles.item, open && styles.itemOpen, ticked && styles.itemTicked)}>
       <div className={styles.head} onClick={(event) => { if (!(event.target as Element).closest('button, a, input, select, label, dialog')) onOpen(); }}>
@@ -92,6 +94,7 @@ function Row({ row, open, ticked, onOpen, onTick, short, may, texts, me, now }: 
         <div className={styles.tools}>
           {!short && <StatusPicker className={styles.step} may={may} onDone={reload} order={row.move} texts={texts} />}
           {row.quick && <OrderActions may={may} onDone={reload} order={row.quick} texts={texts} />}
+          {edits && <Link aria-label={`Edit order ${row.number ?? row.customer}`} className={cx(ui.btn, ui.quiet, ui.small, ui.square)} href={`/admin/orders/new?edit=${row.id}`} title="Edit order"><EditIcon size={18} /></Link>}
         </div>
       </div>
       {open && <Details again={again} id={row.id} step={short} labelledby={body} onChanged={reload} onClose={onOpen} stamp={JSON.stringify([row.move, row.money, row.total, row.problem, row.textMissing, row.what])} />}

@@ -13,7 +13,7 @@ export const metadata: Metadata = { title: 'Text customers' };
 
 export default async function TextsPage({ searchParams }: PageProps<'/admin/texts'>) {
   await staffPage('/admin/texts', 'texts');
-  const { import: wantsImport } = await searchParams;
+  const { import: wantsImport, say } = await searchParams;
   await ensureOrdersSchema();
   const [contacts, saved, batches, campaigns, settings, used] = await Promise.all([listContacts(), listSavedNumbers(), listSavedBatches(), listSmsCampaigns(), getShopSettings(), smsUsedToday()]);
   return (
@@ -24,6 +24,7 @@ export default async function TextsPage({ searchParams }: PageProps<'/admin/text
         campaigns={campaigns}
         groups={AUDIENCES.map((group) => ({ ...group, count: peopleIn(contacts, saved, group.id).length }))}
         importing={wantsImport === '1'}
+        say={typeof say === 'string' ? say.slice(0, 600) : ''}
         left={settings.smsDailyLimit > 0 ? Math.max(0, settings.smsDailyLimit - used) : null}
         problem={!getSmsStatus().configured ? 'Texts are not set up on the server (Hubtel).' : !settings.smsMaster ? 'All texts are switched off in Settings.' : null}
       />

@@ -2,6 +2,9 @@
 .desk { container: desk / inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .step { flex: 0 1 190px; }
+/* Side by side on a phone too, each as wide as its words need. */
+.edits { display: flex; flex-wrap: wrap; gap: 8px; }
+.edits > * { flex: 1 1 auto; padding-inline: 14px; }
 .waiting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; color: var(--ink-2); }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .column { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
@@ -23,6 +26,7 @@
 .jobs:empty { display: none; }
 
 /* Two: the parts flow down both sides, so neither has a hole. Three: what, who, and the money. */
+@container desk (min-width: 600px) { .edits > * { flex: none; } }
 @container desk (min-width: 600px) and (max-width: 839.9px) {
   .columns { display: block; columns: 2; column-gap: 14px; margin-bottom: -14px; }
   .column { display: contents; }

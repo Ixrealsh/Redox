@@ -8,11 +8,13 @@ import { CheckIcon, MinusIcon, MobilePayIcon, PlusIcon, ReceiptIcon, SearchIcon,
 import { cedis } from '@/lib/activity';
 import { describeDelivery, GHANA_REGIONS } from '@/lib/delivery';
 import { getVariantStockLabel, getVariantStockLimit, isProductVisible, isVariantInStock } from '@/lib/inventory';
+import { applyRule, nudgeWords, type DiscountRule } from '@/lib/discounts';
 import { resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
 import { orderHref } from '@/lib/order-steps';
 import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
-import { colorImage, coverImage, sizeRank, swatchBackground } from '@/lib/product-display';
-import { effectiveUnitPrice, quantityByProduct } from '@/lib/wholesale';
+import { colorImage, coverImage, productKind, sizeRank, swatchBackground } from '@/lib/product-display';
+import { editedUnitPrice, soldAt } from '@/lib/order-edit';
+import { isWholesaleApplied, quantityByProduct } from '@/lib/wholesale';
 import type { Order, Product, Variant } from '@/types/product';
 import { OrderDeliveryPicker, useOrderDelivery } from '../../../OrderDeliveryPicker';
 import { call } from '../../../_ui/call';
@@ -54,7 +56,10 @@ const keyOf = (slug: string, color: string, size: string) => `${slug}::${color}:
 const newId = () => (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `man-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 const pieces = (count: number) => `${count} item${count === 1 ? '' : 's'}`;
 
-export function SaleForm({ products, order, texts }: { products: Product[]; order?: Order; texts: boolean }) {
+/** A running discount the seller may give. */
+export interface SaleOffer { id: number; name: string; code: string | null; rule: DiscountRule; needsPhone: boolean }
+
+export function SaleForm({ products, order, texts, offers }: { products: Product[]; order?: Order; texts: boolean; offers: SaleOffer[] }) {
   const router = useRouter();
   const { ask, sheet } = useAsk();
   const [requestId, setRequestId] = useState(newId);
@@ -68,7 +73,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
     return { key, product, slug: item.productSlug, name: item.productName, color: item.color, size: item.size, unitPrice: product?.price ?? item.unitPrice, quantity: item.quantity, limit: variant ? getVariantStockLimit(variant) + held(key) : item.quantity, override: false };
   }));
   const [search, setSearch] = useState('');
-  const [open, setOpen] = useState<Product | null>(null);
+  const [open, setOpen] = useState<{ product: Product; colour?: string } | null>(null);
   const [customer, setCustomer] = useState({
     name: order?.customerName === 'Walk-in customer' ? '' : order?.customerName ?? '', phone: order?.customerPhone ?? '', email: order?.customerEmail ?? '',
     address: order?.shippingAddress ?? '', city: order?.shippingCity ?? ''
@@ -76,6 +81,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
   const [extras, setExtras] = useState<Extra[]>(() => (order?.extras ?? []).map((extra) => ({ id: newId(), label: extra.label, amount: String(extra.amount) })));
   const [discountType, setDiscountType] = useState<'amount' | 'percent'>('amount');
   const [discount, setDiscount] = useState(order?.discount ? String(order.discount) : '');
+  const [offerId, setOfferId] = useState<number | null>(null);
   const [note, setNote] = useState(order?.paymentNote ?? '');
   const [pay, setPay] = useState<Pay | null>(order ? (order.paymentStatus === 'paid' ? 'paid' : 'later') : null);
   const [method, setMethod] = useState<'CASH' | 'MOMO' | 'BANK'>('CASH');
@@ -130,15 +136,32 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
 
   // ── Money ───────────────────────────────────────────────────
   const counts = quantityByProduct(lines.map((line) => ({ productSlug: line.slug, quantity: line.quantity })));
-  const priced = lines.map((line) => ({ ...line, price: effectiveUnitPrice({ price: line.unitPrice, wholesale: line.product?.wholesale }, counts.get(line.slug) ?? 0) }));
+  const sold = soldAt(order?.items ?? []);
+  const priced = lines.map((line) => {
+    const item = { price: line.unitPrice, wholesale: line.product?.wholesale };
+    const pieces = counts.get(line.slug) ?? 0;
+    const price = editedUnitPrice(item, pieces, sold.get(line.slug));
+    return { ...line, price, about: isWholesaleApplied(item, pieces) ? ' bulk price' : price !== line.unitPrice ? ', the price it was sold at' : '' };
+  });
   const subtotal = round(priced.reduce((sum, line) => sum + line.price * line.quantity, 0));
   const goodExtras = extras.map((extra) => ({ label: extra.label.trim(), amount: round(Number(extra.amount)) })).filter((extra) => extra.label && Number.isFinite(extra.amount) && extra.amount > 0);
   const halfExtras = extras.filter((extra) => extra.label.trim() || extra.amount.trim()).length - goodExtras.length;
   const fee = order ? order.deliveryFee ?? 0 : delivery.fee;
   const bill = round(subtotal + sumOrderExtras(goodExtras) + fee);
-  const off = resolveDiscount(bill, discountType, Number(discount) || 0);
+  const tried = order ? [] : offers.map((offer) => ({ ...offer, applied: applyRule(offer.rule, priced.map((line) => ({ slug: line.slug, kind: line.product ? productKind(line.product) : 'other', price: line.unitPrice, unitPrice: line.price, quantity: line.quantity })), fee) }));
+  const given = tried.find((offer) => offer.id === offerId);
+  /** One that would come off by itself in the shop: the seller is told, so nobody pays more in person. */
+  const due = !given && !discount.trim() ? tried.filter((offer) => !offer.code && !offer.needsPhone && offer.applied.off > 0).sort((a, b) => b.applied.off - a.applied.off)[0] : undefined;
+  const off = given ? given.applied.off : resolveDiscount(bill, discountType, Number(discount) || 0);
   const total = round(bill - off);
   const count = lines.reduce((sum, line) => sum + line.quantity, 0);
+
+  // ── Changing an order: what is different, and what it does to the money ──
+  const form = JSON.stringify([lines.map((line) => [line.key, line.quantity]), Object.values(customer).map((value) => value.trim()), extras.map((extra) => [extra.label.trim(), extra.amount.trim()]), discount.trim() && [discountType, Number(discount)], note.trim()]);
+  const [asItWas] = useState(form);
+  const changed = Boolean(order) && form !== asItWas;
+  const received = order?.paymentStatus === 'paid' ? order.amountPaid ?? order.price : null;
+  const difference = received === null ? 0 : round(total - received);
 
   // ── What is still missing ───────────────────────────────────
   const msisdn = formatGhanaPhone(customer.phone);
@@ -157,17 +180,18 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
   const met = known && known.phone === lookUp ? known : null;
   const agreement = JSON.stringify([total, msisdn, network]);
   const problems = [
-    !lines.length ? 'Tap a product to start' : halfExtras ? 'Finish the extra charge, or take it off' : discount.trim() && !(Number(discount) >= 0) ? 'Check the discount' : '',
-    customer.phone.trim() && !phoneOk ? 'Check the phone number' : customer.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim()) ? 'Check the email' : order ? '' : delivery.problem,
+    !lines.length ? 'Tap a product to start' : halfExtras ? 'Finish the extra charge, or take it off' : given && !given.applied.off ? 'This basket does not get that discount yet' : discount.trim() && !(Number(discount) >= 0) ? 'Check the discount' : '',
+    customer.phone.trim() && !phoneOk && customer.phone.trim() !== order?.customerPhone ? 'Check the phone number' : given?.needsPhone && !phoneOk ? 'That discount needs their phone number' : customer.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim()) ? 'Check the email' : order ? '' : delivery.problem,
     order ? '' : !pay ? 'Choose how they pay' : pay !== 'request' ? '' : total <= 0 ? 'There is nothing to pay' : !phoneOk ? 'Type their MoMo number' : agreedTo !== agreement ? 'Tick that they agreed' : ''
   ];
-  const problem = problems[0] || (step >= 1 && problems[1]) || (step === 2 && problems[2]) || '';
+  // An order can be saved from every step, so there all of it has to be right.
+  const problem = problems[0] || ((step >= 1 || changed) && problems[1]) || (step === 2 && problems[2]) || '';
   const steps = ['Items', 'Customer', order ? 'Check' : 'Payment'];
   const go = (to: number) => { if (to <= step || !problem) setStep(to); };
 
   const save = async () => {
     if (problem || once.current) return;
-    const extra = order?.paymentStatus === 'paid' ? round(total - (order.amountPaid ?? order.price)) : 0;
+    const extra = Math.max(0, difference);
     const send = async () => {
       once.current = true;
       setSaving(true);
@@ -179,11 +203,11 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
           items: lines.map((line) => ({ productSlug: line.slug, color: line.color, size: line.size, quantity: line.quantity })),
           paidNow: pay === 'paid', paymentMethod: pay === 'request' ? 'MOMO' : pay === 'paid' ? method : 'COD',
           ...(pay === 'request' ? { phonePayment: { provider: network, expectedTotal: total, customerConsented: true } } : {}),
-          extras: goodExtras, discountType, discountValue: discount.trim() ? Number(discount) : undefined, allowOutOfStock: lines.some((line) => line.override),
+          extras: goodExtras, ...(given ? { offerId: given.id } : { discountType, discountValue: discount.trim() ? Number(discount) : undefined }), allowOutOfStock: lines.some((line) => line.override),
           note: note.trim(), clientRequestId: requestId, sendSmsNow: textThem && texts && phoneOk
         });
         if (order) {
-          toast.ok('Saved');
+          toast.ok(difference < 0 ? `Saved. Give ${cedis(-difference)} back.` : 'Saved');
           router.push(orderHref({ id: order.id, number: order.orderNumber }));
           router.refresh();
         } else setMade(result);
@@ -192,6 +216,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
         if (code) delivery.handleServerError((error as any).data);
         // The delivery price moved: show the new one before anyone pays the old.
         if (code === 'delivery_price_changed' || code === 'relay_unavailable') { setAgreedTo(''); setStep(1); }
+        if (code === 'discount_changed') { setOfferId(null); setAgreedTo(''); router.refresh(); }
         toast.bad(error);
       } finally {
         once.current = false;
@@ -208,6 +233,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
     setCustomer({ name: '', phone: '', email: '', address: '', city: '' });
     setExtras([]);
     setDiscount('');
+    setOfferId(null);
     setNote('');
     setPay(null);
     setMethod('CASH');
@@ -246,9 +272,10 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
         <li className={styles.line} key={line.key}>
           <Thumb size={52} src={line.product ? colorImage(line.product, line.color) || coverImage(line.product) : null} />
           <span className={ui.rowMain}>
-            <span className={ui.rowTitle}>{line.name}</span>
-            <span className={ui.rowText}>{line.color} {line.size} · {cedis(line.price)}{line.price < line.unitPrice && ' bulk price'}</span>
+            <span className={ui.rowTitle}>{line.name.trim()}</span>
+            <span className={ui.rowText}>{line.color} {line.size} · {cedis(line.price)}{line.about}</span>
             {line.override && <span className={ui.problem}>More than in stock</span>}
+            {order && line.product && <button aria-label={`Change the size or colour of ${line.name}, ${line.color} ${line.size}`} className={cx(ui.link, styles.change)} onClick={() => setOpen({ product: line.product!, colour: line.color })} type="button">Change size or colour</button>}
           </span>
           <span className={styles.stepper}>
             <button aria-label={line.quantity === 1 ? `Take ${line.name} off` : 'One less'} onClick={() => setQuantity(line.key, line.quantity - 1)} type="button">{line.quantity === 1 ? <TrashIcon size={17} /> : <MinusIcon size={15} />}</button>
@@ -261,7 +288,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
   );
 
   return (
-    <div className={cx(ui.page, styles.sale)} data-tour-now={step === 2 && !order ? 'sale-pay' : 'sale'} data-unsaved={lines.length ? '' : undefined}>
+    <div className={cx(ui.page, styles.sale)} data-tour-now={step === 2 && !order ? 'sale-pay' : 'sale'} data-unsaved={(order ? changed : lines.length) ? '' : undefined}>
       <PageTop back={order ? { href: orderHref({ id: order.id, number: order.orderNumber }), label: 'the order' } : { href: '/admin/orders', label: 'Orders' }} title={order ? `Edit ${order.orderNumber ?? 'order'}` : 'New sale'} />
       <ol className={styles.steps} data-tour="sale-steps">
         {steps.map((label, index) => (
@@ -270,8 +297,9 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
       </ol>
 
       {step === 0 && (
-        <div className={styles.shelfArea}>
+        <div className={cx(styles.shelfArea, order && styles.editing)}>
           <div>
+            {order && <h2 className={styles.shelfTitle}>Add another product</h2>}
             <div className={ui.search}><SearchIcon size={19} /><input aria-label="Find a product" autoComplete="off" className={ui.input} onChange={(event) => setSearch(event.target.value)} placeholder="Find a product" type="search" value={search} /></div>
             <ul className={styles.shelf}>
               {found.map((product, index) => {
@@ -279,7 +307,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
                 const picked = inBasket(product.slug);
                 return (
                   <li data-tour={index === 0 ? 'shelf' : undefined} key={product.id}>
-                    <button aria-label={`${product.name}, ${cedis(product.price)}${soldOut ? ', sold out' : ''}`} className={cx(styles.card, picked > 0 && styles.cardOn)} onClick={() => setOpen(product)} type="button">
+                    <button aria-label={`${product.name}, ${cedis(product.price)}${soldOut ? ', sold out' : ''}`} className={cx(styles.card, picked > 0 && styles.cardOn)} onClick={() => setOpen({ product })} type="button">
                       <span className={styles.photo}>{coverImage(product) && <Image alt="" fill sizes="(min-width: 1024px) 180px, 45vw" src={coverImage(product)} />}{picked > 0 && <b>{picked}</b>}</span>
                       <span className={styles.name}>{product.name.trim()}</span>
                       <span className={styles.price}>{cedis(product.price)}{soldOut && <em> · Sold out</em>}{!isProductVisible(product) && <em> · Hidden</em>}</span>
@@ -291,7 +319,9 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
             {!found.length && <p className={ui.empty}>{products.length ? `Nothing found for “${search}”.` : 'There are no products yet.'}</p>}
           </div>
           <aside className={styles.side}>
-            {lines.length > 0 && <section aria-label="Basket" className={ui.block}><div className={ui.blockHead}><h2>Basket</h2></div>{basket}</section>}
+            {lines.length > 0 && <section aria-label="Basket" className={ui.block}><div className={ui.blockHead}><h2>{order ? 'In this order' : 'Basket'}</h2></div>{basket}</section>}
+            {due && <p className={cx(ui.note, ui.noteGood, styles.met)} role="status"><span><b>{due.name}</b>: {cedis(due.applied.off)} off this basket.</span><button className={ui.link} onClick={() => setOfferId(due.id)} type="button">Give it</button></p>}
+            {given && <p className={cx(ui.note, given.applied.off ? ui.noteGood : ui.noteWarn, styles.met)} role="status"><span><b>{given.name}</b>: {given.applied.off ? `${cedis(given.applied.off)} off` : given.applied.next ? nudgeWords(given.rule, given.applied.next) : 'not for these products'}</span><button className={ui.link} onClick={() => setOfferId(null)} type="button">Take it off</button></p>}
             {lines.length > 0 && (
               <details className={ui.block} open={Boolean(extras.length || discount || note)}>
                 <summary className={styles.summary}>Printing, discount or note</summary>
@@ -309,8 +339,9 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
                   </div>
                   <div className={ui.field}>
                     <label className={ui.label} htmlFor="discount">Discount</label>
+                    {tried.length > 0 && <div className={ui.chips}>{tried.map((offer) => <button aria-pressed={offerId === offer.id} className={cx(ui.chip, offerId === offer.id && ui.chipOn)} key={offer.id} onClick={() => { setOfferId(offerId === offer.id ? null : offer.id); setDiscount(''); }} type="button">{offer.code ?? offer.name}</button>)}</div>}
                     <div className={styles.discount}>
-                      <input className={ui.input} id="discount" inputMode="decimal" onChange={(event) => setDiscount(event.target.value.replace(/[^\d.]/g, ''))} placeholder="0" value={discount} />
+                      <input className={ui.input} id="discount" inputMode="decimal" onChange={(event) => { setDiscount(event.target.value.replace(/[^\d.]/g, '')); setOfferId(null); }} placeholder={tried.length ? 'Or type your own' : '0'} value={discount} />
                       <div className={ui.segments}>{(['amount', 'percent'] as const).map((type) => <button aria-pressed={discountType === type} className={cx(ui.segment, discountType === type && ui.segmentOn)} key={type} onClick={() => setDiscountType(type)} type="button">{type === 'amount' ? 'GH₵' : '%'}</button>)}</div>
                     </div>
                   </div>
@@ -326,7 +357,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
         <div className={cx(ui.stack, styles.narrow)}>
           <section aria-label="Delivery" className={ui.block}>
             <div className={ui.blockHead}><h2>How do they get it?</h2></div>
-            <div className={ui.blockBody}>{order ? <p>{describeDelivery(order.deliveryMethod || 'none', fee, { urgent: order.relay?.urgent }).label}{fee > 0 && `, ${cedis(fee)}`}. This stays the same.</p> : <OrderDeliveryPicker delivery={delivery} paidNow={pay === 'paid'} />}</div>
+            <div className={ui.blockBody}>{order ? <p>{order.deliveryMethod && order.deliveryMethod !== 'none' ? describeDelivery(order.deliveryMethod, fee, { urgent: order.relay?.urgent }).label : 'Collected in person'}{fee > 0 && `, ${cedis(fee)}`}. This stays the same.</p> : <OrderDeliveryPicker delivery={delivery} paidNow={pay === 'paid'} />}</div>
           </section>
           <section aria-label="Customer" className={ui.block}>
             <div className={ui.blockHead}><div><h2>Customer</h2>{!delivers && !order && <p className={ui.blockHint}>Standing in front of you? You can skip this.</p>}</div></div>
@@ -358,10 +389,15 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
             <Facts rows={[
               ...priced.map((line): [string, string] => [`${line.quantity} × ${line.name}, ${line.color} ${line.size}`, cedis(round(line.price * line.quantity))]),
               ...goodExtras.map((extra): [string, string] => [extra.label, cedis(extra.amount)]),
-              ['Delivery', fee > 0 ? cedis(fee) : null], ['Discount', off > 0 ? `−${cedis(off)}` : null]
+              ['Delivery', fee > 0 ? cedis(fee) : null], [given?.name ?? (order?.offer && off === order.discount ? order.offer.name : 'Discount'), off > 0 ? `−${cedis(off)}` : null]
             ]} />
-            <Facts className={ui.factsLine} rows={[['Total', <b key="total" style={{ fontSize: 19 }}>{cedis(total)}</b>], ['For', [customer.name.trim() || 'Walk-in customer', customer.phone.trim()].filter(Boolean).join(', ')], ['Goes to', order ? [customer.address, customer.city].filter(Boolean).join(', ') : delivers ? [delivery.payload.shippingAddress, delivery.payload.shippingCity].filter(Boolean).join(', ') : 'Taken now']]} />
+            <Facts className={ui.factsLine} rows={[['It was', order && total !== order.price ? cedis(order.price) : null], ['Total', <b key="total" style={{ fontSize: 19 }}>{cedis(total)}</b>], ['For', [customer.name.trim() || 'Walk-in customer', customer.phone.trim()].filter(Boolean).join(', ')], ['Goes to', order ? [customer.address, customer.city].filter(Boolean).join(', ') : delivers ? [delivery.payload.shippingAddress, delivery.payload.shippingCity].filter(Boolean).join(', ') : 'Taken now'], ['Note', order ? note.trim() : null]]} />
           </section>
+          {order && (
+            <p className={cx(ui.note, difference !== 0 && ui.noteWarn)} role="status">
+              <span>{received === null ? 'It is not paid yet. You mark that on the order itself.' : difference > 0 ? <>They paid {cedis(received)}. Take <b>{cedis(difference)}</b> more before you save.</> : difference < 0 ? <>They paid {cedis(received)}. Give <b>{cedis(-difference)}</b> back.</> : `Paid, ${cedis(received)}. That stays the same.`}</span>
+            </p>
+          )}
           {!order && (
             <section aria-label="Payment" className={ui.block} data-tour="pay">
               <div className={ui.blockHead}><h2>How do they pay?</h2></div>
@@ -384,22 +420,25 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
 
       <footer className={styles.foot} data-tour="sale-foot">
         <div>
-          <span className={styles.sum}><small>{count ? pieces(count) : 'Basket is empty'}</small><b>{cedis(total)}</b></span>
-          {step > 0 && <button className={cx(ui.btn, ui.quiet)} disabled={saving} onClick={() => setStep(step - 1)} type="button">Back</button>}
-          <button className={cx(ui.btn, step === 2 ? ui.hot : ui.main, styles.next)} disabled={Boolean(problem) || saving} onClick={() => (step < 2 ? go(step + 1) : void save())} type="button">{saving ? 'Saving…' : problem || (step < 2 ? 'Next' : order ? 'Save changes' : pay === 'request' ? 'Send the request' : 'Save the sale')}</button>
+          <span className={styles.sum}><small>{!count ? 'Basket is empty' : order && total !== order.price ? `Was ${cedis(order.price)}` : pieces(count)}</small><b>{cedis(total)}</b></span>
+          {step > 0 && !(changed && step === 1) && <button className={cx(ui.btn, ui.quiet)} disabled={saving} onClick={() => setStep(step - 1)} type="button">Back</button>}
+          {changed && step < 2 && !problem && <button className={cx(ui.btn, ui.quiet)} disabled={saving} onClick={() => go(step + 1)} type="button">Next</button>}
+          {changed || step === 2
+            ? <button className={cx(ui.btn, ui.hot, styles.next)} disabled={Boolean(problem) || saving || Boolean(order && !changed)} onClick={() => void save()} type="button">{saving ? 'Saving…' : problem || (order ? (changed ? 'Save changes' : 'Nothing changed yet') : pay === 'request' ? 'Send the request' : 'Save the sale')}</button>
+            : <button className={cx(ui.btn, ui.main, styles.next)} disabled={Boolean(problem) || saving} onClick={() => go(step + 1)} type="button">{problem || 'Next'}</button>}
         </div>
       </footer>
 
-      {open && <Picker add={add} lines={lines} onClose={() => setOpen(null)} product={open} setQuantity={setQuantity} />}
+      {open && <Picker add={add} colour={open.colour} lines={lines} onClose={() => setOpen(null)} product={open.product} setQuantity={setQuantity} />}
       {sheet}
     </div>
   );
 }
 
 /** One product: pick a colour, then tap the sizes. */
-function Picker({ product, lines, add, setQuantity, onClose }: { product: Product; lines: Line[]; add: (product: Product, variant: Variant) => void; setQuantity: (key: string, quantity: number) => void; onClose: () => void }) {
+function Picker({ product, colour: first, lines, add, setQuantity, onClose }: { product: Product; /** The colour to start with. */ colour?: string; lines: Line[]; add: (product: Product, variant: Variant) => void; setQuantity: (key: string, quantity: number) => void; onClose: () => void }) {
   const colours = [...new Set(product.variants.map((variant) => variant.color))];
-  const [colour, setColour] = useState(colours[0] ?? '');
+  const [colour, setColour] = useState(first && colours.includes(first) ? first : colours[0] ?? '');
   const sizes = product.variants.filter((variant) => variant.color === colour).sort((a, b) => sizeRank(a.size) - sizeRank(b.size));
   const picked = lines.filter((line) => line.slug === product.slug).reduce((sum, line) => sum + line.quantity, 0);
   return (

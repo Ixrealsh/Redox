@@ -45,6 +45,9 @@ interface CartStore {
    * bag entirely, so whatever else the customer has saved there is untouched.
    */
   buyNowItems: CartItem[] | null;
+  /** The discount code the customer typed. Kept while the page is open. */
+  code: string;
+  setCode: (code: string) => void;
   /** Bumped when a Buy-now order completes, so the product page can reset. */
   buyNowCompletedAt: number;
   addItem: (product: Product, variant: Variant, quantity?: number, selectedColorImage?: string) => void;
@@ -101,6 +104,8 @@ export const useCartStore = create<CartStore>()(
       view: 'bag',
       buyNowItems: null,
       buyNowCompletedAt: 0,
+      code: '',
+      setCode: (code) => set({ code }),
       addItem: (product, variant, quantity = 1, selectedColorImage) =>
         set((state) => ({
           isOpen: true,

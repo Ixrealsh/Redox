@@ -19,6 +19,7 @@ export const PERMISSIONS = [
   { key: 'products_remove', group: 'Products', label: 'Remove products', hint: 'They can be brought back' },
   { key: 'chats', group: 'Shop', label: 'WhatsApp chats', hint: 'Answer customers and teach the bot' },
   { key: 'texts', group: 'Shop', label: 'Text customers', hint: 'Each text costs money' },
+  { key: 'discounts', group: 'Shop', label: 'Run discounts', hint: 'Each one takes money off what customers pay' },
   { key: 'delivery', group: 'Shop', label: 'Delivery prices', hint: 'Towns, fees and store pickup' },
   { key: 'shop_look', group: 'Shop', label: 'Homepage picture', hint: 'And which products show first' },
   { key: 'figures', group: 'Shop', label: 'See sales figures', hint: 'Money made and the worker report' },
@@ -35,7 +36,7 @@ export const JOBS: ReadonlyArray<{ key: Exclude<JobKey, 'custom'>; label: string
   { key: 'products', label: 'Products', hint: 'Adds and edits products. New ones wait for your OK.', permissions: ['products_add', 'products_edit'] },
   { key: 'orders', label: 'Orders', hint: 'Records sales, packs orders and sends them out.', permissions: ['orders_view', 'orders_sell', 'orders_pack'] },
   { key: 'chats', label: 'Customer care', hint: 'Answers WhatsApp chats and looks up orders.', permissions: ['chats', 'orders_view'] },
-  { key: 'manager', label: 'Manager', hint: 'Everything except the team and the settings.', permissions: [...PERMISSION_KEYS] }
+  { key: 'manager', label: 'Manager', hint: 'Everything except discounts, the team and the settings.', permissions: PERMISSION_KEYS.filter((key) => key !== 'discounts') }
 ];
 
 /** Some switches make no sense alone: someone who packs orders has to see them. */
