@@ -1,33 +1,33 @@
+import { siteMeta } from '@/lib/metadata';
+
+const originOf = (address: string): URL | null => {
+  try {
+    return new URL(address);
+  } catch {
+    return null;
+  }
+};
+
+/** An address that only exists on someone's own computer. */
+const isTestCopy = ({ hostname }: URL): boolean => ['localhost', '127.0.0.1', '[::1]'].includes(hostname) || hostname.endsWith('.localhost') || hostname.endsWith('.test');
+
 /**
- * Resolves the public origin of the running site.
+ * The address that goes into links people open somewhere else: invites, the page
+ * Paystack sends a customer back to, order tracking, product links for the bot.
  *
- * Used for the Paystack `callback_url` and for the track-order link embedded in
- * the transaction metadata, both of which must be absolute. Falls back through
- * the configured site URL, then the platform-provided host, then the request's
- * own headers.
+ * The live shop always uses the one address in `siteMeta`. A mistyped
+ * NEXT_PUBLIC_SITE_URL on the host once sent all of these to a site that does not
+ * exist, so that setting only counts for a test copy (localhost).
  */
 export function resolveSiteUrl(request?: Request): string {
-  const configured = (process.env.NEXT_PUBLIC_SITE_URL || '').trim();
-  if (configured) return configured.replace(/\/+$/, '');
+  const configured = originOf((process.env.NEXT_PUBLIC_SITE_URL || '').trim());
+  if (configured && isTestCopy(configured)) return configured.origin;
 
-  const vercelUrl = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '').trim();
-  if (vercelUrl) {
-    return vercelUrl.startsWith('http') ? vercelUrl.replace(/\/+$/, '') : `https://${vercelUrl}`;
+  // While developing, a link leads back to the copy it was made on.
+  if (request && process.env.NODE_ENV === 'development') {
+    const host = request.headers.get('host');
+    if (host) return `${request.headers.get('x-forwarded-proto') || 'http'}://${host}`;
   }
 
-  if (request) {
-    const forwardedHost = request.headers.get('x-forwarded-host') || request.headers.get('host');
-    if (forwardedHost) {
-      const proto = request.headers.get('x-forwarded-proto') || (forwardedHost.startsWith('localhost') ? 'http' : 'https');
-      return `${proto}://${forwardedHost}`.replace(/\/+$/, '');
-    }
-
-    try {
-      return new URL(request.url).origin;
-    } catch {
-      /* fall through */
-    }
-  }
-
-  return 'https://redoxdesignx.com';
+  return siteMeta.siteUrl;
 }
