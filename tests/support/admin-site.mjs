@@ -64,8 +64,8 @@ export async function openAdmin() {
     /** `path` is the folder under app/api; `id` fills a [id] folder. */
     const send = async (method, path, { body, id, query = '', origin = SITE, headers = {} } = {}) => {
       const request = new Request(`${SITE}/api/${path}${query}`, {
-        method, headers: { host: 'shop.test', 'x-forwarded-for': ip, 'user-agent': agent, ...(origin ? { origin } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        method, headers: { host: 'shop.test', 'x-forwarded-for': ip, 'user-agent': agent, ...(origin ? { origin } : {}), ...(body === undefined || body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...headers },
+        ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) })
       });
       Object.assign(s, { jar, headers: new Headers({ host: 'shop.test', ...(origin ? { origin } : {}) }), set: [] });
       const handler = (await route(path))[method];

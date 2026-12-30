@@ -122,7 +122,9 @@ select.input { padding-right: 34px; appearance: none; background: var(--panel) u
 .chip { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 13px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel); font-size: 14.5px; font-weight: 500; white-space: nowrap; }
 .chip:hover { border-color: var(--ink-3); }
 .chipOn, .chipOn:hover { border-color: var(--ink); background: var(--ink); color: var(--panel); }
+/* `background-color` here beat the dark one of .chipOn, so a chosen list was white on white until the mouse was over it. */
 select.chip { appearance: none; padding-right: 30px; background-color: var(--panel); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23858078' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; cursor: pointer; }
+select.chipOn, select.chipOn:hover { background-color: var(--ink); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a5a098' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; color: var(--panel); }
 .swatch { width: 14px; height: 14px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(var(--tint) / 0.18); }
 .chipOn .swatch { box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.65); }
 .switchRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 56px; padding: 10px 0; cursor: pointer; }
@@ -182,6 +184,9 @@ a.figure:hover { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
 .toast button { flex: none; padding: 4px 2px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 /* An open pop-up takes every tap, so a button here would do nothing. The message leaves by itself. */
 :global(html:has(dialog:modal)) .toast button { display: none; }
+
+/* A bar with buttons is at the bottom: messages stand above it, never on it. */
+:global(html:has([data-bar])) .toasts { bottom: calc(var(--safe-b) + 208px); }
 
 /* ── Sheets: from the bottom on phones, a window on computers ── */
 .sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; height: auto; max-height: min(92dvh, 100% - 20px); margin: 0; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: var(--panel); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden; text-align: left; white-space: normal; }
@@ -245,5 +250,6 @@ a.figure:hover { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
   .btn { min-height: 42px; }
   .small { min-height: 36px; }
   .toasts { inset: auto 24px 24px calc(var(--side) + 24px); }
+  :global(html:has([data-bar])) .toasts { bottom: 92px; }
   .saveBar { bottom: 20px; }
 }

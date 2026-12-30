@@ -27,6 +27,8 @@ import { Sun } from '@phosphor-icons/react/dist/ssr/Sun';
 import { Question } from '@phosphor-icons/react/dist/ssr/Question';
 import { Package } from '@phosphor-icons/react/dist/ssr/Package';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/ssr/ArrowSquareOut';
+import { SealCheck } from '@phosphor-icons/react/dist/ssr/SealCheck';
+import { UploadSimple } from '@phosphor-icons/react/dist/ssr/UploadSimple';
 
 /** Icons only the admin uses, kept out of the shop's own set so customers never download them. */
 function phosphor(Glyph: ComponentType<PhosphorProps>, name: string, defaults: Partial<PhosphorProps> = {}) {
@@ -64,3 +66,5 @@ export const SunIcon = phosphor(Sun, 'SunIcon');
 export const HelpIcon = phosphor(Question, 'HelpIcon');
 export const StockIcon = phosphor(Package, 'StockIcon');
 export const OpenIcon = phosphor(ArrowSquareOut, 'OpenIcon');
+export const ApproveIcon = phosphor(SealCheck, 'ApproveIcon');
+export const ImportIcon = phosphor(UploadSimple, 'ImportIcon');

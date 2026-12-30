@@ -91,6 +91,8 @@ export async function listActivity(options: {
   kinds?: ActivityKind[];
   who?: string;
   about?: { kind: ActivityKind; id: string };
+  /** Only these, like "product_approved". */
+  actions?: string[];
   /** Leaves out the sign-ins, for the short list on Home. */
   quiet?: boolean;
 } = {}): Promise<{ rows: ActivityRow[]; page: number; pages: number }> {
@@ -102,18 +104,19 @@ export async function listActivity(options: {
   const target = options.about?.id ?? null;
   const who = options.who || null;
   const quiet = options.quiet === true;
+  const actions = options.actions?.length ? options.actions : null;
   const [rows, [counted]] = await Promise.all([
     sql`
       SELECT a.id, a.at, a.actor_id, COALESCE(m.name, a.actor_name) AS who, a.action, a.kind, a.target_id, a.target_name, a.before, a.after, a.undone_at
       FROM admin_activity a LEFT JOIN admin_members m ON m.id = a.actor_id
       WHERE (${kinds}::text[] IS NULL OR a.kind = ANY(${kinds}::text[])) AND (${target}::text IS NULL OR a.target_id = ${target})
-        AND (${who}::text IS NULL OR a.actor_id = ${who}) AND (NOT ${quiet}::boolean OR a.action <> 'signed_in')
+        AND (${who}::text IS NULL OR a.actor_id = ${who}) AND (NOT ${quiet}::boolean OR a.action <> 'signed_in') AND (${actions}::text[] IS NULL OR a.action = ANY(${actions}::text[]))
       ORDER BY a.at DESC, a.id DESC LIMIT ${limit} OFFSET ${(page - 1) * limit}
     `,
     sql`
       SELECT COUNT(*)::INT AS total FROM admin_activity a
       WHERE (${kinds}::text[] IS NULL OR a.kind = ANY(${kinds}::text[])) AND (${target}::text IS NULL OR a.target_id = ${target})
-        AND (${who}::text IS NULL OR a.actor_id = ${who}) AND (NOT ${quiet}::boolean OR a.action <> 'signed_in')
+        AND (${who}::text IS NULL OR a.actor_id = ${who}) AND (NOT ${quiet}::boolean OR a.action <> 'signed_in') AND (${actions}::text[] IS NULL OR a.action = ANY(${actions}::text[]))
     `
   ]);
   const oldest = Date.now() - UNDO_DAYS * 86_400_000;

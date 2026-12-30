@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { onlyChanged } from '@/lib/activity';
 import { recordActivity } from '@/lib/activity-db';
 import { requireStaff, type Needs } from '@/lib/admin-auth';
+import { getOrderDesk } from '@/lib/admin-order-desk';
 import { MOST_SLIPS, removeOrder, saveOrderContact, setPaidBy, takeForPrint } from '@/lib/admin-orders-db';
 import {
   editDbInPersonOrder,
@@ -12,6 +13,7 @@ import {
   markDbOrderRefunded,
   moveDbOrderStock,
   revertDbOrderToUnpaid,
+  setDbOrderStatus,
   updateDbOrderSmsDetails
 } from '@/lib/catalog-db';
 import { sql } from '@/lib/db';
@@ -28,9 +30,11 @@ import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import { cancelRelayForOrder, dispatchRelayForOrder, queueRelayDispatch, syncRelayOrder } from '@/lib/relay-dispatch';
 import { SMS_HELD_TEXT } from '@/lib/sms';
 import { can, type Staff } from '@/lib/staff-permissions';
-import type { Order } from '@/types/product';
+import { ORDER_STATUSES, type Order } from '@/types/product';
 
 export const dynamic = 'force-dynamic';
+// Moving ten orders at once can mean ten texts, each given 8 seconds, four at a time.
+export const maxDuration = 60;
 
 /** What each button needs. An action that is not in this list does not exist. */
 const NEEDS: Record<string, Needs> = {
@@ -48,6 +52,7 @@ const NEEDS: Record<string, Needs> = {
   relayRefresh: 'orders_pack',
   relayCancel: 'orders_pack',
   updateStatus: 'orders_pack',
+  updateMany: 'orders_pack',
   print: 'orders_view',
   cancel: 'orders_remove',
   note: 'orders_view'
@@ -107,6 +112,58 @@ async function editInPerson(staff: Staff, order: Order, body: any) {
   return yes({ order: updated, message: 'Saved' });
 }
 
+/** The steps an order has before anyone works on it, and the ones where its pieces belong to it. */
+const NOT_STARTED = ['Cancelled', 'Payment Failed', 'Awaiting Payment'];
+const IN_WORK = ['Pending', 'Processing', 'Shipped', 'Delivered'];
+
+type Moved =
+  | { ok: true; order: Order; message: string; smsSent: boolean; smsFailed: boolean }
+  | { ok: false; error: string; status: number; moved?: true };
+
+/**
+ * Puts one order in any step, at any time, with all that goes with it: the text
+ * to the customer, the pieces in stock, and who did it in the record.
+ */
+async function moveOrder(staff: Staff, order: Order, status: string, options: { from?: unknown; reason?: unknown; text?: boolean; returnStock?: boolean } = {}): Promise<Moved> {
+  // The screen it was pressed on may be old: someone else can have moved it since.
+  if (options.from && order.status !== options.from) return { ok: false, error: `${order.orderNumber ?? 'It'} was already moved. It is now: ${stepOf(order).label}.`, status: 409, moved: true };
+  // Cancelling, and undoing it, belong to the people trusted with that.
+  if ((status === 'Cancelled' || order.status === 'Cancelled') && !can(staff, 'orders_remove')) return { ok: false, error: 'You don’t have access to cancel orders. Ask the main admin.', status: 403 };
+  // "To pack" is for orders with a number, and packing is what gives a checkout its number.
+  if (status === 'Pending' && !order.orderNumber) await setDbOrderStatus(order.id, 'Processing');
+  const result = await applyOrderStatus(order.id, status, { text: options.text !== false });
+  if (!result.ok) return result;
+  let stock = '';
+  if (status === 'Cancelled' && options.returnStock !== false && (await moveDbOrderStock(order.id, true))) stock = ' The pieces are back in stock.';
+  if (NOT_STARTED.includes(order.status) && IN_WORK.includes(status) && (await moveDbOrderStock(order.id, false))) stock = ' The pieces were taken out of stock again.';
+  if (stock) for (const path of ['/', '/shop']) revalidatePath(path);
+  const updated = result.order ?? order;
+  if (order.status !== status) {
+    const reason = String(options.reason || '').trim().slice(0, 300);
+    await recordActivity(staff, { action: 'order_status', ...about(updated), before: { status: stepOf(order).label }, after: { status: stepOf(updated).label, ...(reason ? { reason } : {}) } });
+  }
+  const smsSent = result.shippedSmsSent === true;
+  const smsFailed = result.shippedSmsSent === false;
+  const why = result.shippedSmsReason === 'daily_limit' ? ' Today’s text limit is reached, so no text went out.' : result.shippedSmsReason === 'customer_phone_invalid' ? ' The phone number can’t get texts.' : ' The text did not go out.';
+  return { ok: true, order: updated, smsSent, smsFailed, message: `${updated.orderNumber ?? 'Order'}: ${stepOf(updated).label}.${smsSent ? ' The customer got a text.' : smsFailed ? why : ''}${stock}` };
+}
+
+/** Orders moved together in one request. The screen sends more than this in turns. */
+const MOST_MOVED = 10;
+
+/** One order with everything about it, for the list where it opens. */
+export async function GET(request: Request) {
+  const auth = await requireStaff('orders_view');
+  if ('response' in auth) return auth.response;
+  try {
+    const desk = await getOrderDesk(auth.staff, new URL(request.url).searchParams.get('id') ?? '');
+    return desk ? NextResponse.json(desk, { headers: { 'Cache-Control': 'no-store' } }) : no('That order is not here any more.', 404);
+  } catch (error) {
+    console.error('[orders] Opening an order failed:', error);
+    return no('Could not open that order. Try again.', 503);
+  }
+}
+
 /** Everything that can be done to an order. Each action checks its own switch, then writes down who did it. */
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
@@ -140,6 +197,34 @@ export async function POST(request: Request) {
         orders, started: started.map((order) => order.id),
         message: started.length ? `${started.length === 1 ? `${started[0]!.orderNumber} is` : `${started.length} orders are`} being packed.${late}` : orders.length === 1 ? 'Here is the slip' : `${orders.length} slips`
       });
+    }
+
+    // Many orders, one step. Each one is moved, texted and written down like it is alone, so one that fails never stops the others.
+    if (action === 'updateMany') {
+      const ids = [...new Set<number>(Array.isArray(body?.orderIds) ? body.orderIds.map(Number) : [])].filter((id) => Number.isSafeInteger(id) && id > 0 && id < 2 ** 31);
+      const status = String(body?.status || '');
+      if (!ids.length) return no('Choose the orders first.', 400);
+      if (ids.length > MOST_MOVED) return no(`At most ${MOST_MOVED} orders at once.`, 400);
+      if (!(ORDER_STATUSES as readonly string[]).includes(status)) return no('Choose where they go.', 400);
+      if (status === 'Cancelled' && !can(staff, 'orders_remove')) return no('You don’t have access to cancel orders. Ask the main admin.', 403);
+      const results: Array<{ id: number; number: string | null; ok: boolean; error?: string; smsSent?: boolean; smsFailed?: boolean }> = [];
+      const queue = [...ids];
+      const work = async () => {
+        for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+          const order = await getDbOrderById(id).catch(() => undefined);
+          if (!order) { results.push({ id, number: null, ok: false, error: 'It is not here any more.' }); continue; }
+          const number = order.orderNumber ?? null;
+          try {
+            const moved = await moveOrder(staff, order, status, { text: body?.text !== false });
+            results.push(moved.ok ? { id, number: moved.order.orderNumber ?? number, ok: true, smsSent: moved.smsSent, smsFailed: moved.smsFailed } : { id, number, ok: false, error: moved.error });
+          } catch (error) {
+            console.error(`[orders] Moving order ${id} failed:`, error);
+            results.push({ id, number, ok: false, error: 'That did not work.' });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, work));
+      return yes({ results: ids.map((id) => results.find((result) => result.id === id)) });
     }
 
     // Clear checkouts nobody paid for: many at once, or one row. Never anything with an order number.
@@ -252,28 +337,12 @@ export async function POST(request: Request) {
 
       case 'updateStatus':
       case 'cancel': {
-        const status = action === 'cancel' ? 'Cancelled' : String(body?.status || '');
-        // The screen it was pressed on may be old: someone else can have moved it since.
-        if (action === 'updateStatus' && body?.from && order.status !== body.from) return no(`${order.orderNumber ?? 'It'} was already moved. It is now: ${stepOf(order).label}.`, 409, { moved: true });
-        // Cancelling, and undoing it, belong to the people trusted with that.
-        if (action === 'updateStatus' && (status === 'Cancelled' || order.status === 'Cancelled') && !can(staff, 'orders_remove')) return no('You don’t have access to cancel orders. Ask the main admin.', 403);
-        const result = await applyOrderStatus(orderId, status);
-        if (!result.ok) return no(result.error, result.status);
-        let stock = '';
-        if (status === 'Cancelled' && body?.returnStock !== false && (await moveDbOrderStock(orderId, true))) stock = ' The pieces are back in stock.';
-        if (order.status === 'Cancelled' && status !== 'Cancelled' && (await moveDbOrderStock(orderId, false))) stock = ' The pieces were taken out of stock again.';
-        if (stock) for (const path of ['/', '/shop']) revalidatePath(path);
-        const updated = result.order ?? order;
-        if (order.status !== status) {
-          const reason = String(body?.reason || '').trim().slice(0, 300);
-          await recordActivity(staff, { action: 'order_status', ...about(updated), before: { status: stepOf(order).label }, after: { status: stepOf(updated).label, ...(reason ? { reason } : {}) } });
-        }
-        const texted = result.shippedSmsSent === true;
-        const failed = result.shippedSmsSent === false;
-        return yes({
-          order: updated, smsSent: texted, smsFailed: failed,
-          message: `${updated.orderNumber ?? 'Order'}: ${stepOf(updated).label}.${texted ? ' The customer got a text.' : failed ? (result.shippedSmsReason === 'daily_limit' ? ' Today’s text limit is reached, so no text went out.' : ' The text did not go out.') : ''}${stock}`
+        const moved = await moveOrder(staff, order, action === 'cancel' ? 'Cancelled' : String(body?.status || ''), {
+          from: action === 'cancel' ? undefined : body?.from, reason: body?.reason, text: body?.text !== false, returnStock: body?.returnStock !== false
         });
+        if (!moved.ok) return no(moved.error, moved.status, moved.moved ? { moved: true } : {});
+        const { order: updated, smsSent, smsFailed, message } = moved;
+        return yes({ order: updated, smsSent, smsFailed, message });
       }
 
       case 'note': {

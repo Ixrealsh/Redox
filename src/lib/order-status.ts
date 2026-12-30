@@ -19,9 +19,10 @@ export type OrderStatusResult =
 /**
  * Change an order's fulfilment status, with the side effects the shop relies on:
  * cancelling an active Relay delivery and sending the shipping SMS once.
- * Shared by the admin panel and the Telegram admin bot.
+ * Shared by the admin panel and the Telegram admin bot. `text: false` sends it
+ * without a word to the customer; that text can still go out afterwards.
  */
-export async function applyOrderStatus(orderId: number, status: string): Promise<OrderStatusResult> {
+export async function applyOrderStatus(orderId: number, status: string, { text = true }: { text?: boolean } = {}): Promise<OrderStatusResult> {
   if (!status) return { ok: false, status: 400, error: 'orderId and status are required.' };
   if (!allowedOrderStatuses.has(status)) return { ok: false, status: 400, error: 'Unsupported order status.' };
 
@@ -40,7 +41,7 @@ export async function applyOrderStatus(orderId: number, status: string): Promise
   let shippedSmsSent: boolean | undefined;
   let shippedSmsReason: string | undefined;
   // Relay texts a pickup customer itself, with their code, when the order is ready.
-  if (status === 'Shipped' && updated && !updated.shippedSmsSent && updated.deliveryMethod !== 'relay-pickup') {
+  if (text && status === 'Shipped' && updated && !updated.shippedSmsSent && updated.deliveryMethod !== 'relay-pickup') {
     const claimed = await claimDbOrderShippedSms(orderId);
     if (claimed) {
       try {

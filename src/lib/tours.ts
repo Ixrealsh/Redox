@@ -34,16 +34,17 @@ const tours = {
     path: '/admin/orders', auto: true,
     stops: [
       { at: 'order-tabs', title: 'Where each order is', text: 'To pack, then Packing, then Sent, then Delivered.' },
-      { at: 'print-all', title: 'Print them together', text: 'All the slips in one go, the oldest order first.' },
-      { at: 'quick', title: 'The next job, in one tap', text: 'This button always does the next step. You don’t have to open the order.' },
-      { at: 'reprint', title: 'Print it again', text: 'The same slip one more time. Nothing else changes.' }
+      { at: 'order-row', title: 'Tap an order', text: 'It opens right here, with everything about it. Tap again to close it.' },
+      { at: 'order-status', title: 'Move it anywhere', text: 'Pick any step, any time. It asks first when a text goes out or money is missing.' },
+      { at: 'quick', title: 'The next job, in one tap', text: 'This button always does the next step.' },
+      { at: 'choose', title: 'Many at once', text: 'Tick some orders. A bar comes up to mark them sent, move them or print them.' }
     ]
   },
   order: {
     path: '/admin/orders/:id', auto: true,
     stops: [
-      { at: 'next', title: 'What to do now', text: 'The big button is always the next step for this order.' },
-      { at: 'print', title: 'Print it again', text: 'As many times as you need. Nothing else changes.' },
+      { at: 'next', title: 'Move it from here', text: 'Pick any step in the list, or press the button for the next one.' },
+      { at: 'reprint', title: 'Print it again', text: 'As many times as you need. Nothing else changes.' },
       { at: 'payment', title: 'The money', text: 'If it is paid, how, and who confirmed it.' },
       { at: 'history', title: 'Who did what', text: 'Every step is written down with a name and a time.' }
     ]
@@ -80,6 +81,13 @@ const tours = {
       { at: 'showing', title: 'In the shop or not', text: 'Hide it any time. Nothing is lost.' }
     ]
   },
+  approvals: {
+    path: '/admin/approvals', auto: true,
+    stops: [
+      { at: 'approval', title: 'Look at it first', text: 'The photos, the price, the sizes, and who added it. Customers can’t see it yet.' },
+      { at: 'approval-answer', title: 'Yes or no', text: 'Approve puts it in the shop at once. Send back asks what to fix and tells them.' }
+    ]
+  },
   chats: {
     path: '/admin/chats', auto: true,
     stops: [
@@ -106,7 +114,8 @@ const tours = {
     stops: [
       { at: 'text-who', title: 'Who gets it', text: 'The number beside a group is how many people that is.' },
       { at: 'text-words', title: 'Keep it short', text: 'Over 160 letters costs double. {name} becomes their first name.' },
-      { at: 'text-send', title: 'See the cost first', text: 'It says how many texts it uses, then asks once more before anything goes out.' }
+      { at: 'text-send', title: 'See the cost first', text: 'It says how many texts it uses, then asks once more before anything goes out.' },
+      { at: 'text-saved', title: 'Bring your own numbers', text: 'Import a file once. The numbers stay here for every time you text.' }
     ]
   },
   team: {

@@ -1,0 +1,36 @@
+.clear { display: grid; justify-items: center; gap: 4px; }
+.clear svg { margin-bottom: 6px; color: var(--good); }
+.clear b { color: var(--ink); }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; margin-bottom: 10px; }
+.head h2 { display: flex; align-items: center; gap: 9px; font-size: 16px; }
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
+.photos { display: flex; gap: 8px; margin: 0 -16px; padding: 0 16px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; }
+.photos::-webkit-scrollbar { display: none; }
+.photos > span { position: relative; flex: none; width: 128px; aspect-ratio: 4 / 5; overflow: hidden; border-radius: 11px; background: var(--soft); scroll-snap-align: center; }
+.photos img { object-fit: cover; }
+.words { display: grid; gap: 6px; min-width: 0; }
+.name { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.name h3 { min-width: 0; font-size: 17px; overflow-wrap: anywhere; }
+.name b { flex: none; font-size: 17px; font-weight: 650; }
+.soft { color: var(--ink-2); font-size: 14.5px; overflow-wrap: anywhere; }
+.soft b { color: var(--ink); font-weight: 600; }
+.about { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.colours { display: grid; gap: 5px; margin: 3px 0; font-size: 14.5px; }
+.colours li { display: flex; align-items: baseline; gap: 9px; }
+.colours li > span:first-child { translate: 0 2px; }
+.colours b { font-weight: 600; }
+.answers { display: flex; flex-wrap: wrap; gap: 8px; align-self: end; }
+.card .answers > button:first-child { flex: 1 1 100%; }
+.card .answers > :not(:first-child) { flex: 1; }
+.line { display: grid; gap: 11px; padding: 14px 16px; }
+@media (min-width: 640px) {
+  .photos { margin: 0 -20px; padding: 0 20px; }
+  .card .answers > button:first-child { flex: 2; }
+}
+@media (min-width: 900px) {
+  .cards { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
+  .cards > :only-child { max-width: 640px; }
+  .line { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 20px; }
+  .line .answers { align-self: center; flex-wrap: nowrap; }
+}

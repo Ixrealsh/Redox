@@ -53,6 +53,13 @@ export async function listContacts(): Promise<CustomerContact[]> {
 export const contactsIn = (contacts: CustomerContact[], audience: BroadcastAudience): ParsedContact[] =>
   contacts.filter((contact) => matchesAudience(contact, audience)).map(({ msisdn, name }) => ({ msisdn, name }));
 
+/** Who a group is right now: customers, saved numbers or both, each number once. A customer's own name counts first. */
+export function peopleIn(contacts: CustomerContact[], saved: ParsedContact[], audience: BroadcastAudience): ParsedContact[] {
+  const byNumber = new Map<string, ParsedContact>(audience === 'saved' || audience === 'everyone' ? saved.map((person) => [person.msisdn, person]) : []);
+  for (const contact of contactsIn(contacts, audience)) byNumber.set(contact.msisdn, contact.name ? contact : { ...contact, name: byNumber.get(contact.msisdn)?.name });
+  return [...byNumber.values()];
+}
+
 export interface SmsCampaign {
   id: string;
   message: string;

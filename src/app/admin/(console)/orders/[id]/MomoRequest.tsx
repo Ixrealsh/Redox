@@ -1,7 +1,6 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { MobilePayIcon } from '@/components/ui/Icons';
 import { cedis } from '@/lib/activity';
 import { isPhonePayment } from '@/lib/in-person-payment';
@@ -15,8 +14,7 @@ import { toast } from '../../../_ui/toast';
 const NETWORKS = [['mtn', 'MTN'], ['vod', 'Telecel'], ['atl', 'AT Money']] as const;
 
 /** Asks the customer's own phone for the money, then watches for it. */
-export function MomoRequest({ order }: { order: Order }) {
-  const router = useRouter();
+export function MomoRequest({ order, onChanged }: { order: Order; /** Shows the order as it is now. */ onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   const [network, setNetwork] = useState('mtn');
   const [agreed, setAgreed] = useState(false);
@@ -26,6 +24,7 @@ export function MomoRequest({ order }: { order: Order }) {
   const sent = isPhonePayment(order.paymentReference);
   const phone = formatGhanaPhone(order.customerPhone);
 
+  const settled = useEffectEvent(onChanged);
   useEffect(() => {
     if (!sent) return;
     let looking = false;
@@ -35,18 +34,18 @@ export function MomoRequest({ order }: { order: Order }) {
       looking = true;
       try {
         const result = await call<{ changed: boolean }>('/api/admin/orders', 'POST', { action: 'verifyPayment', orderId: order.id });
-        if (result.changed) router.refresh();
+        if (result.changed) settled();
       } catch { /* The request is saved, and Paystack also tells the shop by itself. */ } finally { looking = false; }
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [sent, order.id, router]);
+  }, [sent, order.id]);
 
   const check = async () => {
     setBusy(true);
     try {
       const result = await call('/api/admin/orders', 'POST', { action: 'verifyPayment', orderId: order.id });
       setSaid(result.message ?? '');
-      router.refresh();
+      onChanged();
     } catch (error) { toast.bad(error); } finally { setBusy(false); }
   };
   const request = async () => {
@@ -60,7 +59,7 @@ export function MomoRequest({ order }: { order: Order }) {
     } catch (error) { toast.bad(error); } finally {
       once.current = false;
       setBusy(false);
-      router.refresh();
+      onChanged();
     }
   };
 

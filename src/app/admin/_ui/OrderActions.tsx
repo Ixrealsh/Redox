@@ -3,55 +3,44 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { QuickOrder } from '@/lib/order-steps';
-import { call } from './call';
 import { PrintIcon } from './icons';
 import { cx, ui } from './kit';
+import { useMove } from './MoveOrders';
 import { printSlips } from './print';
 import { useAsk } from './Sheet';
 import { toast } from './toast';
 
 /** The everyday jobs of an order, from wherever it is listed. */
-function useOrderActions(texts: boolean) {
+export function useOrderActions(texts: boolean, onDone?: () => void, onMoved?: (moved: number[]) => void) {
   const router = useRouter();
-  const { ask, sheet } = useAsk();
+  const { ask, sheet: question } = useAsk();
+  const { move, busy: moving, sheet: moves } = useMove({ texts, onDone: (moved) => { onDone?.(); onMoved?.(moved); } });
   const [busy, setBusy] = useState(false);
 
-  const run = async (work: () => Promise<void>) => {
+  const print = async (orders: QuickOrder[], onlyWaiting: boolean) => {
     if (busy) return;
     setBusy(true);
-    try { await work(); } catch (error) { toast.bad(error); } finally { setBusy(false); router.refresh(); }
+    try {
+      const { started, message } = await printSlips(orders.map((order) => order.id), onlyWaiting);
+      const [first] = orders;
+      // A slip of the finger is put right with one more tap.
+      toast.ok(message, orders.length === 1 && started.length ? { label: 'Undo', run: () => move([{ ...first!, status: 'Processing' }], 'Pending') } : undefined);
+    } catch (error) { toast.bad(error); } finally {
+      setBusy(false);
+      onDone?.();
+      router.refresh();
+    }
   };
-  const move = async (order: QuickOrder, from: string, to: string) => call<{ smsFailed?: boolean }>('/api/admin/orders', 'POST', { action: 'updateStatus', orderId: order.id, status: to, from });
-  /** A slip of the finger on a small button is put right with one more tap. */
-  const undo = (order: QuickOrder, now: string) => ({ label: 'Undo', run: () => void run(async () => { await move(order, now, order.status); toast.ok(`${order.number} is back where it was`); }) });
-
-  const print = (orders: QuickOrder[], onlyWaiting: boolean) => run(async () => {
-    const { started, message } = await printSlips(orders.map((order) => order.id), onlyWaiting);
-    toast.ok(message, orders.length === 1 && started.length ? undo(orders[0]!, 'Processing') : undefined);
-  });
   const goOn = (order: QuickOrder) => {
-    const { next } = order;
-    if (!next) return;
-    if (next.action === 'print') return void print([order], true);
-    const texting = next.action === 'send' && order.textsOnSend && texts;
-    const go = () => run(async () => {
-      const { message, smsFailed } = await move(order, order.status, next.status);
-      if (smsFailed) toast.bad(message); else toast.ok(message ?? 'Done', texting ? undefined : undo(order, next.status));
-    });
-    // A text can't be taken back and costs money, so that one asks first.
-    if (next.action !== 'send' || (!order.owes && !texting)) return void go();
-    ask({
-      title: order.owes ? 'Send it without payment?' : `${next.short}: ${order.number}?`,
-      body: <>{order.owes && <p>This order is not paid yet. Only send it if you know the money is coming.</p>}{texting && <p>{order.customer} gets a text about it.</p>}</>,
-      yes: order.owes ? 'Send it anyway' : 'Yes', run: go
-    });
+    if (order.next?.action === 'print') void print([order], true);
+    else if (order.next) move([order], order.next.status);
   };
-  return { ask, busy, goOn, print, sheet };
+  return { ask, busy: busy || moving, goOn, move, print, sheet: <>{question}{moves}</> };
 }
 
 /** Under or beside one order in a list: the next step, and its slip. */
-export function OrderActions({ order, may, texts, slipOnly = false }: { order: QuickOrder; may: { pack: boolean; print: boolean }; texts: boolean; slipOnly?: boolean }) {
-  const { busy, goOn, print, sheet } = useOrderActions(texts);
+export function OrderActions({ order, may, texts, slipOnly = false, onDone }: { order: QuickOrder; may: { pack: boolean; print: boolean }; texts: boolean; slipOnly?: boolean; onDone?: () => void }) {
+  const { busy, goOn, print, sheet } = useOrderActions(texts, onDone);
   const next = may.pack && (!slipOnly || order.next?.action === 'print') ? order.next : null;
   return (
     <>
@@ -73,10 +62,4 @@ export function PrintAll({ orders, className }: { orders: QuickOrder[]; classNam
       {sheet}
     </>
   );
-}
-
-/** At the top of an order: its slip again, as often as needed. */
-export function PrintButton({ order }: { order: QuickOrder }) {
-  const { busy, print } = useOrderActions(false);
-  return <button className={cx(ui.btn, ui.quiet, ui.small)} data-tour="print" disabled={busy} onClick={() => void print([order], false)} type="button"><PrintIcon size={18} />Print</button>;
 }

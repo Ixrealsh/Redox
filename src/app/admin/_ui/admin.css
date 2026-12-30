@@ -104,6 +104,9 @@ html:has([data-admin][data-theme='dark']) { background: #0f0f10; }
 [data-admin] ::selection { background: rgb(var(--tint) / 0.16); color: inherit; }
 @media (min-width: 1024px) { [data-admin] { --side: 244px; } }
 
+/* An open list is plain ink on paper, never the colours of its closed box: white letters on a white list look empty. */
+[data-admin] :is(option, optgroup) { background-color: var(--panel); color: var(--ink); }
+
 /* iPhones zoom the page into any box with smaller letters, and leave it zoomed: the next pop-up is then half off the screen. */
 @media (pointer: coarse) { [data-admin] :is(input, select, textarea) { font-size: 16px !important; } }
 

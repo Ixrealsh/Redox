@@ -3,7 +3,7 @@ import { activityQuery, claimUndo, ensureActivityTable, releaseUndo, type Stored
 import { orderDateWindow, type OrderDateFilter } from '@/lib/admin-metrics';
 import { deliverDueDbOrders, ensureOrdersSchema, mapOrderRow } from '@/lib/catalog-db';
 import { isDbConfigured, sql } from '@/lib/db';
-import { madeBy, moneyOf, quickOrder, stepOf, type MadeBy, type QuickOrder, type Tone } from '@/lib/order-steps';
+import { madeBy, missingText, moneyOf, movable, quickOrder, stepOf, type MadeBy, type Movable, type QuickOrder, type Tone } from '@/lib/order-steps';
 import { isRelayOrderActive } from '@/lib/relay-shared';
 import { soldKey, type Sold } from '@/lib/stock-watch';
 import type { Order } from '@/types/product';
@@ -33,11 +33,14 @@ const IN_TAB: Record<OrderTab, string> = {
   packing: "o.status = 'Processing'",
   sent: "o.status = 'Shipped'",
   done: "o.status = 'Delivered'",
-  unpaid: "o.order_number IS NULL AND o.status <> 'Cancelled'",
+  // Someone can also put a numbered order back to waiting for its money.
+  unpaid: "(o.order_number IS NULL OR o.status IN ('Awaiting Payment', 'Payment Failed')) AND o.status <> 'Cancelled'",
   cancelled: "o.status = 'Cancelled'"
 };
 /** Card and MoMo checkouts still unpaid after an hour. The automatic check normally settles these. */
 export const STUCK_PAYMENT = "o.payment_status = 'unpaid' AND o.payment_method = 'PAYSTACK' AND o.created_at < NOW() - INTERVAL '1 hour' AND o.created_at > NOW() - INTERVAL '7 days'";
+/** Relay asks more than the customer paid: someone has to say yes to the new price (needsRelayApproval). */
+export const RIDER_PRICE = "o.relay->>'errorCode' IN ('express_price_changed', 'pickup_price_changed', 'pickup_point_changed') AND jsonb_typeof(o.relay->'newPrice') = 'number' AND o.relay->>'deliveryId' IS NULL AND o.payment_status = 'paid' AND o.status IN ('Pending', 'Processing')";
 const RIDER_PROBLEM = "o.relay->>'error' IS NOT NULL AND o.relay->>'deliveryId' IS NULL AND o.payment_status = 'paid' AND o.status IN ('Pending', 'Processing')";
 const FROM: Record<string, string> = {
   website: "o.source <> 'admin'",
@@ -82,7 +85,11 @@ export interface OrderLine {
   problem: string | null;
   /** Who is packing it right now. */
   packer: string | null;
+  /** What the status list needs, whether it has a number or not. */
+  move: Movable;
   quick: QuickOrder | null;
+  /** A text the customer has not had. */
+  textMissing: 'sent' | 'confirmed' | null;
 }
 
 const like = (text: string) => `%${text.replace(/[%_\\]/g, '\\$&')}%`;
@@ -178,7 +185,9 @@ export async function listOrders(filters: OrderFilters): Promise<{ rows: OrderLi
       at: order.createdAt,
       problem: problemOf(order),
       packer: packers.get(order.id) ?? null,
-      quick: quickOrder(order)
+      move: movable(order),
+      quick: quickOrder(order),
+      textMissing: missingText(order)
     })),
     counts,
     tab,
@@ -351,7 +360,10 @@ export interface OrderPulse {
   toPack: number;
   packing: number;
   sent: number;
+  /** Riders not booked for another reason than their price. */
   riderProblems: number;
+  /** Riders that wait for a yes to a new price. */
+  riderPrices: number;
   stuckPayments: number;
   ordersToday: number;
   soldToday: number;
@@ -364,7 +376,7 @@ export async function getOrderPulse(): Promise<OrderPulse> {
   const today = new Date().toISOString().slice(0, 10);
   const [row] = await query(
     `SELECT COUNT(*) FILTER (WHERE ${IN_TAB.pack})::INT AS pack, COUNT(*) FILTER (WHERE ${IN_TAB.packing})::INT AS packing, COUNT(*) FILTER (WHERE ${IN_TAB.sent})::INT AS sent,
-      COUNT(*) FILTER (WHERE ${RIDER_PROBLEM})::INT AS rider, COUNT(*) FILTER (WHERE ${STUCK_PAYMENT})::INT AS stuck,
+      COUNT(*) FILTER (WHERE (${RIDER_PROBLEM}) AND NOT COALESCE(${RIDER_PRICE}, FALSE))::INT AS rider, COUNT(*) FILTER (WHERE ${RIDER_PRICE})::INT AS price, COUNT(*) FILTER (WHERE ${STUCK_PAYMENT})::INT AS stuck,
       COUNT(*) FILTER (WHERE o.order_number IS NOT NULL AND o.status <> 'Cancelled' AND o.created_at >= $1::timestamptz)::INT AS today,
       COALESCE(SUM(COALESCE(o.amount_paid, o.price)) FILTER (WHERE o.payment_status = 'paid' AND COALESCE(o.paid_at, o.created_at) >= $1::timestamptz), 0)::FLOAT AS sold,
       COALESCE(SUM(o.total_quantity) FILTER (WHERE o.payment_status = 'paid' AND COALESCE(o.paid_at, o.created_at) >= $1::timestamptz), 0)::INT AS items,
@@ -373,9 +385,16 @@ export async function getOrderPulse(): Promise<OrderPulse> {
     [`${today}T00:00:00Z`]
   );
   return {
-    toPack: row.pack, packing: row.packing, sent: row.sent, riderProblems: row.rider, stuckPayments: row.stuck,
+    toPack: row.pack, packing: row.packing, sent: row.sent, riderProblems: row.rider, riderPrices: row.price, stuckPayments: row.stuck,
     ordersToday: row.today, soldToday: Number(row.sold) || 0, itemsToday: row.items, lastPaidAt: row.last_paid ? new Date(row.last_paid).toISOString() : null
   };
+}
+
+/** Paid orders whose rider now costs more than the customer paid, oldest first. */
+export async function listRiderPrices(): Promise<Order[]> {
+  if (!isDbConfigured) return [];
+  await ensureOrdersSchema();
+  return (await query(`SELECT o.* FROM orders o WHERE ${RIDER_PRICE} ORDER BY o.created_at ASC LIMIT 50`, [])).map(mapOrderRow);
 }
 
 /** Website orders paid since the open screen last looked, for the "new paid order" message. */

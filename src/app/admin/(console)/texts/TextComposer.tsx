@@ -3,21 +3,35 @@
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { estimateBroadcast, MAX_BROADCAST_CHARS, parseNumberList, personalizeSms, type BroadcastAudience } from '@/lib/sms-broadcast';
+import type { SavedBatch } from '@/lib/saved-contacts-db';
 import type { SmsCampaign } from '@/lib/sms-broadcast-db';
 import { call } from '../../_ui/call';
+import { ImportIcon } from '../../_ui/icons';
 import { Block, cx, Field, ui, when } from '../../_ui/kit';
 import { useAsk } from '../../_ui/Sheet';
 import { toast } from '../../_ui/toast';
+import { SavedNumbers } from './SavedNumbers';
 import styles from './Texts.module.css';
 
 type Counts = { sent: number; failed: number; waiting: number };
 const newId = () => (typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `sms-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 const people = (count: number) => `${count.toLocaleString('en-GH')} ${count === 1 ? 'person' : 'people'}`;
 
-export function TextComposer({ groups, campaigns, left, problem }: { groups: { id: BroadcastAudience; label: string; hint: string; count: number }[]; campaigns: SmsCampaign[]; left: number | null; problem: string | null }) {
+export function TextComposer({ groups, batches, campaigns, left, problem, importing: first }: { groups: { id: BroadcastAudience; label: string; hint: string; count: number }[]; batches: SavedBatch[]; campaigns: SmsCampaign[]; left: number | null; problem: string | null; /** Opens with the pop-up for a file. */ importing: boolean }) {
   const router = useRouter();
   const { ask, sheet } = useAsk();
   const [to, setTo] = useState<BroadcastAudience>('paid');
+  const [importing, setImporting] = useState(first);
+  // "Import phone numbers" picked in the search box while this page was open already.
+  const [asked, setAsked] = useState(first);
+  if (asked !== first) {
+    setAsked(first);
+    if (first) setImporting(true);
+  }
+  const showImport = (open: boolean) => {
+    setImporting(open);
+    if (!open && first) router.replace('/admin/texts', { scroll: false });
+  };
   const [numbers, setNumbers] = useState('');
   const [message, setMessage] = useState('');
   const [going, setGoing] = useState<({ total: number } & Counts) | null>(null);
@@ -25,6 +39,7 @@ export function TextComposer({ groups, campaigns, left, problem }: { groups: { i
 
   const typed = parseNumberList(numbers);
   const group = groups.find((entry) => entry.id === to)!;
+  const saved = groups.find((entry) => entry.id === 'saved')!.count;
   const total = group.count + typed.contacts.length;
   // Names make some texts a little longer; ten letters is a normal first name.
   const { maxLength, segments } = estimateBroadcast(message, ['Emmanuella']);
@@ -68,6 +83,13 @@ export function TextComposer({ groups, campaigns, left, problem }: { groups: { i
       } else toast.bad(error);
     }
   };
+  const keepTyped = async () => {
+    try {
+      const { message: said } = await call('/api/admin/contacts', 'POST', { action: 'add', numbers });
+      toast.ok(said ?? 'Saved');
+    } catch (error) { toast.bad(error); }
+    router.refresh();
+  };
   const askSend = () => ask({
     title: `Text ${people(total)}?`,
     body: <><p>It goes out at once and can’t be taken back. It uses about <b style={{ color: 'var(--ink)' }}>{credits.toLocaleString('en-GH')} texts</b> of your Hubtel credit.</p><p className={ui.note} style={{ whiteSpace: 'pre-wrap', color: 'var(--ink)' }}>{personalizeSms(message, 'Ama')}</p></>,
@@ -85,14 +107,15 @@ export function TextComposer({ groups, campaigns, left, problem }: { groups: { i
         </Block>
       ) : (
         <>
-          <Block title="Who gets it?" tour="text-who">
+          <Block action={<button className={cx(ui.btn, ui.quiet, ui.small)} onClick={() => showImport(true)} type="button"><ImportIcon size={18} />Import numbers</button>} title="Who gets it?" tour="text-who">
             <div aria-label="Who gets it" className={styles.groups} role="radiogroup">
-              {groups.map((entry) => <button aria-checked={to === entry.id} className={cx(styles.group, to === entry.id && styles.groupOn)} key={entry.id} onClick={() => setTo(entry.id)} role="radio" type="button"><span><b>{entry.label}</b><small>{entry.hint}</small></span>{entry.id !== 'none' && <em>{entry.count.toLocaleString('en-GH')}</em>}</button>)}
+              {groups.map((entry) => <button aria-checked={to === entry.id} className={cx(styles.group, to === entry.id && styles.groupOn)} key={entry.id} onClick={() => { setTo(entry.id); if (entry.id === 'saved' && !saved) showImport(true); }} role="radio" type="button"><span><b>{entry.label}</b><small>{entry.id === 'saved' && !saved ? 'Import a file to start' : entry.hint}</small></span>{entry.id !== 'none' && <em>{entry.count.toLocaleString('en-GH')}</em>}</button>)}
             </div>
             <details className={styles.typed} open={to === 'none' || Boolean(numbers)}>
               <summary>Type or paste numbers</summary>
               <textarea aria-label="Phone numbers" className={ui.input} onChange={(event) => setNumbers(event.target.value)} placeholder={'024 123 4567\nAma 055 000 0000'} rows={3} value={numbers} />
               {numbers.trim() && <p className={typed.invalid.length ? ui.wrong : ui.help}>{people(typed.contacts.length)} added{typed.invalid.length > 0 && `. Not Ghana mobile numbers: ${typed.invalid.slice(0, 3).join(', ')}${typed.invalid.length > 3 ? '…' : ''}`}</p>}
+              {typed.contacts.length > 0 && <button className={cx(ui.link, styles.keep)} onClick={() => void keepTyped()} type="button">Save {typed.contacts.length === 1 ? 'it' : 'them'} for next time</button>}
             </details>
           </Block>
           <Block title="What does it say?" tour="text-words">
@@ -108,6 +131,8 @@ export function TextComposer({ groups, campaigns, left, problem }: { groups: { i
           <button className={cx(ui.btn, ui.main)} data-tour="text-send" disabled={Boolean(blocked)} onClick={askSend} type="button">{blocked ?? `Send to ${people(total)}, about ${credits.toLocaleString('en-GH')} texts`}</button>
         </>
       )}
+
+      {!going && <SavedNumbers batches={batches} importing={importing} onDone={() => setTo('saved')} onImport={showImport} total={saved} />}
 
       {campaigns.length > 0 && (
         <section aria-labelledby="before" className={ui.mt}>

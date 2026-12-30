@@ -5,7 +5,8 @@ import { getShopSettings, smsUsedToday } from '@/lib/admin-settings-db';
 import { requireStaff } from '@/lib/admin-auth';
 import { getSmsStatus, sendBroadcastSms, SMS_HELD_TEXT } from '@/lib/sms';
 import { AUDIENCES, BROADCAST_BATCH_SIZE, estimateBroadcast, MAX_BROADCAST_CHARS, MAX_BROADCAST_RECIPIENTS, parseNumberList, personalizeSms, type BroadcastAudience, type ParsedContact } from '@/lib/sms-broadcast';
-import { campaignCounts, contactsIn, listContacts, markPeople, sentToday, startCampaign, stopCampaign, takeBatch } from '@/lib/sms-broadcast-db';
+import { listSavedNumbers } from '@/lib/saved-contacts-db';
+import { campaignCounts, listContacts, markPeople, peopleIn, sentToday, startCampaign, stopCampaign, takeBatch } from '@/lib/sms-broadcast-db';
 
 export const dynamic = 'force-dynamic';
 // One batch is at most 25 texts, five at a time, each given 8 seconds.
@@ -42,7 +43,10 @@ export async function POST(request: Request) {
       if (!AUDIENCES.some((entry) => entry.id === body.audience)) return no('Choose who gets it.', 400);
       const typed = parseNumberList(body.numbers);
       const byNumber = new Map<string, ParsedContact>(typed.contacts.map((contact) => [contact.msisdn, contact]));
-      if (body.audience !== 'none') for (const contact of contactsIn(await listContacts(), body.audience as BroadcastAudience)) byNumber.set(contact.msisdn, contact);
+      if (body.audience !== 'none') {
+        const [contacts, saved] = await Promise.all([listContacts(), listSavedNumbers()]);
+        for (const person of peopleIn(contacts, saved, body.audience as BroadcastAudience)) byNumber.set(person.msisdn, person);
+      }
       const people = [...byNumber.values()];
       if (!people.length) return no('Nobody matches, so there is no one to text.', 400);
       if (people.length > MAX_BROADCAST_RECIPIENTS) return no(`At most ${MAX_BROADCAST_RECIPIENTS} people at once.`, 400);

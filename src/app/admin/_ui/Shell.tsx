@@ -7,8 +7,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ChevronRightIcon, MenuIcon, PlusIcon, SearchIcon, StorefrontIcon, XIcon } from '@/components/ui/Icons';
 import type { SearchHits } from '@/app/api/admin/search/route';
 import { describeNewlyPaid, isPaymentCheckDue, ORDER_POLL_MS, PAYMENT_CHECK_STORAGE_KEY, RESYNC_ON_RETURN_MS } from '@/lib/order-auto-sync';
+import { orderHref } from '@/lib/order-steps';
 import { can, roleLabel, type Staff } from '@/lib/staff-permissions';
 import { tourFor } from '@/lib/tours';
+import { CHANGED } from './call';
 import { useDialog, useRoomAboveKeyboard } from './dialog';
 import { HelpIcon, MoonIcon, SignOutIcon, SunIcon } from './icons';
 import { findJobs, noteUse, packs, printsSlips, usualJobs, type Job } from './jobs';
@@ -96,7 +98,7 @@ function useLive(staff: Staff): Record<string, number> {
         const data = await response.json();
         since = data.now;
         setCounts(data.counts);
-        if (data.paid.length) toast.ok(describeNewlyPaid(data.paid), { label: 'Open', run: () => router.push(data.paid.length === 1 ? `/admin/orders/${data.paid[0].id}` : '/admin/orders?tab=pack') });
+        if (data.paid.length) toast.ok(describeNewlyPaid(data.paid), { label: 'Open', run: () => router.push(data.paid.length === 1 ? orderHref({ id: data.paid[0].id, number: data.paid[0].orderNumber }) : '/admin/orders?tab=pack') });
         // Someone typing or choosing in a sheet keeps their place; the next look catches up.
         const free = !document.querySelector('dialog[open]') && !document.querySelector('[data-unsaved]');
         if (stamp !== null && stamp !== data.stamp && free) router.refresh();
@@ -110,10 +112,16 @@ function useLive(staff: Staff): Record<string, number> {
     const onReturn = () => { if (Date.now() - last >= RESYNC_ON_RETURN_MS) void look(); };
     void look();
     const timer = window.setInterval(look, ORDER_POLL_MS);
+    // Someone just did something here: the numbers follow at once, not half a minute later.
+    let soon = 0;
+    const onChange = () => { window.clearTimeout(soon); soon = window.setTimeout(look, 700); };
+    window.addEventListener(CHANGED, onChange);
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('online', onReturn);
     return () => {
       window.clearInterval(timer);
+      window.clearTimeout(soon);
+      window.removeEventListener(CHANGED, onChange);
       document.removeEventListener('visibilitychange', onReturn);
       window.removeEventListener('online', onReturn);
     };
@@ -141,6 +149,7 @@ export function Shell({ staff, theme: first, children }: { staff: Staff; theme: 
   const daily = places.filter((place) => ['/admin', '/admin/orders', '/admin/products', '/admin/chats'].includes(place.href)).slice(0, sells || adds ? 3 : 4);
   const slots = [...daily.slice(0, 2), ...(sells || adds ? [null] : []), ...daily.slice(2)];
   const hidden = places.filter((place) => !daily.includes(place));
+  const behind = hidden.reduce((sum, place) => sum + (place.calm ? 0 : waiting(place, counts)), 0);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -226,7 +235,7 @@ export function Shell({ staff, theme: first, children }: { staff: Staff; theme: 
             </Link>
           );
         })}
-        <button aria-haspopup="dialog" className={cx(styles.slot, hidden.some((place) => isHere(path, place.href)) && styles.slotOn)} onClick={() => setMenu(true)} type="button"><MenuIcon size={22} />More</button>
+        <button aria-haspopup="dialog" className={cx(styles.slot, hidden.some((place) => isHere(path, place.href)) && styles.slotOn)} onClick={() => setMenu(true)} type="button"><MenuIcon size={22} />More{behind > 0 && <span className={styles.dot}>{behind > 99 ? '99+' : behind}</span>}</button>
       </nav>}
 
       {menu && (

@@ -9,6 +9,7 @@ import { cedis } from '@/lib/activity';
 import { describeDelivery, GHANA_REGIONS } from '@/lib/delivery';
 import { getVariantStockLabel, getVariantStockLimit, isProductVisible, isVariantInStock } from '@/lib/inventory';
 import { resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
+import { orderHref } from '@/lib/order-steps';
 import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
 import { colorImage, coverImage, sizeRank, swatchBackground } from '@/lib/product-display';
 import { effectiveUnitPrice, quantityByProduct } from '@/lib/wholesale';
@@ -183,7 +184,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
         });
         if (order) {
           toast.ok('Saved');
-          router.push(`/admin/orders/${order.id}`);
+          router.push(orderHref({ id: order.id, number: order.orderNumber }));
           router.refresh();
         } else setMade(result);
       } catch (error) {
@@ -233,7 +234,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
         <div className={cx(ui.grid1, styles.doneButtons)}>
           {!waits && <button className={cx(ui.btn, ui.main)} onClick={() => void printSlips([made.order.id]).then(({ message }) => toast.ok(message), toast.bad)} type="button"><PrintIcon />Print slip</button>}
           <button className={cx(ui.btn, waits ? ui.main : ui.quiet)} onClick={again} type="button"><PlusIcon size={16} />Another sale</button>
-          <Link className={cx(ui.btn, ui.quiet)} href={`/admin/orders/${made.order.id}`}>Open the order</Link>
+          <Link className={cx(ui.btn, ui.quiet)} href={orderHref({ id: made.order.id, number: made.order.orderNumber })}>Open the order</Link>
         </div>
       </div>
     );
@@ -261,7 +262,7 @@ export function SaleForm({ products, order, texts }: { products: Product[]; orde
 
   return (
     <div className={cx(ui.page, styles.sale)} data-tour-now={step === 2 && !order ? 'sale-pay' : 'sale'} data-unsaved={lines.length ? '' : undefined}>
-      <PageTop back={order ? { href: `/admin/orders/${order.id}`, label: 'the order' } : { href: '/admin/orders', label: 'Orders' }} title={order ? `Edit ${order.orderNumber ?? 'order'}` : 'New sale'} />
+      <PageTop back={order ? { href: orderHref({ id: order.id, number: order.orderNumber }), label: 'the order' } : { href: '/admin/orders', label: 'Orders' }} title={order ? `Edit ${order.orderNumber ?? 'order'}` : 'New sale'} />
       <ol className={styles.steps} data-tour="sale-steps">
         {steps.map((label, index) => (
           <li key={label}><button aria-current={step === index ? 'step' : undefined} disabled={saving || (index > step && Boolean(problem || problems.slice(0, index).some(Boolean)))} onClick={() => go(index)} type="button"><span>{index < step ? <CheckIcon size={13} /> : index + 1}</span>{label}</button></li>

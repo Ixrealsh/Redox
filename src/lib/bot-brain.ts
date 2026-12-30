@@ -176,3 +176,19 @@ export async function waitingCount(): Promise<number> {
   const [row]: any[] = await sql`SELECT (SELECT COUNT(*) FROM bot_inbox WHERE status = 'open') + (SELECT COUNT(*) FROM bot_questions WHERE status = 'open') AS n`;
   return num(row?.n);
 }
+
+/** Orders that stand still until someone says yes: to the order itself, or to the money the customer says they sent. */
+const GO_AHEAD = ['', 'review', 'payment_claimed'];
+export const needsGoAhead = (item: Pick<BotInboxItem, 'kind' | 'status' | 'stage'>): boolean => item.kind === 'order' && item.status === 'open' && GO_AHEAD.includes(item.stage);
+
+/** The same, split up for the admin's own list: chats, orders that need an OK, and answers it wants to learn. */
+export async function botWaiting(): Promise<{ chats: number; orders: number; answers: number }> {
+  await ensureBotTables();
+  const [row]: any[] = await sql`
+    SELECT (SELECT COUNT(*) FROM bot_inbox WHERE status = 'open') + (SELECT COUNT(*) FROM bot_questions WHERE status = 'open') AS open,
+      (SELECT COUNT(*) FROM bot_inbox WHERE status = 'open' AND kind = 'order' AND stage = ANY(${GO_AHEAD}::text[])) AS orders,
+      (SELECT COUNT(*) FROM bot_knowledge WHERE source = 'suggested') AS answers
+  `;
+  const orders = num(row?.orders);
+  return { chats: num(row?.open) - orders, orders, answers: num(row?.answers) };
+}

@@ -11,7 +11,7 @@ export const MAX_BROADCAST_CHARS = 459;
 /** Numbers per request: small enough that one request never nears a timeout. */
 export const BROADCAST_BATCH_SIZE = 25;
 /** Numbers in one send. A guard against a paste gone wrong, not a business limit. */
-export const MAX_BROADCAST_RECIPIENTS = 5000;
+export const MAX_BROADCAST_RECIPIENTS = 20_000;
 
 /**
  * Ghana mobile numbers only: 233 then a 2x/5x network prefix. Landlines and
@@ -250,9 +250,11 @@ export function collectCustomerContacts(orders: ContactOrder[]): CustomerContact
   return [...byPhone.values()].sort((a, b) => Date.parse(b.lastOrderAt) - Date.parse(a.lastOrderAt));
 }
 
-export type BroadcastAudience = 'all' | 'paid' | 'unpaid' | 'recent' | 'repeat' | 'instore' | 'online' | 'none';
+export type BroadcastAudience = 'saved' | 'everyone' | 'all' | 'paid' | 'unpaid' | 'recent' | 'repeat' | 'instore' | 'online' | 'none';
 
 export const AUDIENCES: { id: BroadcastAudience; label: string; hint: string }[] = [
+  { id: 'saved', label: 'Saved numbers', hint: 'The ones you brought in' },
+  { id: 'everyone', label: 'Everyone', hint: 'All customers and saved numbers, each once' },
   { id: 'all', label: 'All customers', hint: 'Everyone who has ordered' },
   { id: 'paid', label: 'Paying customers', hint: 'At least one paid order' },
   { id: 'unpaid', label: 'Never paid', hint: 'Started checkout, never paid: win them back' },
@@ -265,6 +267,7 @@ export const AUDIENCES: { id: BroadcastAudience; label: string; hint: string }[]
 
 export function matchesAudience(contact: CustomerContact, audience: BroadcastAudience, now = Date.now()): boolean {
   switch (audience) {
+    case 'everyone':
     case 'all':
       return true;
     case 'paid':
@@ -279,6 +282,8 @@ export function matchesAudience(contact: CustomerContact, audience: BroadcastAud
       return contact.inStore;
     case 'online':
       return contact.online;
+    // Saved numbers are kept apart from customers (saved-contacts-db.ts).
+    case 'saved':
     case 'none':
       return false;
   }

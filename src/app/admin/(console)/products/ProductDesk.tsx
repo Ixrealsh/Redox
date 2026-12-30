@@ -17,8 +17,9 @@ import { call } from '../../_ui/call';
 import { PrintIcon } from '../../_ui/icons';
 import { Block, cx, Facts, Field, Status, ui, when } from '../../_ui/kit';
 import { POPUP_BLOCKED, printHtml } from '../../_ui/print';
-import { Sheet, useAsk } from '../../_ui/Sheet';
+import { useAsk } from '../../_ui/Sheet';
 import { toast } from '../../_ui/toast';
+import { DeclineSheet } from './DeclineSheet';
 import { Photos } from './Photos';
 import styles from './Product.module.css';
 
@@ -264,15 +265,5 @@ function Sizes({ colour, onChange, tour }: { colour: ColourFields; onChange: (si
         <button className={cx(ui.btn, ui.quiet)} disabled={!adding.trim()} onClick={add} type="button">Add</button>
       </div>
     </div>
-  );
-}
-
-function DeclineSheet({ name, onSend, onClose }: { name: string; onSend: (reason: string) => Promise<void>; onClose: () => void }) {
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  return (
-    <Sheet footer={<button className={cx(ui.btn, ui.main)} disabled={busy || !reason.trim()} onClick={() => { setBusy(true); void onSend(reason).finally(() => setBusy(false)); }} type="button">{busy ? 'Sending…' : 'Send it back'}</button>} onClose={onClose} title="What should change?">
-      <Field help={`${name} sees this and can fix it.`} id="reason" label="Tell them"><textarea className={ui.input} id="reason" maxLength={300} onChange={(event) => setReason(event.target.value)} placeholder="The photos are dark. Please take them again." value={reason} /></Field>
-    </Sheet>
   );
 }

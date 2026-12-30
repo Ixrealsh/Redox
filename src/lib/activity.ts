@@ -57,6 +57,8 @@ const ACTIONS: Record<string, string> = {
   team_password_link: 'Made a new-password link',
   team_new_password: 'Chose a new password',
   customers_texted: 'Texted customers',
+  numbers_saved: 'Saved phone numbers',
+  numbers_removed: 'Removed phone numbers',
   delivery_changed: 'Changed delivery',
   settings_changed: 'Changed the settings',
   bot_changed: 'Changed the WhatsApp bot',

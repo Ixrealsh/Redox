@@ -7,13 +7,16 @@ import { listActivity } from '@/lib/activity-db';
 import { getHome } from '@/lib/admin-home';
 import { listOrders } from '@/lib/admin-orders-db';
 import { staffPage } from '@/lib/admin-page';
+import { smsAllowed } from '@/lib/admin-settings';
+import { getShopSettings } from '@/lib/admin-settings-db';
 import { OWNER_NAME } from '@/lib/staff-db';
 import { can, canAny } from '@/lib/staff-permissions';
 import { AdminInstallBanner } from '../AdminInstall';
 import { ActivityList } from '../_ui/ActivityList';
 import { packs, printsSlips } from '../_ui/jobs';
 import { cx, LinkRow, PageTitle, ui } from '../_ui/kit';
-import { OrderActions, PrintAll } from '../_ui/OrderActions';
+import { PrintAll } from '../_ui/OrderActions';
+import { OrderList } from './orders/OrderList';
 
 export const metadata: Metadata = { title: 'Home' };
 
@@ -32,8 +35,8 @@ export default async function HomePage({ searchParams }: PageProps<'/admin'>) {
   // The "Change this picture" link on the shop's own homepage.
   if ((await searchParams).edit === 'homepage') redirect('/admin/homepage');
   const everyone = can(staff, 'activity');
-  const [home, activity, toPack] = await Promise.all([
-    getHome(staff), listActivity({ limit: 6, quiet: true, ...(everyone ? {} : { who: staff.id }) }), packs(staff) ? listOrders({ tab: 'pack' }) : null
+  const [home, activity, toPack, settings] = await Promise.all([
+    getHome(staff), listActivity({ limit: 6, quiet: true, ...(everyone ? {} : { who: staff.id }) }), packs(staff) ? listOrders({ tab: 'pack' }) : null, getShopSettings()
   ]);
   const { orders, products } = home;
   const waiting = toPack?.rows.flatMap((row) => (row.quick ? [{ ...row, quick: row.quick }] : [])) ?? [];
@@ -65,15 +68,8 @@ export default async function HomePage({ searchParams }: PageProps<'/admin'>) {
           {waiting.length > 0 && (
             <section aria-labelledby="pack" data-tour="pack">
               <div className={ui.sectionTitle} style={{ alignItems: 'center' }}><h2 id="pack">To pack <span style={{ color: 'var(--ink-3)', fontWeight: 500 }}>{toPack!.total}</span></h2><PrintAll orders={waiting.map((row) => row.quick)} /></div>
-              <ul className={cx(ui.panel, ui.rows)}>
-                {waiting.slice(0, FIRST_FEW).map((row) => (
-                  <li className={ui.beside} key={row.id}>
-                    <Link className={ui.row} href={`/admin/orders/${row.id}`}><span className={ui.rowMain}><span className={ui.rowTitle}>{row.customer}</span><span className={ui.rowText}>{row.what}{row.more > 0 && ` and ${row.more} more`}</span></span></Link>
-                    <div className={ui.actions}><OrderActions may={{ pack: true, print: printsSlips(staff) }} order={row.quick} texts={false} /></div>
-                  </li>
-                ))}
-                {toPack!.total > FIRST_FEW && <li><LinkRow href="/admin/orders?tab=pack" title={`See all ${toPack!.total}`} /></li>}
-              </ul>
+              <OrderList may={{ pack: true, print: printsSlips(staff), remove: can(staff, 'orders_remove') }} me={staff.name} now={new Date().toISOString()} rows={waiting.slice(0, FIRST_FEW)} short texts={smsAllowed(settings, 'sent')} />
+              {toPack!.total > FIRST_FEW && <div className={ui.panel} style={{ marginTop: 10 }}><LinkRow href="/admin/orders?tab=pack" title={`See all ${toPack!.total}`} /></div>}
             </section>
           )}
           <section aria-labelledby="needs" data-tour="needs">

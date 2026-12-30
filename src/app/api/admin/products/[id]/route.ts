@@ -44,7 +44,7 @@ export async function PATCH(request: Request, { params }: RouteContext<'/api/adm
     const result = await saveProduct(auth.staff, id, fields.data, stock.data as Variant[]);
     if (result.ok && item.approval === 'declined') {
       await askAgain(id);
-      if (!can(auth.staff, 'products_publish')) alertTeam('approve', { title: 'A product was fixed', body: `${result.product.product.name} waits for your OK again.`, url: `/admin/products/${id}` });
+      if (!can(auth.staff, 'products_publish')) alertTeam('approve', { title: 'A product was fixed', body: `${result.product.product.name} waits for your OK again.`, url: '/admin/approvals' });
     }
     return answer(result, 'Saved');
   } catch (error) {

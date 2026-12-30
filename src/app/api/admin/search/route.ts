@@ -4,7 +4,7 @@ import { listOrders } from '@/lib/admin-orders-db';
 import { listAdminProducts } from '@/lib/admin-products-db';
 import { cedis } from '@/lib/activity';
 import { getProductStockSummary } from '@/lib/inventory';
-import type { QuickOrder } from '@/lib/order-steps';
+import { orderHref, type QuickOrder } from '@/lib/order-steps';
 import { can, canAny } from '@/lib/staff-permissions';
 
 export const dynamic = 'force-dynamic';
@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     ]);
     const hits: SearchHits = {
       orders: (orders?.rows ?? []).slice(0, 8).map((row) => ({
-        id: String(row.id), href: `/admin/orders/${row.id}`, title: `${row.number ?? 'Not paid'} · ${row.customer}`, detail: `${cedis(row.total)} · ${row.step.label} · ${row.what}`, photo: row.photo, quick: row.quick
+        id: String(row.id), href: orderHref(row), title: `${row.number ?? 'Not paid'} · ${row.customer}`, detail: `${cedis(row.total)} · ${row.step.label} · ${row.what}`, photo: row.photo, quick: row.quick
       })),
       products: products
         .filter(({ product }) => { const text = plain(`${product.name} ${product.category} ${product.colors.join(' ')} ${product.slug}`); return words.every((word) => text.includes(word)); })

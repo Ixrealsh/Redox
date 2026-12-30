@@ -1,0 +1,11 @@
+/* The step of an order, as a coloured list to pick from. */
+.picker { --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23858078' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); min-width: 0; min-height: 40px; padding: 0 32px 0 13px; border: 1px solid color-mix(in srgb, currentcolor 32%, transparent); border-radius: 11px; background: var(--tone-bg) var(--arrow) no-repeat right 9px center; color: var(--tone); font-size: 14.5px; font-weight: 600; line-height: 1.2; text-overflow: ellipsis; appearance: none; cursor: pointer; transition: border-color 120ms; }
+.picker:hover { border-color: currentcolor; }
+.picker:disabled { opacity: 0.6; }
+/* The open list is always plain ink on paper, whatever the closed box looks like. */
+.picker option { background: var(--panel); color: var(--ink); font-weight: 500; }
+.todo { --tone: var(--warn); --tone-bg: var(--warn-bg); }
+.moving { --tone: var(--move); --tone-bg: var(--move-bg); }
+.good { --tone: var(--good); --tone-bg: var(--good-bg); }
+.bad { --tone: var(--bad); --tone-bg: var(--bad-bg); }
+.off { --tone: var(--ink-2); --tone-bg: var(--soft); }

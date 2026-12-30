@@ -20,7 +20,7 @@ export async function POST(request: Request) {
     const publish = can(auth.staff, 'products_publish');
     const saved = await createProduct(auth.staff, parsed.data, { publish });
     if (publish) for (const path of ['/', '/shop']) revalidatePath(path);
-    else alertTeam('approve', { title: 'A product waits for your OK', body: `${saved.product.name}, added by ${auth.staff.name}`, url: `/admin/products/${saved.product.id}` });
+    else alertTeam('approve', { title: 'A product waits for your OK', body: `${saved.product.name}, added by ${auth.staff.name}`, url: '/admin/approvals' });
     return NextResponse.json({ success: true, id: saved.product.id, waiting: !publish });
   } catch (error) {
     console.error('[products] Adding failed:', error);
