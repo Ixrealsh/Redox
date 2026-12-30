@@ -13,10 +13,10 @@ type Tab = 'inbox' | 'teach' | 'learning' | 'settings';
 const REFRESH_MS = 20000;
 
 /** The WhatsApp bot: what it needs from the team, what it knows, how it learns, and how it behaves. */
-export function BotPanel({ owner }: { owner: boolean }) {
+export function BotPanel({ owner, start = 'inbox' }: { owner: boolean; start?: Tab }) {
   const [data, setData] = useState<BotData | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [tab, setTab] = useState<Tab>('inbox');
+  const [tab, setTab] = useState<Tab>(start);
   const [busy, setBusy] = useState('');
   const [loadedAt, setLoadedAt] = useState(0);
   const [toast, setToast] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);

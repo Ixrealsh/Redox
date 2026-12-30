@@ -11,14 +11,14 @@ import { orderHref } from '@/lib/order-steps';
 import { swatchBackground } from '@/lib/product-display';
 import { ActivityList } from '../../_ui/ActivityList';
 import { call } from '../../_ui/call';
-import { cx, LinkRow, Thumb, ui, when } from '../../_ui/kit';
+import { cx, Thumb, ui, when } from '../../_ui/kit';
 import { useAsk } from '../../_ui/Sheet';
 import { toast } from '../../_ui/toast';
 import { DeclineSheet } from '../products/DeclineSheet';
 import styles from './Approvals.module.css';
 
 /** Everything that waits, each with its own yes and no. What is decided leaves the list at once. */
-export function ApprovalList({ products, prices, chats, answers, sentBack, lately, now }: Approvals & { now: string }) {
+export function ApprovalList({ products, prices, sentBack, lately, now }: Approvals & { now: string }) {
   const router = useRouter();
   const { ask, sheet } = useAsk();
   const [busy, setBusy] = useState<string | null>(null);
@@ -27,8 +27,8 @@ export function ApprovalList({ products, prices, chats, answers, sentBack, latel
   const [done, setDone] = useState<string[]>([]);
   const at = new Date(now);
   const left = <T,>(list: T[], key: (item: T) => string) => list.filter((item) => !done.includes(key(item)));
-  const waiting = { products: left(products, (item) => item.id), prices: left(prices, (item) => `price-${item.orderId}`), answers: left(answers, (item) => `note-${item.id}`) };
-  const total = waiting.products.length + waiting.prices.length + waiting.answers.length + chats.length;
+  const waiting = { products: left(products, (item) => item.id), prices: left(prices, (item) => `price-${item.orderId}`) };
+  const total = waiting.products.length + waiting.prices.length;
 
   const decide = async (key: string, work: () => Promise<{ message?: string }>, said: string, more?: { label: string; run: () => void }) => {
     if (busy) return false;
@@ -79,7 +79,7 @@ export function ApprovalList({ products, prices, chats, answers, sentBack, latel
         <div className={cx(ui.panel, ui.empty, ui.mt, styles.clear)}>
           <CheckIcon size={26} />
           <p><b>Nothing waits for you</b></p>
-          <p>New products from your team, and anything else that needs your OK, show up here.</p>
+          <p>New products from your team, and delivery prices that went up, show up here.</p>
         </div>
       )}
 
@@ -108,30 +108,6 @@ export function ApprovalList({ products, prices, chats, answers, sentBack, latel
                 <div className={styles.answers}>
                   <button className={cx(ui.btn, ui.main, ui.small)} disabled={Boolean(busy)} onClick={() => book(order)} type="button">{busy === `price-${order.orderId}` ? 'Booking…' : `Book at ${cedis(order.price)}`}</button>
                   <Link className={cx(ui.btn, ui.quiet, ui.small)} href={orderHref({ id: order.orderId, number: order.number })}>Open order</Link>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {chats.length > 0 && (
-        <section aria-labelledby="bot-orders" className={ui.mt2}>
-          <div className={styles.head}><h2 id="bot-orders">WhatsApp orders <span className={ui.count}>{chats.length}</span></h2></div>
-          <div className={cx(ui.panel, ui.rows)}>{chats.map((item) => <LinkRow detail={`${item.who} · ${when(item.at, at)} · ${item.paid ? 'They say they paid. Check the money.' : 'Waits for your go-ahead'}`} href="/admin/chats" key={item.id} title={item.title} />)}</div>
-        </section>
-      )}
-
-      {waiting.answers.length > 0 && (
-        <section aria-labelledby="bot-answers" className={ui.mt2}>
-          <div className={styles.head}><h2 id="bot-answers">Answers the bot learned <span className={ui.count}>{waiting.answers.length}</span></h2></div>
-          <ul className={cx(ui.panel, ui.rows)}>
-            {waiting.answers.map((note) => (
-              <li className={styles.line} key={note.id}>
-                <div><p><b>{note.topic}</b></p><p className={styles.soft}>{note.content}</p></div>
-                <div className={styles.answers}>
-                  <button className={cx(ui.btn, ui.main, ui.small)} disabled={Boolean(busy)} onClick={() => void decide(`note-${note.id}`, () => call('/api/admin/bot', 'POST', { action: 'note.save', ...note }), 'The bot uses this answer now')} type="button">It is right</button>
-                  <button className={cx(ui.btn, ui.quiet, ui.small, ui.risky)} disabled={Boolean(busy)} onClick={() => void decide(`note-${note.id}`, () => call('/api/admin/bot', 'POST', { action: 'note.delete', id: note.id }), 'Thrown away')} type="button">Throw away</button>
                 </div>
               </li>
             ))}

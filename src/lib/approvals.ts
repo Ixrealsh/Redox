@@ -2,11 +2,13 @@ import type { ActivityRow } from '@/lib/activity';
 import { listActivity } from '@/lib/activity-db';
 import { listRiderPrices } from '@/lib/admin-orders-db';
 import { lastDecline, listAdminProducts, type AdminProduct } from '@/lib/admin-products-db';
-import { listInbox, listNotes, needsGoAhead } from '@/lib/bot-brain';
 import { moneyOf } from '@/lib/order-steps';
 import { can, type Staff } from '@/lib/staff-permissions';
 
-/** Everything that waits for someone's OK, in one place, limited to what this person may decide. */
+/**
+ * What the shop itself waits for: new products and delivery prices, limited to
+ * what this person may decide. The WhatsApp bot asks on its own page, never here.
+ */
 
 export interface WaitingProduct {
   id: string;
@@ -39,8 +41,6 @@ export interface Approvals {
   /** Sent back, and not fixed yet. */
   sentBack: { id: string; name: string; photo: string | null; by: string; reason: string }[];
   prices: WaitingPrice[];
-  chats: { id: number; title: string; who: string; at: string; paid: boolean }[];
-  answers: { id: number; topic: string; content: string; pinned: boolean }[];
   lately: ActivityRow[];
 }
 
@@ -63,13 +63,9 @@ const asWaiting = async ({ product, createdBy, createdAt, updatedAt }: AdminProd
 
 export async function getApprovals(staff: Staff): Promise<Approvals> {
   const decides = can(staff, 'products_publish');
-  const chats = can(staff, 'chats');
-  // The bot keeps its own tables. When they are not there, everything else still shows.
-  const [products, prices, inbox, notes, lately] = await Promise.all([
+  const [products, prices, lately] = await Promise.all([
     decides ? listAdminProducts() : [],
     can(staff, 'orders_pack') ? listRiderPrices() : [],
-    chats ? listInbox().catch(() => []) : [],
-    chats ? listNotes().catch(() => []) : [],
     decides ? listActivity({ actions: ['product_approved', 'product_declined'], limit: 6 }) : { rows: [] }
   ]);
   // Whoever has waited longest comes first.
@@ -82,8 +78,6 @@ export async function getApprovals(staff: Staff): Promise<Approvals> {
       orderId: order.id, number: order.orderNumber ?? 'No number', customer: order.customerName || 'Walk-in customer',
       area: order.relay?.pickup?.name ?? order.relay?.area ?? order.shippingCity, point: Boolean(order.relay?.pickup), paid: order.relay?.quotedPrice ?? 0, price: order.relay?.newPrice ?? 0, money: moneyOf(order).label
     })),
-    chats: inbox.filter(needsGoAhead).map((item) => ({ id: item.id, title: item.title, who: item.name || 'A customer', at: new Date(item.updated).toISOString(), paid: item.stage === 'payment_claimed' })),
-    answers: notes.filter((note) => note.source === 'suggested').map(({ id, topic, content, pinned }) => ({ id, topic, content, pinned })),
     lately: lately.rows
   };
 }

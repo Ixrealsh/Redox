@@ -186,25 +186,35 @@ test('a delivery price that went up waits for a yes, and is not counted as a rid
   assert.equal((await getApprovals(everything)).prices.length, 0);
 });
 
-test('what the bot waits for is there too, once each', async () => {
+test('Approvals stands alone: what the WhatsApp bot waits for stays on its own page, counted once', async () => {
+  const alone = JSON.stringify(await getApprovals(everything));
   await ensureBotTables();
   const add = (kind, stage, status = 'open') => db.query("INSERT INTO bot_inbox (kind, status, stage, phone, title, created, updated) VALUES ($1, $3, $2, '0', $4, 1, 1)", [kind, stage, status, `${kind} ${stage}`]);
   await add('order', 'review'); await add('order', 'payment_claimed'); await add('order', 'awaiting_payment'); await add('attention', ''); await add('order', 'review', 'done');
   await db.query("INSERT INTO bot_knowledge (topic, content, source, created, updated) VALUES ('Opening hours', 'Nine to six', 'suggested', 1, 1)");
-  const { chats, answers } = await getApprovals(everything);
-  assert.deepEqual([chats.map(({ paid }) => paid).sort(), answers.map(({ topic }) => topic)], [[false, true], ['Opening hours']]);
+  assert.equal(JSON.stringify(await getApprovals(everything)), alone, 'nothing of the bot shows on Approvals');
   const now = await todo();
-  assert.deepEqual([now.go, now.chats, now.learned], [[2, '/admin/approvals'], [2, '/admin/chats'], [1, '/admin/approvals']]);
-  await saveNote(answers[0]);
-  assert.deepEqual([(await getApprovals(everything)).answers.length, (await listNotes())[0].source], [0, 'learned']);
-  await deleteNote(answers[0].id);
+  assert.deepEqual([now.go, now.chats, now.learned], [[2, '/admin/chats'], [2, '/admin/chats'], [1, '/admin/chats?tab=learning']]);
+  // Customer care answers the bot without having Approvals at all.
+  const care = await todo({ ...everything, id: 'c', isOwner: false, permissions: ['chats'] });
+  assert.deepEqual([care.go, care.chats, care.learned, care.approve], [now.go, now.chats, now.learned, undefined]);
+  // And someone who only approves products hears nothing of the bot.
+  const approver = await todo({ ...everything, id: 'a', isOwner: false, permissions: ['products_publish'] });
+  assert.deepEqual([approver.go, approver.chats, approver.learned], [undefined, undefined, undefined]);
+  const places = readFileSync(new URL('../src/app/admin/_ui/places.ts', import.meta.url), 'utf8');
+  const countsOf = (href) => /counts: \[([^\]]*)\]/.exec(places.split('\n').find((line) => line.includes(`'${href}'`)))[1];
+  assert.deepEqual([countsOf('/admin/approvals'), countsOf('/admin/chats')], ["'approve', 'price'", "'chats', 'go', 'learned'"]);
+  const [note] = await listNotes();
+  await saveNote({ id: note.id, topic: note.topic, content: note.content, pinned: note.pinned });
+  assert.deepEqual([(await todo()).learned, (await listNotes())[0].source], [undefined, 'learned']);
+  await deleteNote(note.id);
 });
 
 test('people see only what they may decide', async () => {
   await maker.post('admin/products', product('Another Tee'));
   const nobody = { ...everything, id: 'x', isOwner: false, permissions: ['orders_sell'] };
   const seen = await getApprovals(nobody);
-  assert.deepEqual([seen.products, seen.prices, seen.chats, seen.answers, seen.sentBack, seen.lately].map((list) => list.length), [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual([seen.products, seen.prices, seen.sentBack, seen.lately].map((list) => list.length), [0, 0, 0, 0]);
   const { GROUPS, mayOpen } = await load('../app/admin/_ui/places').catch(() => ({}));
   if (GROUPS) assert.equal(mayOpen(nobody, GROUPS.flatMap((group) => group.places).find((place) => place.href === '/admin/approvals')), false);
 });

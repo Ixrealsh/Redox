@@ -24,8 +24,8 @@ export const GROUPS: Array<{ title: string; places: Place[] }> = [
       { href: '/admin', label: 'Home', icon: HomeIcon },
       { href: '/admin/orders', label: 'Orders', icon: ReceiptIcon, needs: ['orders_view'], counts: ['pack'] },
       { href: '/admin/products', label: 'Products', icon: TShirtIcon, needs: PRODUCT_PEOPLE, counts: ['fix'] },
-      { href: '/admin/approvals', label: 'Approvals', icon: ApproveIcon, needs: ['products_publish'], counts: ['approve', 'price', 'go', 'learned'] },
-      { href: '/admin/chats', label: 'WhatsApp', icon: WhatsappIcon, needs: ['chats'], counts: ['chats', 'go'] }
+      { href: '/admin/approvals', label: 'Approvals', icon: ApproveIcon, needs: ['products_publish'], counts: ['approve', 'price'] },
+      { href: '/admin/chats', label: 'WhatsApp', icon: WhatsappIcon, needs: ['chats'], counts: ['chats', 'go', 'learned'] }
     ]
   },
   {

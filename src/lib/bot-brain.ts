@@ -179,7 +179,6 @@ export async function waitingCount(): Promise<number> {
 
 /** Orders that stand still until someone says yes: to the order itself, or to the money the customer says they sent. */
 const GO_AHEAD = ['', 'review', 'payment_claimed'];
-export const needsGoAhead = (item: Pick<BotInboxItem, 'kind' | 'status' | 'stage'>): boolean => item.kind === 'order' && item.status === 'open' && GO_AHEAD.includes(item.stage);
 
 /** The same, split up for the admin's own list: chats, orders that need an OK, and answers it wants to learn. */
 export async function botWaiting(): Promise<{ chats: number; orders: number; answers: number }> {

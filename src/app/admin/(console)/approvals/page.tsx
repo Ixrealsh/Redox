@@ -11,7 +11,7 @@ export default async function ApprovalsPage() {
   const approvals = await getApprovals(staff);
   return (
     <div className={ui.page}>
-      <PageTitle hint="What waits for your OK. Nothing here is in the shop, booked or used until you say so.">Approvals</PageTitle>
+      <PageTitle hint="What waits for your OK. Nothing here is in the shop or booked until you say so.">Approvals</PageTitle>
       <ApprovalList {...approvals} now={new Date().toISOString()} />
     </div>
   );
