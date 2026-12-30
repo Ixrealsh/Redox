@@ -1,6 +1,6 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { CheckIcon, XIcon } from '@/components/ui/Icons';
 import ui from './ui.module.css';
 
@@ -31,8 +31,16 @@ const NONE: Toast[] = [];
 
 export function Toasts() {
   const toasts = useSyncExternalStore((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => list, () => NONE);
+  const box = useRef<HTMLDivElement>(null);
+  // Closed and opened again for each message: the last one opened lies on top, also over a sheet.
+  useEffect(() => {
+    const element = box.current;
+    if (!toasts.length || !element?.showPopover) return;
+    element.showPopover();
+    return () => element.hidePopover();
+  }, [toasts]);
   return (
-    <div className={ui.toasts} role="status">
+    <div className={ui.toasts} popover="manual" ref={box} role="status">
       {toasts.map(({ id, text, bad, action }) => (
         <div className={`${ui.toast} ${bad ? ui.toastBad : ''}`} key={id}>
           {!bad && <CheckIcon size={17} />}

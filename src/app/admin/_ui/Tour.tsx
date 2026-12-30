@@ -22,7 +22,7 @@ export const offerTour = (tour: TourKey) => window.dispatchEvent(new CustomEvent
 
 /** The part a stop is about, if it is on this screen. The phone and the computer have their own of some. */
 const partOf = (stop: TourStop): HTMLElement | null =>
-  [...document.querySelectorAll<HTMLElement>(`[data-tour~="${stop.at}"]`)].find((part) => part.checkVisibility() && part.getBoundingClientRect().width > 0) ?? null;
+  [...document.querySelectorAll<HTMLElement>(`[data-tour~="${stop.at}"]`)].find((part) => (part.checkVisibility?.() ?? true) && part.getBoundingClientRect().width > 0) ?? null;
 
 /** Bars that stay on the screen are already in view; only the page itself is scrolled. */
 function staysPut(part: HTMLElement): boolean {

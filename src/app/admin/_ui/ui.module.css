@@ -174,19 +174,23 @@ a.figure:hover { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
 .noteBad { background: var(--bad-bg); }
 .noteGood { background: var(--good-bg); }
 .note svg { flex: none; margin-top: 2px; }
-.toasts { position: fixed; z-index: 400; right: 16px; bottom: calc(var(--safe-b) + 90px); left: 16px; display: grid; justify-items: center; gap: 8px; pointer-events: none; }
+/* A popover, so a message shows over an open sheet and never behind it. */
+.toasts { position: fixed; z-index: 400; inset: auto 16px calc(var(--safe-b) + 90px); display: grid; width: auto; height: auto; margin: 0; padding: 0; border: 0; background: none; color: inherit; overflow: visible; justify-items: center; gap: 8px; pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 12px; max-width: 440px; padding: 11px 16px; border-radius: 13px; background: var(--bar); color: var(--bar-ink); box-shadow: var(--shadow-dock); font-size: 14.5px; font-weight: 500; pointer-events: auto; animation: rise 200ms ease-out; }
 .toast svg { flex: none; }
 .toastBad { background: #a51525; }
 .toast button { flex: none; padding: 4px 2px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
+/* An open pop-up takes every tap, so a button here would do nothing. The message leaves by itself. */
+:global(html:has(dialog:modal)) .toast button { display: none; }
 
 /* ── Sheets: from the bottom on phones, a window on computers ── */
-.sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; max-height: min(92dvh, 100% - 20px); margin: 0; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: var(--panel); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden; }
+.sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: none; height: auto; max-height: min(92dvh, 100% - 20px); margin: 0; padding: 0; border: 0; border-radius: 20px 20px 0 0; background: var(--panel); color: var(--ink); box-shadow: var(--shadow-pop); overflow: hidden; text-align: left; white-space: normal; }
 .sheet[open] { display: flex; flex-direction: column; animation: rise 220ms cubic-bezier(0.2, 0.9, 0.3, 1); }
 .sheet::backdrop { background: rgb(18 17 16 / 0.5); animation: fade 160ms ease-out; }
 .sheetHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 14px 8px 8px 20px; }
 .sheetHead h2 { min-width: 0; font-size: 18px; overflow-wrap: anywhere; outline: none; }
-.sheetBody { flex: 1; min-height: 0; padding: 4px 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+/* `auto`, never `flex: 1`: starting from nothing, iPhones leave it at nothing and the sheet opens empty. */
+.sheetBody { flex: 1 1 auto; min-height: 0; padding: 4px 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
 .sheetFoot { display: grid; gap: 8px; flex: none; padding: 14px 20px calc(var(--safe-b) + 16px); border-top: 1px solid var(--line); }
 .sheetFoot2 { grid-template-columns: 1fr 1fr; }
 .saveBar { position: sticky; z-index: 30; bottom: calc(var(--safe-b) + 84px); margin-top: 18px; animation: rise 200ms ease-out; }
@@ -214,6 +218,19 @@ a.figure:hover { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
   .sheetFoot { padding-bottom: 18px; }
 }
 
+/* A phone's keyboard is open (dialog.ts): the sheet stands on top of it, with its button in sight. */
+:global(html[data-keyboard]) .sheet { top: calc(var(--view-top) + var(--view-height)); bottom: auto; max-height: calc(var(--view-height) - 12px); margin-block: 0; translate: 0 -100%; }
+:global(html[data-keyboard]) .sheetFoot { padding-block: 10px; }
+:global(html[data-keyboard]) .toasts { top: calc(var(--view-top) + 12px); bottom: auto; }
+@media (min-width: 640px) {
+  :global(html[data-keyboard]) .sheet { top: calc(var(--view-top) + var(--view-height) / 2); translate: 0 -50%; }
+}
+/* Too low for a fixed top and bottom: the whole sheet scrolls, only its title stays. */
+:global(html[data-short]) .sheet { overflow-y: auto; overscroll-behavior: contain; }
+:global(html[data-short]) .sheet > * { flex: none; }
+:global(html[data-short]) .sheetHead { position: sticky; z-index: 1; top: 0; padding-block: 6px 4px; background: var(--panel); }
+:global(html[data-short]) .sheetBody { overflow: visible; }
+
 @media (min-width: 1024px) {
   .page { padding: 0 36px 48px; }
   .title { padding-top: 34px; }
@@ -227,6 +244,6 @@ a.figure:hover { background: color-mix(in srgb, var(--panel) 96%, var(--ink)); }
   .figure b { font-size: 25px; }
   .btn { min-height: 42px; }
   .small { min-height: 36px; }
-  .toasts { right: 24px; bottom: 24px; left: calc(var(--side) + 24px); }
+  .toasts { inset: auto 24px 24px calc(var(--side) + 24px); }
   .saveBar { bottom: 20px; }
 }

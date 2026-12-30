@@ -287,7 +287,12 @@
   left: clamp(8px, 2vw, 24px);
   z-index: 995;
   display: none;
+  /* On a low screen (a phone on its side) the menu scrolls instead of running off it. */
+  max-height: calc(100vh - var(--nav-height) - 16px);
+  max-height: calc(100dvh - var(--nav-height) - 16px - env(safe-area-inset-bottom, 0px));
   flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: var(--radius-2xl);
   background: var(--surface);
@@ -310,6 +315,7 @@
 
 .mobileLink {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   min-height: 58px;
@@ -343,6 +349,7 @@
 
 .mobileWhatsapp {
   display: flex;
+  flex-shrink: 0;
   min-height: 52px;
   align-items: center;
   justify-content: center;

@@ -186,21 +186,24 @@ function snooze() {
   update({ snoozed: true });
 }
 
-/** Navbar button. Red until the app is installed, then it is gone. */
+/** The button in Settings, with its install steps. Red until the app is installed, then it is gone. */
 export function AdminInstallButton() {
   const s = useInstallState();
   if (!canOffer(s)) return null;
   return (
-    <button
-      aria-label={`Install the ${ADMIN_APP_NAME} app`}
-      className={styles.navButton}
-      onClick={() => void install()}
-      title={`Install ${ADMIN_APP_NAME} on this device`}
-      type="button"
-    >
-      <AppPhoneIcon size={18} weight="bold" />
-      <span className={styles.navLabel}>Get app</span>
-    </button>
+    <>
+      <button
+        aria-label={`Install the ${ADMIN_APP_NAME} app`}
+        className={styles.navButton}
+        onClick={() => void install()}
+        title={`Install ${ADMIN_APP_NAME} on this device`}
+        type="button"
+      >
+        <AppPhoneIcon size={18} weight="bold" />
+        <span className={styles.navLabel}>Get app</span>
+      </button>
+      <InstallDialog s={s} />
+    </>
   );
 }
 

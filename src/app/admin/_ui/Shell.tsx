@@ -9,6 +9,7 @@ import type { SearchHits } from '@/app/api/admin/search/route';
 import { describeNewlyPaid, isPaymentCheckDue, ORDER_POLL_MS, PAYMENT_CHECK_STORAGE_KEY, RESYNC_ON_RETURN_MS } from '@/lib/order-auto-sync';
 import { can, roleLabel, type Staff } from '@/lib/staff-permissions';
 import { tourFor } from '@/lib/tours';
+import { useDialog, useRoomAboveKeyboard } from './dialog';
 import { HelpIcon, MoonIcon, SignOutIcon, SunIcon } from './icons';
 import { findJobs, noteUse, packs, printsSlips, usualJobs, type Job } from './jobs';
 import { cx, Face, Thumb, ui } from './kit';
@@ -129,6 +130,7 @@ export function Shell({ staff, theme: first, children }: { staff: Staff; theme: 
   const [finding, setFinding] = useState(false);
   const [theme, flip] = useTheme(first);
   const away = useBarAway();
+  useRoomAboveKeyboard();
   const counts = useLive(staff);
   const groups = useMemo(() => GROUPS.map((group) => ({ ...group, places: group.places.filter((place) => mayOpen(staff, place)) })).filter((group) => group.places.length), [staff]);
   const places = groups.flatMap((group) => group.places);
@@ -252,11 +254,7 @@ function Finder({ staff, onClose }: { staff: Staff; onClose: () => void }) {
   const [state, setState] = useState<'idle' | 'busy' | 'failed'>('idle');
   const [usual] = useState(() => usualJobs(staff));
 
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
+  useDialog(dialog);
 
   const query = withoutVerb(text.trim());
   useEffect(() => {

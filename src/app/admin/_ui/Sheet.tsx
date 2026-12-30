@@ -1,24 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
 import { XIcon } from '@/components/ui/Icons';
+import { useDialog } from './dialog';
 import ui from './ui.module.css';
-
-let open = 0;
-/** Holds the page still behind an open sheet. */
-function lockPage() {
-  const root = document.documentElement;
-  if (open++ === 0) {
-    root.style.setProperty('--gutter', `${window.innerWidth - root.clientWidth}px`);
-    root.style.overflow = 'hidden';
-    root.style.paddingRight = 'var(--gutter)';
-  }
-  return () => {
-    if (--open > 0) return;
-    root.style.overflow = '';
-    root.style.paddingRight = '';
-  };
-}
 
 /**
  * Slides up from the bottom on phones, a small window on computers. The
@@ -29,15 +14,7 @@ export function Sheet({ title, onClose, children, footer, wide = false }: { titl
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
 
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    const unlock = lockPage();
-    return () => {
-      dialog.close();
-      unlock();
-    };
-  }, []);
+  useDialog(ref);
 
   return (
     <dialog
