@@ -244,7 +244,7 @@ export function ProductOrderPanel({ products, heroPicks, saving, onCancel, onSav
         })}
       </ol>
 
-      <div className={styles.bar}>
+      {changed && <div className={styles.bar}>
         <button className={styles.cancel} disabled={saving} onClick={cancel} type="button">
           Cancel
         </button>
@@ -254,9 +254,9 @@ export function ProductOrderPanel({ products, heroPicks, saving, onCancel, onSav
           onClick={() => onSave(orderedIds)}
           type="button"
         >
-          {saving ? 'Saving…' : changed ? 'Save order' : 'No changes'}
+          {saving ? 'Saving…' : 'Save order'}
         </button>
-      </div>
+      </div>}
 
       <p aria-live="polite" className="srOnly">{announcement}</p>
     </section>

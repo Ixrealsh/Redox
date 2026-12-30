@@ -1,3 +1,5 @@
+import { getShopSettings, logSms, smsUsedToday } from '@/lib/admin-settings-db';
+import { smsAllowed, type SmsKind } from '@/lib/admin-settings';
 import type { Order } from '@/types/product';
 import { customerOrderRef, orderLogLabel } from '@/lib/order-reference';
 import { formatGhanaPhone, isValidGhanaPhone } from './phone';
@@ -150,6 +152,24 @@ function basicAuthHeader({ clientId, clientSecret }: HubtelConfig): string {
   return `Basic ${encoded}`;
 }
 
+/**
+ * The one gate every text passes: the main admin's switches, then the day's
+ * limit. A text that is switched off is never sent, whichever part of the site
+ * asked for it. Returns why it may not go, or null.
+ */
+async function heldBack(kind: SmsKind, credits: number): Promise<'switched_off' | 'daily_limit' | null> {
+  const settings = await getShopSettings();
+  if (!smsAllowed(settings, kind)) return 'switched_off';
+  if (settings.smsDailyLimit > 0 && (await smsUsedToday()) + credits > settings.smsDailyLimit) return 'daily_limit';
+  return null;
+}
+
+/** What to tell whoever pressed the button. */
+export const SMS_HELD_TEXT: Record<string, string> = {
+  switched_off: 'This kind of text is switched off in Settings, so nothing was sent.',
+  daily_limit: 'Today’s text limit is reached, so nothing was sent.'
+};
+
 /** 233241234567 -> 233***4567. Keeps logs useful without spilling subscriber numbers. */
 function maskPhone(msisdn: string): string {
   return msisdn.length <= 7 ? '***' : `${msisdn.slice(0, 3)}***${msisdn.slice(-4)}`;
@@ -210,15 +230,12 @@ async function sendToRecipient(
 }
 
 /**
- * Sends the order confirmation to the customer and the admin via Hubtel.
+ * Sends the order confirmation to the customer via Hubtel.
  *
  * Awaited by the caller on purpose: a detached promise is not guaranteed to run
  * to completion once a serverless function has returned its response.
  */
-export async function sendOrderSms(
-  order: Order,
-  options: { includeAdmin?: boolean } = {}
-): Promise<SmsResult> {
+export async function sendOrderSms(order: Order): Promise<SmsResult> {
   const config = readHubtelConfig();
 
   if (!config) {
@@ -227,28 +244,12 @@ export async function sendOrderSms(
   }
 
   const customerMsisdn = formatGhanaPhone(order.customerPhone || '');
-  const adminMsisdn = formatGhanaPhone(process.env.ADMIN_PHONE_NUMBER || '');
 
   // Only well-formed Ghanaian MSISDNs are ever dialled. This is the guard that
   // stops a crafted checkout phone number from directing paid SMS anywhere else.
   const recipients: Recipient[] = [];
   if (isValidGhanaPhone(customerMsisdn)) {
     recipients.push({ role: 'customer', msisdn: customerMsisdn });
-  }
-
-  /**
-   * The admin copy is a heads-up that a sale just came in. An order the merchant
-   * typed into the panel themselves is not news to them, so that copy would be a
-   * paid SMS credit spent on something they already know.
-   *
-   * The caller also decides: the admin is told about an order once, never again
-   * on a retry or a "Resend" (`includeAdmin: false`).
-   */
-  const wantsAdminCopy = options.includeAdmin !== false && order.source !== 'admin';
-
-  // Dedupe so an admin ordering from their own number is not billed twice.
-  if (wantsAdminCopy && isValidGhanaPhone(adminMsisdn) && adminMsisdn !== customerMsisdn) {
-    recipients.push({ role: 'admin', msisdn: adminMsisdn });
   }
 
   if (recipients.length === 0) {
@@ -258,10 +259,13 @@ export async function sendOrderSms(
 
   const message = buildOrderSms(order).slice(0, MAX_MESSAGE_LENGTH);
   const segments = countSmsSegments(message);
+  const held = await heldBack('confirmed', segments);
+  if (held) return { sent: false, recipients: [], deliveries: [], reason: held };
 
   const deliveries = await Promise.all(
     recipients.map((recipient) => sendToRecipient(config, recipient, message))
   );
+  await logSms(deliveries.map((delivery) => ({ kind: 'confirmed', credits: segments, ok: delivery.ok, phone: delivery.msisdn, orderId: order.id })));
 
   const customerDelivery = deliveries.find((delivery) => delivery.role === 'customer');
   const sent = Boolean(customerDelivery?.ok);
@@ -279,6 +283,26 @@ export async function sendOrderSms(
   };
 }
 
+/**
+ * One short line to the shop about a paid website order: a single credit, where
+ * the customer's full message often takes two.
+ */
+export async function sendTeamOrderSms(order: Order, phones: string[]): Promise<number> {
+  const config = readHubtelConfig();
+  const customer = formatGhanaPhone(order.customerPhone || '');
+  const numbers = [...new Set(phones.map(formatGhanaPhone))].filter((msisdn) => isValidGhanaPhone(msisdn) && msisdn !== customer);
+  if (!config || !numbers.length) return 0;
+  const paid = order.paymentStatus === 'paid' ? 'paid order' : 'order (pay on delivery)';
+  const message = toGsm7(
+    `REDOX: new ${paid} ${customerOrderRef(order)} from ${truncate(order.customerName || 'a customer', 24)}. ${order.totalQuantity} item${order.totalQuantity === 1 ? '' : 's'}, ${money(order.price)}. Open the admin to pack it.`
+  );
+  const credits = countSmsSegments(message);
+  if (await heldBack('team', credits * numbers.length)) return 0;
+  const deliveries = await Promise.all(numbers.map((msisdn) => sendToRecipient(config, { role: 'admin', msisdn }, message)));
+  await logSms(deliveries.map((delivery) => ({ kind: 'team', credits, ok: delivery.ok, phone: delivery.msisdn, orderId: order.id })));
+  return deliveries.filter((delivery) => delivery.ok).length;
+}
+
 export async function sendShippedSms(order: Order): Promise<SmsResult> {
   const config = readHubtelConfig();
   if (!config) return { sent: false, recipients: [], deliveries: [], reason: 'not_configured' };
@@ -288,11 +312,13 @@ export async function sendShippedSms(order: Order): Promise<SmsResult> {
     return { sent: false, recipients: [], deliveries: [], reason: 'customer_phone_invalid' };
   }
 
-  const delivery = await sendToRecipient(
-    config,
-    { role: 'customer', msisdn },
-    buildShippedSms(order)
-  );
+  const message = buildShippedSms(order);
+  const credits = countSmsSegments(message);
+  const held = await heldBack('sent', credits);
+  if (held) return { sent: false, recipients: [], deliveries: [], reason: held };
+
+  const delivery = await sendToRecipient(config, { role: 'customer', msisdn }, message);
+  await logSms([{ kind: 'sent', credits, ok: delivery.ok, phone: delivery.msisdn, orderId: order.id }]);
   return {
     sent: delivery.ok,
     recipients: [delivery.msisdn],
@@ -328,6 +354,11 @@ export async function sendBroadcastSms(
   const config = readHubtelConfig();
   if (!config) return messages.map(() => ({ ok: false, reason: 'not_configured' }));
 
+  // The whole batch fits under the day's limit, or none of it goes.
+  const credits = messages.map(({ message }) => countSmsSegments(toGsm7(message).slice(0, MAX_MESSAGE_LENGTH).trim()));
+  const held = await heldBack('bulk', credits.reduce((sum, count) => sum + count, 0));
+  if (held) return messages.map(() => ({ ok: false, reason: held }));
+
   const results: BroadcastDelivery[] = new Array(messages.length);
   let next = 0;
 
@@ -348,5 +379,6 @@ export async function sendBroadcastSms(
   };
 
   await Promise.all(Array.from({ length: Math.min(BROADCAST_CONCURRENCY, messages.length) }, worker));
+  await logSms(messages.flatMap(({ msisdn }, index) => (isValidGhanaPhone(msisdn) ? [{ kind: 'bulk' as const, credits: credits[index], ok: results[index].ok, phone: maskPhone(msisdn) }] : [])));
   return results;
 }

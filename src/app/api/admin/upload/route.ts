@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { v2 as cloudinary } from 'cloudinary';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 
 // Check if credentials exist before configuring
 const cloudName = process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME;
@@ -25,8 +25,8 @@ if (isCloudinaryConfigured) {
 }
 
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff(['products_add', 'products_edit']);
+  if ('response' in auth) return auth.response;
 
   if (!isCloudinaryConfigured) {
     return NextResponse.json(

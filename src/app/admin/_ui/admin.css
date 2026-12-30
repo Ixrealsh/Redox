@@ -1,0 +1,111 @@
+/* ─────────────────────────────────────────────────────────────
+   The admin's own look: calm paper, dark ink, hairlines, and Redox
+   red kept for the one thing that matters most on a screen.
+   Everything is drawn from these few colours, so light and dark are
+   the same design.
+   ───────────────────────────────────────────────────────────── */
+[data-admin] {
+  --canvas: #f6f5f2;
+  --panel: #ffffff;
+  --soft: #f1efea;
+  --line: #e6e3dc;
+  --line-2: #d3cfc6;
+  --ink: #161514;
+  --ink-2: #5e5a53;
+  --ink-3: #77726a;
+  --tint: 22 21 20;
+  --brand: #d01f33;
+  --brand-ink: #ffffff;
+  --good: #177245;
+  --warn: #93560a;
+  --bad: #b91c2c;
+  --move: #1f5bc4;
+  --good-bg: #e4f3ea;
+  --warn-bg: #fbeeda;
+  --bad-bg: #fbe6e8;
+  --move-bg: #e5edfb;
+  --dot-todo: #ee7a1b;
+  --bar: #191817;
+  --bar-ink: #ffffff;
+  --shadow-pop: 0 18px 50px rgb(22 21 20 / 0.18), 0 2px 8px rgb(22 21 20 / 0.08);
+  --shadow-dock: 0 10px 30px rgb(22 21 20 / 0.22);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --side: 0px;
+
+  /* The site's own names, pointed at the colours above, for parts shared with the shop. */
+  --bg: var(--canvas);
+  --surface: var(--panel);
+  --surface-2: var(--soft);
+  --surface-3: var(--line);
+  --border: var(--line);
+  --border-strong: var(--line-2);
+  --fg: var(--ink);
+  --fg-2: var(--ink-2);
+  --fg-3: var(--ink-3);
+  --accent: var(--brand);
+  --accent-text: var(--bad);
+  --success: var(--good);
+  --success-soft: var(--good-bg);
+  --warning: var(--warn);
+  --warning-soft: var(--warn-bg);
+  --danger: var(--bad);
+  --danger-soft: var(--bad-bg);
+  --info: var(--move);
+
+  min-height: 100dvh;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-admin][data-theme='dark'] {
+  --canvas: #0f0f10;
+  --panel: #18181a;
+  --soft: #222225;
+  --line: #2b2b2f;
+  --line-2: #3d3d43;
+  --ink: #f4f3f0;
+  --ink-2: #aeaba4;
+  --ink-3: #96938c;
+  --tint: 255 255 255;
+  --brand: #e23a4c;
+  --good: #57cf90;
+  --warn: #f2b35a;
+  --bad: #ff8791;
+  --move: #8db7ff;
+  --good-bg: #16301f;
+  --warn-bg: #35270f;
+  --bad-bg: #3a191d;
+  --move-bg: #18263f;
+  --dot-todo: #f58b34;
+  --bar: #26262a;
+  --shadow-pop: 0 22px 60px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.06);
+  --shadow-dock: 0 10px 34px rgb(0 0 0 / 0.55);
+}
+
+/* The page behind (pulled past its edge, or while loading) matches. */
+html:has([data-admin]) { background: #f6f5f2; scroll-behavior: auto; }
+html:has([data-admin][data-theme='dark']) { background: #0f0f10; }
+
+/* Plain starting points. :where() keeps them weaker than any class. */
+:where([data-admin]) :is(h1, h2, h3) { margin: 0; font-family: var(--font-body); font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; color: var(--ink); }
+:where([data-admin]) p { margin: 0; }
+:where([data-admin]) :is(ul, ol, dl, dd, figure) { margin: 0; padding: 0; }
+:where([data-admin]) :is(ul, ol) { list-style: none; }
+:where([data-admin]) :is(button, input, select, textarea) { font: inherit; color: inherit; letter-spacing: inherit; }
+:where([data-admin]) button { background: none; border: 0; padding: 0; cursor: pointer; text-align: inherit; }
+:where([data-admin]) :is(button, input, select, textarea):disabled { cursor: default; }
+:where([data-admin]) fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+[data-admin] :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+[data-admin] ::selection { background: rgb(var(--tint) / 0.16); color: inherit; }
+@media (min-width: 1024px) { [data-admin] { --side: 244px; } }
+
+/* A sheet title takes the focus for screen readers; it is not something to press. */
+[data-admin] dialog h2:focus-visible { outline: none; }
+
+/* Room for the bars above and below when a tour brings a part into view. */
+[data-admin] [data-tour] { scroll-margin: 76px 0 110px; }

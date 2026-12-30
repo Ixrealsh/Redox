@@ -3,10 +3,12 @@ import {
   claimDbOrderSms,
   claimDbOrderStockRelease,
   getDbOrderById,
+  holdDbOrderSms,
   listDbOrdersAwaitingPayment,
   listDbOrdersMissingSms,
   markDbOrderPaid,
   markDbOrderUnsuccessful,
+  postponeDbOrderSms,
   releaseDbOrderSmsClaim,
   touchDbOrderVerification,
   unclaimDbOrderStockRelease
@@ -14,7 +16,11 @@ import {
 import { releaseOrderStock } from '@/lib/order-pricing';
 import { adjudicatePayment, verifyPaystackTransaction } from '@/lib/paystack-server';
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
-import { sendOrderSms, type SmsResult } from '@/lib/sms';
+import { alertTeam } from '@/lib/alerts';
+import { getShopSettings } from '@/lib/admin-settings-db';
+import { sendOrderSms, sendTeamOrderSms, type SmsResult } from '@/lib/sms';
+import { listTeam } from '@/lib/staff-db';
+import { can } from '@/lib/staff-permissions';
 import type { Order, PaymentVerificationSource } from '@/types/product';
 import { isPhonePayment } from '@/lib/in-person-payment';
 import { orderLogLabel } from '@/lib/order-reference';
@@ -134,20 +140,45 @@ export async function releaseUnconfirmedReservation(order: Order): Promise<boole
 const PERMANENT_SMS_FAILURES = new Set(['customer_phone_invalid', 'no_valid_recipients']);
 
 /**
- * Sends the confirmation SMS once per order, freeing the claim if it fails.
- *
- * The admin's copy rides along only the first time (its own one-shot claim):
- * a retry for a customer whose text failed never texts the admin again.
+ * Tells the shop about a new website order, once per order however often the
+ * customer's own text is retried: a free alert on the phone and, only if the
+ * main admin wants to pay for it, a text. A sale the team typed in themselves
+ * is no news to them.
  */
+async function tellTeamOnce(order: Order): Promise<void> {
+  if (order.source === 'admin' || !(await claimDbOrderAdminSms(order.id))) return;
+  alertTeam('paid', {
+    title: `${order.paymentStatus === 'paid' ? 'New paid order' : 'New order'} ${order.orderNumber}`,
+    body: `${order.customerName || 'A customer'} · ${order.totalQuantity} item${order.totalQuantity === 1 ? '' : 's'} · GH₵${Number(order.price).toFixed(2)}`,
+    url: `/admin/orders/${order.id}`
+  });
+  const { smsTeam } = await getShopSettings();
+  if (smsTeam === 'off') return;
+  const phones = [process.env.ADMIN_PHONE_NUMBER || ''];
+  if (smsTeam === 'team') phones.push(...(await listTeam()).filter((member) => !member.isOwner && can(member, 'orders_view')).map((member) => member.phone));
+  await sendTeamOrderSms(order, phones);
+}
+
+/** Sends the confirmation SMS once per order, freeing the claim if it fails. */
 export async function notifyOrderOnce(order: Order): Promise<boolean> {
   // "Order confirmed" is only true once the order has its number.
   if (!order.orderNumber) return false;
+  await tellTeamOnce(order).catch((error) => console.error(`[payments] Could not tell the team about ${orderLogLabel(order)}:`, error));
+
   const claimed = await claimDbOrderSms(order.id);
   if (!claimed) return false;
 
   try {
-    const includeAdmin = order.source !== 'admin' && (await claimDbOrderAdminSms(order.id));
-    const result = await sendOrderSms(order, { includeAdmin });
+    const result = await sendOrderSms(order);
+    if (result.reason === 'switched_off') {
+      // Not a failure: the shop chose not to send these. Held, so no sweep tries it again.
+      await holdDbOrderSms(order.id);
+      return false;
+    }
+    if (result.reason === 'daily_limit') {
+      await postponeDbOrderSms(order.id);
+      return false;
+    }
     if (!result.sent) {
       const permanent = PERMANENT_SMS_FAILURES.has(result.reason || '');
       console.error(
@@ -176,12 +207,11 @@ export async function notifyOrderOnce(order: Order): Promise<boolean> {
  */
 export async function resendOrderSms(order: Order): Promise<SmsResult> {
   try {
-    // The customer is the one who did not get it; the admin already knows.
-    const result = await sendOrderSms(order, { includeAdmin: false });
+    const result = await sendOrderSms(order);
 
     if (result.sent) {
       await claimDbOrderSms(order.id);
-    } else {
+    } else if (result.reason !== 'switched_off' && result.reason !== 'daily_limit') {
       await releaseDbOrderSmsClaim(order.id);
     }
 

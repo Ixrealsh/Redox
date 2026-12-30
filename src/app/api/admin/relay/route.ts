@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 import { getDbRelayOrderCounts, type RelayOrderCounts } from '@/lib/catalog-db';
 import { getRelayFulfilment, getRelayPrices, isRelayConfigured, relayKeyMode, relayWebhookSecret, RelayError, type RelayFulfilment } from '@/lib/relay';
 import { resolveSiteUrl } from '@/lib/site-url';
@@ -12,8 +12,8 @@ export const dynamic = 'force-dynamic';
  * and how many orders Relay is carrying. Never returns the key or the secret.
  */
 export async function GET(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff(['delivery', 'orders_pack']);
+  if ('response' in auth) return auth.response;
 
   const configured = isRelayConfigured();
   const status = {

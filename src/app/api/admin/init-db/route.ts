@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { isDbConfigured, sql } from '@/lib/db';
 import { products, drops, collections, lookbooks } from '@/data/catalog';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 
 export async function POST() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('owner');
+  if ('response' in auth) return auth.response;
 
   if (!isDbConfigured) {
     return NextResponse.json(

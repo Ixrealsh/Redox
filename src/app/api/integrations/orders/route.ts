@@ -6,6 +6,7 @@ import { quoteDeliveryForCheckout } from '@/lib/checkout-delivery';
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { createAdminOrder } from '@/lib/create-admin-order';
 import { findDbOrdersByCustomerName, getDbOrderByPublicReference } from '@/lib/catalog-db';
+import { TELEGRAM_BOT } from '@/lib/activity';
 import { toCustomerReceipt } from '@/lib/order-receipt';
 import { getBotSettings, getInboxItem } from '@/lib/bot-brain';
 import { paidMessageTemplate } from '@/lib/bot-messages';
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
       if (!quote.input || quote.kind === 'location') return reply({ error: 'Invalid order preview.' }, 400);
       if (body.sendSmsNow && !quote.input.customerPhone) return reply({ error: 'Add a Ghana phone number to send SMS.' }, 400);
       const input = { ...quote.input, sendSmsNow: body.sendSmsNow };
-      const response = await createAdminOrder(new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }), quote.total, quote.separateDelivery === true);
+      const response = await createAdminOrder(new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }), TELEGRAM_BOT, quote.total, quote.separateDelivery === true);
       const result = await response.json();
       return reply(result.order ? { success: result.success, duplicate: result.duplicate, order: toCustomerReceipt(result.order), smsSent: result.smsSent, smsDeferred: result.order.smsDeferred } : result, response.status);
     }

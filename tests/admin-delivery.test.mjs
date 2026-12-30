@@ -48,14 +48,15 @@ const state = globalThis[key] = {};
 const mockModule = (exports) => `data:text/javascript,${encodeURIComponent(`const s = globalThis[Symbol.for('redox.adminDeliveryTest')];\n${exports}`)}`;
 const mocks = {
   'next/server': mockModule('export const NextResponse = { json: (data, init) => Response.json(data, init) };'),
-  '@/lib/admin-auth': mockModule('export const requireAdminSession = async () => s.authError; export const getAdminEmail = () => s.adminEmail;'),
+  '@/lib/admin-auth': mockModule("export const requireStaff = async () => (s.authError ? { response: s.authError } : { staff: { id: 'owner', name: 'Main admin', isOwner: true, permissions: [] }, sessionId: 's' }); export const getAdminEmail = () => s.adminEmail;"),
+  '@/lib/activity-db': mockModule('export const recordActivity = async () => {};'),
   '@/lib/paystack-server': mockModule(`
     export const isPaystackConfigured = () => s.gatewayConfigured;
     export const chargeMobileMoney = async (input) => {
       s.charges.push(input); if (s.chargeError) throw s.chargeError; return s.chargeResponse;
     };
   `),
-  '@/lib/db': mockModule('export const isDbConfigured = true;'),
+  '@/lib/db': mockModule('export const isDbConfigured = true; export const sql = async () => [];'),
   '@/lib/catalog-db': mockModule(`
     export const findDbOrdersByCustomerName = async (name) => { s.nameSearch = name; return s.nameMatches || []; };
     export const getDbOrderById = async () => s.existing;

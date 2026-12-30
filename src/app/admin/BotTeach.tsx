@@ -24,7 +24,7 @@ const FILTERS: { key: Filter; label: string; match: (note: BotNote) => boolean }
   { key: 'insight', label: 'From your sales', match: (note) => note.source === 'insight' }
 ];
 
-export function BotTeach({ data, act, busy }: { data: BotData; act: BotAct; busy: string }) {
+export function BotTeach({ data, act, busy, owner }: { data: BotData; act: BotAct; busy: string; owner: boolean }) {
   const [form, setForm] = useState<BusinessFacts>(() => ({ ...data.business }));
   const [draft, setDraft] = useState({ topic: '', content: '', pinned: false });
   const [editing, setEditing] = useState<{ id: number; topic: string; content: string; pinned: boolean } | null>(null);
@@ -92,7 +92,7 @@ export function BotTeach({ data, act, busy }: { data: BotData; act: BotAct; busy
 
   return (
     <>
-      <section aria-labelledby="bot-pay-title" className={ds.panel}>
+      {owner && <section aria-labelledby="bot-pay-title" className={ds.panel}>
         <div className={ds.cardHead}>
           <div>
             <h3 id="bot-pay-title">{BUSINESS_FORM[0].title}</h3>
@@ -133,7 +133,7 @@ export function BotTeach({ data, act, busy }: { data: BotData; act: BotAct; busy
             </button>
           </div>
         </div>
-      </section>
+      </section>}
 
       <section aria-labelledby="bot-notes-title" className={ds.panel}>
         <div className={ds.cardHead}>

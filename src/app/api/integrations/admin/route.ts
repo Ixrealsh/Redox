@@ -5,6 +5,9 @@ import { revenueWindow, type RevenueRange } from '@/lib/admin-metrics';
 import { applyOrderStatus } from '@/lib/order-status';
 import { getShopInsights } from '@/lib/bot-insights';
 import { ORDER_STATUSES } from '@/types/product';
+import { TELEGRAM_BOT } from '@/lib/activity';
+import { recordActivity } from '@/lib/activity-db';
+import { stepOf } from '@/lib/order-steps';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,6 +64,9 @@ export async function POST(request: Request) {
       if (!order) return reply({ error: `Order RD-${orderNumber} was not found. Unconfirmed checkouts have no number yet.` }, 404);
       const result = await applyOrderStatus(order.id, String(body.status || ''));
       if (!result.ok) return reply({ error: result.error }, result.status);
+      if (result.order && result.order.status !== order.status) {
+        await recordActivity(TELEGRAM_BOT, { action: 'order_status', kind: 'order', targetId: order.id, targetName: `RD-${orderNumber} · ${order.customerName}`, before: { status: stepOf(order).label }, after: { status: stepOf(result.order).label } });
+      }
       return reply({ message: `RD-${orderNumber}: ${result.message}`, status: result.order?.status });
     }
     if (body?.action === 'stock') {

@@ -3,7 +3,7 @@ import { ProductDetail } from '@/components/product/ProductDetail';
 import { getDbProduct } from '@/lib/catalog-db';
 import { getProductStockSummary, isProductVisible } from '@/lib/inventory';
 import { buildMetadata, siteMeta } from '@/lib/metadata';
-import { getAdminSessionToken, isAdminSessionValid } from '@/lib/admin-auth';
+import { currentStaff } from '@/lib/admin-auth';
 
 // Always resolve products from the database so admin-created items are available immediately.
 export const dynamic = 'force-dynamic';
@@ -14,11 +14,8 @@ interface ProductPageProps {
 
 export async function generateMetadata({ params }: ProductPageProps) {
   const { slug } = await params;
-  const [product, sessionToken] = await Promise.all([
-    getDbProduct(slug),
-    getAdminSessionToken()
-  ]);
-  const isAdmin = isAdminSessionValid(sessionToken);
+  const [product, staff] = await Promise.all([getDbProduct(slug), currentStaff()]);
+  const isAdmin = Boolean(staff);
 
   // A hidden product must not leak its name or photo into a link preview unless admin preview.
   if (!product || (!isProductVisible(product) && !isAdmin)) {
@@ -35,11 +32,8 @@ export async function generateMetadata({ params }: ProductPageProps) {
 
 export default async function ProductPage({ params }: ProductPageProps) {
   const { slug } = await params;
-  const [product, sessionToken] = await Promise.all([
-    getDbProduct(slug),
-    getAdminSessionToken()
-  ]);
-  const isAdmin = isAdminSessionValid(sessionToken);
+  const [product, staff] = await Promise.all([getDbProduct(slug), currentStaff()]);
+  const isAdmin = Boolean(staff);
 
   if (!product) {
     notFound();
@@ -62,8 +56,8 @@ export default async function ProductPage({ params }: ProductPageProps) {
     description: product.description,
     sku: product.variants?.[0]?.sku || `RD-${product.id}`,
     brand: { '@type': 'Brand', name: 'REDOXDESIGNX' },
-    // No aggregateRating: every product carries the same placeholder 4.8 / 24, and
-    // search engines penalise ratings that are not shown to, or given by, customers.
+    // No aggregateRating: the shop has no customer reviews, and search engines
+    // penalise ratings that are not shown to, or given by, customers.
     offers: {
       '@type': 'Offer',
       priceCurrency: 'GHS',

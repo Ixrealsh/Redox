@@ -6,7 +6,8 @@ const state = globalThis[Symbol.for('redox.phoneRouteTest')] = {};
 const moduleUrl = (body) => `data:text/javascript,${encodeURIComponent(`const s = globalThis[Symbol.for('redox.phoneRouteTest')]; ${body}`)}`;
 const mocks = {
   'next/server': moduleUrl('export const NextResponse = { json: (body, options) => Response.json(body, options) };'),
-  '@/lib/admin-auth': moduleUrl('export const requireAdminSession = async () => s.authError; export const getAdminEmail = () => s.adminEmail;'),
+  '@/lib/admin-auth': moduleUrl("export const requireStaff = async () => (s.authError ? { response: s.authError } : { staff: { id: 'owner', name: 'Main admin', isOwner: true, permissions: [] }, sessionId: 's' }); export const getAdminEmail = () => s.adminEmail;"),
+  '@/lib/activity-db': moduleUrl('export const recordActivity = async () => {};'),
   '@/lib/db': moduleUrl('export const isDbConfigured = true;'),
   '@/lib/catalog-db': moduleUrl(`
     export const touchDbOrderVerification = async () => {};

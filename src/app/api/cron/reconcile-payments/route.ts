@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
-import { isAdminSessionValid, getAdminSessionToken } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 import { reconcilePendingPayments } from '@/lib/payment-service';
 import { deliverDueDbOrders } from '@/lib/catalog-db';
 import { sweepRelayDeliveries } from '@/lib/relay-dispatch';
@@ -25,8 +25,8 @@ export const runtime = 'nodejs';
  *   { "crons": [{ "path": "/api/cron/reconcile-payments", "schedule": "*\/10 * * * *" }] }
  */
 async function isAuthorized(request: Request): Promise<boolean> {
-  // A signed-in admin can always trigger it from the dashboard.
-  if (isAdminSessionValid(await getAdminSessionToken())) return true;
+  // The open admin runs it every few minutes, for anyone on the team who sees orders.
+  if (!('response' in (await requireStaff('orders_view')))) return true;
 
   const secret = (process.env.CRON_SECRET || '').trim();
   if (!secret) return false;

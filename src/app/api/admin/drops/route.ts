@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import { isDbConfigured } from '@/lib/db';
 import { getDbDrops, saveDbDrop } from '@/lib/catalog-db';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 import type { Drop } from '@/types/product';
 
 export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('owner');
+  if ('response' in auth) return auth.response;
 
   try {
     const drops = await getDbDrops();
@@ -21,8 +21,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('owner');
+  if ('response' in auth) return auth.response;
 
   if (!isDbConfigured) {
     return NextResponse.json(

@@ -1,7 +1,7 @@
 'use client';
 
 import Image from 'next/image';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Product } from '@/types/product';
 import { getProductStockSummary, isProductVisible } from '@/lib/inventory';
 import {
@@ -45,16 +45,6 @@ export function HomepagePicturePanel({ products, picks, saving, onCancel, onSave
   const [draft, setDraft] = useState<HeroPick[]>(picks);
   const [announcement, setAnnouncement] = useState('');
   const chosenRef = useRef<HTMLOListElement>(null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
-
-  // The admin page is long and this opens from a link or a tag far from here, so come to it.
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      titleRef.current?.focus({ preventScroll: true });
-      titleRef.current?.scrollIntoView({ block: 'start' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
 
   // A product hidden or deleted since it was chosen is already off the homepage, so it leaves the list too.
   const chosen = useMemo(() => draft.filter((pick) => byId.has(pick.productId)), [draft, byId]);
@@ -107,7 +97,7 @@ export function HomepagePicturePanel({ products, picks, saving, onCancel, onSave
   return (
     <section aria-labelledby="homepage-picture-title" className={styles.panel}>
       <header className={styles.head}>
-        <h3 className={styles.title} id="homepage-picture-title" ref={titleRef} tabIndex={-1}>Homepage picture</h3>
+        <h3 className={styles.title} id="homepage-picture-title">Homepage picture</h3>
         <p className={styles.hint}>The big picture at the top of your homepage. Tap the products you want there, then Save.</p>
       </header>
 
@@ -254,7 +244,7 @@ export function HomepagePicturePanel({ products, picks, saving, onCancel, onSave
         )}
       </div>
 
-      <div className={styles.bar}>
+      {(changed || chosen.length > 0) && <div className={styles.bar}>
         {chosen.length > 0 && (
           <button className={styles.reset} disabled={saving} onClick={() => { setDraft([]); setAnnouncement('The site will choose the homepage picture.'); }} type="button">
             Let the site choose
@@ -264,7 +254,7 @@ export function HomepagePicturePanel({ products, picks, saving, onCancel, onSave
         <button className={styles.save} disabled={!changed || saving} onClick={() => onSave(chosen)} type="button">
           {saving ? 'Saving…' : changed ? 'Save homepage' : 'No changes'}
         </button>
-      </div>
+      </div>}
 
       <p aria-live="polite" className="srOnly">{announcement}</p>
     </section>

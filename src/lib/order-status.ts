@@ -48,6 +48,8 @@ export async function applyOrderStatus(orderId: number, status: string): Promise
         shippedSmsSent = result.sent;
         shippedSmsReason = result.reason;
         if (!result.sent) await releaseDbOrderShippedSmsClaim(orderId);
+        // Switched off by the shop: nothing went wrong, so nothing to report.
+        if (result.reason === 'switched_off') shippedSmsSent = undefined;
       } catch (error) {
         console.error(`[orders] Shipping SMS failed for ${orderLogLabel(updated)}:`, error);
         shippedSmsSent = false;
@@ -64,6 +66,8 @@ export async function applyOrderStatus(orderId: number, status: string): Promise
     message: shippedSmsSent === false
       ? shippedSmsReason === 'not_configured'
         ? `${marked}, but Hubtel SMS credentials are not configured. Add them, then retry the SMS.`
+        : shippedSmsReason === 'daily_limit'
+          ? `${marked}, but today’s text limit is reached, so the customer was not texted.`
         : shippedSmsReason === 'customer_phone_invalid'
           ? `${marked}, but the customer phone number is invalid. Correct it, then retry the SMS.`
           : `${marked}, but the SMS was not accepted. Check the SMS gateway and retry.`

@@ -2,15 +2,16 @@ import { NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { isDbConfigured } from '@/lib/db';
 import { getVisibleDbProducts } from '@/lib/catalog-db';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
+import { recordActivity } from '@/lib/activity-db';
 import { canLeadHomepage, MAX_HERO_PRODUCTS, parseHeroPicks } from '@/lib/hero-product';
 import { getHeroPicks, saveHeroPicks } from '@/lib/homepage-settings-db';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('shop_look');
+  if ('response' in auth) return auth.response;
 
   try {
     return NextResponse.json({ hero: await getHeroPicks() }, { headers: { 'Cache-Control': 'no-store' } });
@@ -27,8 +28,8 @@ export async function GET() {
  * No colours means all of them; an empty list lets the site choose.
  */
 export async function PUT(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('shop_look');
+  if ('response' in auth) return auth.response;
 
   if (!isDbConfigured) {
     return NextResponse.json(
@@ -58,6 +59,7 @@ export async function PUT(request: Request) {
     }
 
     const hero = await saveHeroPicks(picks);
+    await recordActivity(auth.staff, { action: 'homepage_picture', kind: 'setup' });
     revalidatePath('/');
     return NextResponse.json({ success: true, message: 'Homepage picture saved.', hero });
   } catch (error) {

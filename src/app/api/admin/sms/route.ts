@@ -1,98 +1,80 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAdminSession } from '@/lib/admin-auth';
-import { rateLimit, requestKey } from '@/lib/rate-limit';
-import { getSmsStatus, sendBroadcastSms } from '@/lib/sms';
-import { BROADCAST_BATCH_SIZE, MAX_BROADCAST_CHARS, personalizeSms, toGhanaMobile } from '@/lib/sms-broadcast';
-import { listSmsCampaigns, recordSmsBatch } from '@/lib/sms-broadcast-db';
+import { recordActivity } from '@/lib/activity-db';
+import { getShopSettings, smsUsedToday } from '@/lib/admin-settings-db';
+import { requireStaff } from '@/lib/admin-auth';
+import { getSmsStatus, sendBroadcastSms, SMS_HELD_TEXT } from '@/lib/sms';
+import { AUDIENCES, BROADCAST_BATCH_SIZE, estimateBroadcast, MAX_BROADCAST_CHARS, MAX_BROADCAST_RECIPIENTS, parseNumberList, personalizeSms, type BroadcastAudience, type ParsedContact } from '@/lib/sms-broadcast';
+import { campaignCounts, contactsIn, listContacts, markPeople, sentToday, startCampaign, stopCampaign, takeBatch } from '@/lib/sms-broadcast-db';
 
 export const dynamic = 'force-dynamic';
-// One batch is at most 25 texts, five at a time, each capped at 8 seconds.
+// One batch is at most 25 texts, five at a time, each given 8 seconds.
 export const maxDuration = 60;
 
-/** Whether texts can go out, plus the recent sends. */
-export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+const id = z.string().regex(/^[A-Za-z0-9-]{8,64}$/);
+const schema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('start'), id, message: z.string().trim().min(1, 'Write the message first.').max(1000), audience: z.string().max(20), numbers: z.string().max(100_000).default(''), again: z.boolean().default(false) }),
+  z.object({ action: z.literal('next'), id }),
+  z.object({ action: z.literal('stop'), id })
+]);
 
-  const status = getSmsStatus();
-  let campaigns: Awaited<ReturnType<typeof listSmsCampaigns>> = [];
-  try {
-    campaigns = await listSmsCampaigns();
-  } catch (error) {
-    console.error('[SMS] Could not read the send history:', error);
-  }
-  return NextResponse.json({ ...status, campaigns });
-}
-
-const batchSchema = z.object({
-  campaignId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/),
-  template: z.string().trim().min(1).max(MAX_BROADCAST_CHARS + 200),
-  retry: z.boolean().optional().default(false),
-  recipients: z
-    .array(
-      z.object({
-        phone: z.string().trim().min(9).max(20),
-        name: z.string().trim().max(60).optional()
-      })
-    )
-    .min(1)
-    .max(BROADCAST_BATCH_SIZE)
-});
+const no = (error: string, status: number, extra: Record<string, unknown> = {}) => NextResponse.json({ error, ...extra }, { status });
 
 /**
- * Sends one batch of a bulk text. The browser splits a send into batches so a
- * long list never runs into a server timeout, shows progress as each comes
- * back, and can stop between them.
+ * Texts to many customers. `start` works out who they are here on the server
+ * (their numbers never go to the browser), `next` sends to the following 25,
+ * `stop` ends it.
  */
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
-
-  if (!rateLimit(`admin-sms:${requestKey(request)}`, 240, 60_000).allowed) {
-    return NextResponse.json({ error: 'Sending too fast. Wait a minute, then continue.' }, { status: 429 });
-  }
-
-  const parsed = batchSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
-    return NextResponse.json({ error: 'That batch could not be read. Refresh the page and try again.' }, { status: 400 });
-  }
-
-  const { campaignId, template, retry, recipients } = parsed.data;
-  if (!getSmsStatus().configured) {
-    return NextResponse.json(
-      { error: 'SMS is not set up: add the Hubtel client ID and secret to the server settings.' },
-      { status: 503 }
-    );
-  }
-
-  const longest = Math.max(...recipients.map((r) => personalizeSms(template, r.name).length));
-  if (longest > MAX_BROADCAST_CHARS) {
-    return NextResponse.json({ error: `The message is too long. Keep it under ${MAX_BROADCAST_CHARS} characters.` }, { status: 400 });
-  }
-
-  // Unreadable numbers fail on their own line instead of failing the batch.
-  const prepared = recipients.map((recipient) => ({
-    msisdn: toGhanaMobile(recipient.phone) ?? '',
-    message: personalizeSms(template, recipient.name)
-  }));
-  const results = await sendBroadcastSms(prepared);
-  const sent = results.filter((r) => r.ok).length;
-
+  const auth = await requireStaff('texts');
+  if ('response' in auth) return auth.response;
+  const parsed = schema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return no(parsed.error.issues[0]?.message ?? 'Check the message.', 400);
+  const body = parsed.data;
   try {
-    await recordSmsBatch({
-      id: campaignId,
-      message: template.slice(0, 1000),
-      attempted: results.length,
-      sent,
-      failed: results.length - sent,
-      retry
-    });
-  } catch (error) {
-    // The texts went out; a missing history line must not report them as failed.
-    console.error('[SMS] Could not record the send:', error);
-  }
+    if (body.action === 'stop') return NextResponse.json({ success: true, stopped: await stopCampaign(body.id) });
 
-  console.log(`[SMS] Broadcast ${campaignId}: ${sent}/${results.length} accepted${retry ? ' (retry)' : ''}.`);
-  return NextResponse.json({ results, sent, failed: results.length - sent });
+    const settings = await getShopSettings();
+    if (!getSmsStatus().configured) return no('Texts are not set up on the server (Hubtel).', 503);
+    if (!settings.smsMaster) return no('All texts are switched off in Settings.', 409);
+
+    if (body.action === 'start') {
+      if (!AUDIENCES.some((entry) => entry.id === body.audience)) return no('Choose who gets it.', 400);
+      const typed = parseNumberList(body.numbers);
+      const byNumber = new Map<string, ParsedContact>(typed.contacts.map((contact) => [contact.msisdn, contact]));
+      if (body.audience !== 'none') for (const contact of contactsIn(await listContacts(), body.audience as BroadcastAudience)) byNumber.set(contact.msisdn, contact);
+      const people = [...byNumber.values()];
+      if (!people.length) return no('Nobody matches, so there is no one to text.', 400);
+      if (people.length > MAX_BROADCAST_RECIPIENTS) return no(`At most ${MAX_BROADCAST_RECIPIENTS} people at once.`, 400);
+      const estimate = estimateBroadcast(body.message, people.map((person) => person.name));
+      if (estimate.maxLength > MAX_BROADCAST_CHARS) return no(`The message is too long. Keep it under ${MAX_BROADCAST_CHARS} letters.`, 400);
+      if (settings.smsDailyLimit > 0) {
+        const left = Math.max(0, settings.smsDailyLimit - (await smsUsedToday()));
+        if (estimate.credits > left) return no(`This needs ${estimate.credits} texts, and today’s limit leaves ${left}.`, 409);
+      }
+      if (!body.again && (await sentToday(body.message))) return no('You already sent these same words today.', 409, { again: true });
+      await startCampaign({ id: body.id, message: body.message, audience: AUDIENCES.find((entry) => entry.id === body.audience)!.label, madeBy: auth.staff.name, people });
+      await recordActivity(auth.staff, { action: 'customers_texted', kind: 'text', targetId: body.id, targetName: AUDIENCES.find((entry) => entry.id === body.audience)!.label, after: { people: people.length, message: body.message } });
+      return NextResponse.json({ success: true, total: people.length, credits: estimate.credits });
+    }
+
+    const batch = await takeBatch(body.id, BROADCAST_BATCH_SIZE);
+    if (!batch) return no('That text was not found.', 404);
+    if (batch.people.length) {
+      const results = await sendBroadcastSms(batch.people.map((person) => ({ msisdn: person.msisdn, message: personalizeSms(batch.message, person.name) }))).catch(() => null);
+      const held = results?.length && results.every((result) => result.reason === results[0]!.reason) ? SMS_HELD_TEXT[results[0]!.reason ?? ''] : undefined;
+      if (held) {
+        // Stopped by the shop's own settings: nobody was texted, so they stay on the list.
+        await markPeople(body.id, batch.people.map((person) => person.msisdn), 'waiting');
+        return no(held, 409);
+      }
+      // No answer at all may still mean it went out, so those are never tried again by themselves.
+      await markPeople(body.id, batch.people.filter((_, index) => results?.[index]?.ok).map((person) => person.msisdn), 'sent');
+      await markPeople(body.id, batch.people.filter((_, index) => !results?.[index]?.ok).map((person) => person.msisdn), 'failed');
+    }
+    return NextResponse.json({ success: true, ...(await campaignCounts(body.id)) });
+  } catch (error) {
+    console.error('[SMS] Texting customers failed:', error);
+    return no('That did not work. Nobody is texted twice, so you can try again.', 503);
+  }
 }

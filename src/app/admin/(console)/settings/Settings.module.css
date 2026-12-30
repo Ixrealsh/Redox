@@ -1,0 +1,12 @@
+.used { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
+.used > div { padding: 11px 14px; border-radius: 12px; background: var(--soft); }
+.used dt { color: var(--ink-2); font-size: 14px; }
+.used dd { font-size: 21px; font-weight: 650; line-height: 1.3; }
+.used small { color: var(--ink-2); font-size: 14px; font-weight: 450; }
+.who { display: grid; gap: 9px; padding: 14px 0; border-top: 1px solid var(--line); }
+.who:first-child { padding-top: 0; border-top: 0; }
+.who:last-child { padding-bottom: 0; }
+.limit { display: block; }
+@media (min-width: 640px) {
+  .who { grid-template-columns: minmax(0, 1fr) 252px; align-items: center; gap: 18px; }
+}

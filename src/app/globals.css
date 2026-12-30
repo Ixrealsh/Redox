@@ -118,17 +118,6 @@
   --color-steel: var(--fg-2);
 }
 
-/* The admin console keeps its original proportions. */
-[data-admin] {
-  --radius-sm: 2px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 8px;
-  --text-xs: clamp(0.65rem, 1vw, 0.7rem);
-  --text-sm: clamp(0.8rem, 1.2vw, 0.875rem);
-  --text-base: clamp(0.95rem, 1.5vw, 1rem);
-}
-
 :root {
   --color-off-white: #f5f3ee;
 

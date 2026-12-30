@@ -1,0 +1,17 @@
+.groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.group { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 58px; padding: 9px 14px; border: 1px solid var(--line-2); border-radius: 12px; }
+.group:hover { border-color: var(--ink-3); }
+.groupOn, .groupOn:hover { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.group b { display: block; font-weight: 600; }
+.group small { display: block; color: var(--ink-2); font-size: 13.5px; }
+.group em { font-style: normal; font-weight: 600; }
+.typed { margin-top: 14px; }
+.typed summary { padding: 6px 0; font-weight: 550; cursor: pointer; }
+.typed textarea { margin: 6px 0; }
+.count { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; color: var(--ink-2); font-size: 14px; }
+.name { color: var(--ink); }
+.bar { width: 100%; height: 10px; border: 0; border-radius: 99px; background: var(--soft); overflow: hidden; appearance: none; }
+.bar::-webkit-progress-bar { background: var(--soft); }
+.bar::-webkit-progress-value { background: var(--good); border-radius: 99px; transition: width 300ms; }
+.bar::-moz-progress-bar { background: var(--good); border-radius: 99px; }
+@media (min-width: 640px) { .groups { grid-template-columns: 1fr 1fr; } }

@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { isAdminSessionValid } from '@/lib/admin-auth';
+import { currentStaff } from '@/lib/admin-auth';
 import { buildAdminManifest } from '@/lib/admin-app';
 
 /**
@@ -7,8 +7,8 @@ import { buildAdminManifest } from '@/lib/admin-app';
  * with credentials after sign-in; anyone without a valid admin session gets a
  * plain 404, so there is nothing for a customer or a stranger to install.
  */
-export function GET(request: NextRequest) {
-  if (!isAdminSessionValid(request.cookies.get('admin_session')?.value)) {
+export async function GET(request: NextRequest) {
+  if (!(await currentStaff())) {
     return new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
 

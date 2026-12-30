@@ -1,0 +1,15 @@
+/* The screens outside the admin: signing in and joining. */
+.door { display: grid; place-items: center; min-height: 100dvh; padding: calc(var(--safe-t) + 28px) 16px calc(var(--safe-b) + 28px); }
+.card { width: min(100%, 410px); }
+.head { display: grid; justify-items: center; gap: 6px; margin-bottom: 24px; text-align: center; }
+.head img { margin-bottom: 10px; border-radius: 15px; }
+.head h1 { font-size: 25px; }
+.head p { color: var(--ink-2); }
+.panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 22px 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); }
+.under { margin-top: 16px; color: var(--ink-2); font-size: 14px; text-align: center; }
+.secret { position: relative; }
+.secret input { padding-right: 50px; }
+.secret button { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; width: 46px; height: 44px; color: var(--ink-3); }
+.done { display: grid; justify-items: center; gap: 14px; text-align: center; }
+.tick { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 50%; background: var(--good-bg); color: var(--good); }
+@media (min-width: 640px) { .panel { padding: 26px; } }

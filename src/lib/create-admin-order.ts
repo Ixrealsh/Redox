@@ -14,6 +14,7 @@ import { deliveryFeeChanged, quoteDeliveryForCheckout, type ServerDeliveryQuote 
 import { getDeliverySettings } from '@/lib/delivery-settings-db';
 import { queueRelayDispatch } from '@/lib/relay-dispatch';
 import { orderLabel } from '@/lib/order-reference';
+import type { Actor } from '@/lib/activity';
 
 const PAYMENT_CHANNELS: Record<string, string> = { CASH: 'cash', MOMO: 'mobile_money', BANK: 'bank_transfer', COD: 'cash_on_delivery' };
 function isUniqueViolation(error: any): boolean {
@@ -23,8 +24,8 @@ function isUniqueViolation(error: any): boolean {
 }
 
 
-/** Caller must authenticate and authorize before invoking this shared service. */
-export async function createAdminOrder(request: Request, expectedTotal?: number, separateDelivery = false) {
+/** Caller must authenticate and authorize before invoking this shared service, and say who is asking. */
+export async function createAdminOrder(request: Request, by: Actor, expectedTotal?: number, separateDelivery = false) {
   try {
     const body = await request.json().catch(() => null);
     const parsed = adminOrderSchema.safeParse(body);
@@ -193,7 +194,7 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
               paymentChannel: PAYMENT_CHANNELS[settledMethod] || 'manual',
               paymentVerifiedBy: 'admin' as const,
               lastVerifiedAt: now,
-              paymentNote: noteParts || 'Recorded in person by an admin.'
+              paymentNote: noteParts || undefined
             }
           : {
               // Nothing has been collected yet, so the order is cash on delivery
@@ -201,9 +202,9 @@ export async function createAdminOrder(request: Request, expectedTotal?: number,
               paymentMethod: 'COD',
               status: fulfilmentStatus,
               paymentStatus: 'unpaid' as const,
-              paymentNote: noteParts || 'Created in person by an admin — payment on delivery.'
+              paymentNote: noteParts || undefined
             })
-      }, draft.lines, input.allowOutOfStock === true);
+      }, draft.lines, input.allowOutOfStock === true, by);
     } catch (error: any) {
       // Two identical submissions can pass the lookup above at the same instant.
       // The unique index catches the loser, and that is a duplicate — not a

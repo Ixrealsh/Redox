@@ -7,8 +7,9 @@ import { moveItem, moveToFront, parseProductOrder, sameOrder } from '../src/lib/
 const source = await readFile(new URL('../src/lib/catalog-db.ts', import.meta.url), 'utf8');
 const listOrder = source.match(/SELECT \* FROM products ORDER BY ([^`]+)`/)?.[1];
 const saveOrder = source.match(/sql`\s*(UPDATE products AS p SET sort_order[\s\S]*?)`/)?.[1];
-const frontPosition = source.match(/\(SELECT COALESCE\(MIN\(sort_order\), 1\) - 1 FROM products\)/)?.[0];
-assert.ok(listOrder && saveOrder && frontPosition, 'shop order SQL is present in catalog-db');
+const saving = await readFile(new URL('../src/lib/admin-products-db.ts', import.meta.url), 'utf8');
+const frontPosition = saving.match(/\(SELECT COALESCE\(MIN\(sort_order\), 1\) - 1 FROM products\)/)?.[0];
+assert.ok(listOrder && saveOrder && frontPosition, 'shop order SQL is present');
 
 test('moving products keeps everything else in place', () => {
   assert.deepEqual(moveItem(['a', 'b', 'c', 'd'], 3, 0), ['d', 'a', 'b', 'c']);

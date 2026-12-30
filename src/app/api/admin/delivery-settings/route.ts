@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
+import { recordActivity } from '@/lib/activity-db';
 import { GHANA_REGIONS, MAX_DELIVERY_FEE, MAX_DELIVERY_LOCATIONS } from '@/lib/delivery';
 import { getDeliverySettings, saveDeliverySettings } from '@/lib/delivery-settings-db';
 
@@ -41,8 +42,8 @@ const settingsSchema = z.object({
 });
 
 export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff(['delivery', 'orders_sell']);
+  if ('response' in auth) return auth.response;
   try {
     return NextResponse.json(await getDeliverySettings());
   } catch {
@@ -51,8 +52,8 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('delivery');
+  if ('response' in auth) return auth.response;
   const parsed = settingsSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -63,7 +64,7 @@ export async function PUT(request: Request) {
   }
   try {
     const current = await getDeliverySettings();
-    return NextResponse.json(await saveDeliverySettings({
+    const saved = await saveDeliverySettings({
       eligibleRegions: parsed.data.eligibleRegions,
       urgentFee: parsed.data.urgentFee,
       locations: parsed.data.locations ?? current.locations,
@@ -72,7 +73,9 @@ export async function PUT(request: Request) {
       useLocation: parsed.data.useLocation ?? current.useLocation,
       relay: { ...current.relay, ...parsed.data.relay },
       storePickup: parsed.data.storePickup ?? current.storePickup
-    }));
+    });
+    await recordActivity(auth.staff, { action: 'delivery_changed', kind: 'setup' });
+    return NextResponse.json(saved);
   } catch (error) {
     console.error('Could not save delivery settings:', error);
     return NextResponse.json({ error: 'Could not save delivery settings.' }, { status: 503 });

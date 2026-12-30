@@ -1,0 +1,34 @@
+.caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+.caption h2 { font-size: 16px; }
+.caption p { color: var(--ink-2); font-size: 14px; }
+.caption b { color: var(--ink); font-size: 16px; font-weight: 650; }
+.plot { --bar-fill: #2a78d6; position: relative; height: 170px; margin-top: 14px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-2); }
+[data-theme='dark'] .plot { --bar-fill: #3987e5; }
+.top { position: absolute; top: 3px; left: 0; color: var(--ink-3); font-size: 12.5px; pointer-events: none; }
+.bars { display: grid; height: 100%; }
+.slot { display: flex; align-items: flex-end; justify-content: center; height: 100%; padding: 0 1px; border-radius: 6px 6px 0 0; transition: opacity 120ms; }
+.slot i { display: block; width: 100%; max-width: 24px; min-height: 0; border-radius: 4px 4px 0 0; background: var(--bar-fill); }
+.dim { opacity: 0.45; }
+.axis { display: flex; justify-content: space-between; margin-top: 6px; color: var(--ink-3); font-size: 13px; }
+.table { margin-top: 10px; font-size: 14px; }
+.table summary { width: fit-content; color: var(--ink-2); cursor: pointer; }
+.table table { width: 100%; margin-top: 8px; border-collapse: collapse; }
+.table :is(th, td) { padding: 6px 0; border-top: 1px solid var(--line); font-weight: 450; text-align: left; }
+.table td { text-align: right; font-weight: 550; }
+
+.pair { flex: none; text-align: right; }
+.pair b { display: block; font-weight: 600; }
+.pair small { display: block; color: var(--ink-2); font-size: 13.5px; }
+.track { display: block; height: 6px; margin-top: 7px; border-radius: 0 4px 4px 0; background: var(--soft); }
+.track i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--line-2); }
+
+.worker { display: grid; gap: 10px; padding: 14px 16px; }
+.worker b { font-weight: 600; }
+.worker dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.worker dt { color: var(--ink-2); font-size: 13.5px; }
+.worker dd { font-weight: 600; }
+.worker dd small { display: block; color: var(--ink-2); font-size: 13.5px; font-weight: 450; }
+@media (min-width: 760px) {
+  .worker { grid-template-columns: minmax(0, 1fr) 560px; align-items: center; }
+  .worker dl { grid-template-columns: 1.4fr repeat(4, 1fr); }
+}

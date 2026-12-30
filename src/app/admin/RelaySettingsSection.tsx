@@ -147,7 +147,7 @@ export function RelaySettingsSection({ settings, busyId, persist }: RelaySetting
   );
 
   return (
-    <section aria-labelledby="relay-settings-title" className={styles.panel}>
+    <section aria-labelledby="relay-settings-title" className={styles.panel} data-tour="delivery-tool">
       <div className={relayStyles.head}>
         <div className={relayStyles.brand}>
           <RelayLogo size={24} />

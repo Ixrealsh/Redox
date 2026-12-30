@@ -1,12 +1,18 @@
 import { updateInboxItem, type BotInboxItem } from '@/lib/bot-brain';
 import { MOMO_NETWORKS, fillPaidMessage, type BusinessFacts } from '@/lib/bot-messages';
 import { createAdminOrder } from '@/lib/create-admin-order';
+import { WHATSAPP_BOT, type Actor } from '@/lib/activity';
 
 export type MomoNetwork = (typeof MOMO_NETWORKS)[number];
 export interface PaidBy { paymentMethod: 'MOMO' | 'BANK' | 'CASH'; momoNetwork?: MomoNetwork }
 
 export class WhatsAppOrderError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  readonly status: number;
+
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
 }
 
 /** A MoMo network name as the admin panel spells it, or undefined. */
@@ -33,7 +39,7 @@ export function defaultPayment(business: BusinessFacts): PaidBy {
  * inbox item can only ever make one order, even if this runs twice. Returns
  * the order number and the customer's message with it filled in.
  */
-export async function completeWhatsAppOrder(item: BotInboxItem, options: PaidBy & { sendSms: boolean; template: string; siteUrl: string; note?: string }) {
+export async function completeWhatsAppOrder(item: BotInboxItem, options: PaidBy & { sendSms: boolean; template: string; siteUrl: string; note?: string; by?: Actor }) {
   if (item.kind !== 'order' || !item.data.input) throw new WhatsAppOrderError('This item has no order details to create.');
   if (item.data.orderRef) throw new WhatsAppOrderError(`Order ${item.data.orderRef} was already created for this.`, 409);
   if (options.paymentMethod === 'MOMO' && !options.momoNetwork) throw new WhatsAppOrderError('Choose the MoMo network the money came from.');
@@ -53,7 +59,7 @@ export async function completeWhatsAppOrder(item: BotInboxItem, options: PaidBy 
   };
   const created = await createAdminOrder(new Request('http://admin.internal/api/admin/orders/create', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(orderBody)
-  }), Number(item.data.total), false);
+  }), options.by ?? WHATSAPP_BOT, Number(item.data.total), false);
   const result = await created.json();
   if (!created.ok || !result.order) throw new WhatsAppOrderError(result.error || 'The order could not be created.', created.status || 400);
   // Paid orders always earn their public number (RD-…). It is not the internal id, so it is never guessed.

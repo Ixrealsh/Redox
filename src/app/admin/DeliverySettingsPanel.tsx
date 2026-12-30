@@ -162,7 +162,7 @@ export function DeliverySettingsPanel() {
         </div>
       </div>
 
-      <nav aria-label="Delivery settings" className={styles.subTabs}>
+      <nav aria-label="Delivery settings" className={styles.subTabs} data-tour="delivery-tabs">
         {sections.map((item) => (
           <button
             aria-pressed={section === item.key}
@@ -192,12 +192,14 @@ export function DeliverySettingsPanel() {
 
       {section === 'places' && (
         <>
-          <DeliveryPlaceFinder
-            locations={settings.locations}
-            onCancelPin={() => setPinTarget(null)}
-            onSave={upsertLocation}
-            pinTarget={pinTarget}
-          />
+          <div data-tour="delivery-tool">
+            <DeliveryPlaceFinder
+              locations={settings.locations}
+              onCancelPin={() => setPinTarget(null)}
+              onSave={upsertLocation}
+              pinTarget={pinTarget}
+            />
+          </div>
           <DeliveryPlacesList
             busyId={busyId}
             locations={settings.locations}

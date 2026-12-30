@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { getAdminEmail, requireAdminSession } from '@/lib/admin-auth';
+import { recordActivity } from '@/lib/activity-db';
+import { getAdminEmail, requireStaff } from '@/lib/admin-auth';
 import { claimDbPhonePayment, getDbOrderById } from '@/lib/catalog-db';
 import { isDbConfigured } from '@/lib/db';
 import { phonePaymentSchema, isSameOriginJson, resolvePhonePaymentEmail } from '@/lib/in-person-payment';
@@ -12,8 +13,8 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('orders_sell');
+  if ('response' in auth) return auth.response;
   if (!isSameOriginJson(request)) {
     return NextResponse.json({ error: 'A same-origin JSON request is required.' }, { status: 403 });
   }
@@ -39,6 +40,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Payment already requested or order changed. Refresh and use Check Paystack; do not collect payment twice.' }, { status: 409 });
     }
     const result = await sendClaimedPhonePayment(order, input.provider, email);
+    await recordActivity(auth.staff, { action: 'order_momo', kind: 'order', targetId: order.id, targetName: `${order.orderNumber ?? 'Waiting for MoMo'} · ${order.customerName}`, after: { amount: order.price } });
     return NextResponse.json({
       success: result.requestAccepted, message: result.message, order: result.order,
       ...(!result.requestAccepted ? { error: result.message } : {})

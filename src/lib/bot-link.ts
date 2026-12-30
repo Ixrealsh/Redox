@@ -9,8 +9,11 @@ import { BOT_ADMIN_PATH, safeBotUrl, signBotCall } from '@/lib/bot-signing';
  * BOT_URL overrides it.
  */
 export class BotLinkError extends Error {
-  constructor(message: string, readonly offline = false) {
+  readonly offline: boolean;
+
+  constructor(message: string, offline = false) {
     super(message);
+    this.offline = offline;
   }
 }
 

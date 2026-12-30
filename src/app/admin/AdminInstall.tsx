@@ -219,7 +219,7 @@ export function AdminInstallBanner() {
           <div className={styles.bannerActions}>
             <button className={styles.primary} disabled={s.prompting} onClick={() => void install()} type="button">
               <InstallIcon size={17} />
-              {s.prompting ? 'Opening…' : s.canPrompt ? 'Install app' : 'Show me how'}
+              {s.prompting ? 'Opening…' : s.canPrompt ? 'Install app' : 'How to add it'}
             </button>
             <button className={styles.secondary} onClick={snooze} type="button">Not now</button>
           </div>

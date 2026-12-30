@@ -1,0 +1,10 @@
+.list > li + li { margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--line); }
+.line { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.text { min-width: 0; color: var(--ink-2); }
+.text b { font-weight: 600; color: var(--ink); }
+.text time { font-size: 13.5px; color: var(--ink-3); }
+.name { overflow-wrap: anywhere; color: var(--ink); }
+.changes { display: grid; gap: 1px; margin: 3px 0; font-size: 14px; }
+.changes li { overflow-wrap: anywhere; }
+.changes b { font-weight: 550; }
+.empty { color: var(--ink-2); }

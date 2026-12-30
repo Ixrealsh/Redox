@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
+import { recordActivity } from '@/lib/activity-db';
 import {
   answerQuestion,
   deleteNote,
@@ -31,7 +32,8 @@ const problem = (error: unknown, fallback: string) => reply({ error: error insta
 
 /** Everything the Bot section shows. The bot's own status is asked for in parallel and never blocks the rest. */
 export async function GET(request: Request) {
-  const denied = await requireAdminSession(); if (denied) return denied;
+  const auth = await requireStaff('chats');
+  if ('response' in auth) return auth.response;
   try {
     if (new URL(request.url).searchParams.get('summary') === '1') return reply({ waiting: await waitingCount() });
     const status = callBot('status', {}, { timeoutMs: 3500 }).then((data) => ({ online: true, ...data }), (error: Error) => ({ online: false, error: error.message }));
@@ -73,14 +75,21 @@ const actionSchema = z.discriminatedUnion('action', [
 const staffTurn = (item: BotInboxItem, content: string) => [...item.history, { role: 'assistant' as const, content }].slice(-14);
 
 export async function POST(request: Request) {
-  const denied = await requireAdminSession(); if (denied) return denied;
+  const auth = await requireStaff('chats');
+  if ('response' in auth) return auth.response;
   const parsed = actionSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return reply({ error: parsed.error.issues.map((i) => i.message).join('; ') || 'Check the form and try again.' }, 400);
   const body = parsed.data;
+  const { staff } = auth;
+  // The bot's switches, and above all the MoMo and bank details customers pay to, are the main admin's alone.
+  if ((body.action === 'settings' || body.action === 'business') && !staff.isOwner) return reply({ error: 'Only the main admin can change this.' }, 403);
+  /** What happened, for the record. Chats go by the customer's name, never their words. */
+  const log = (action: string, name?: string, after?: Record<string, unknown>) => recordActivity(staff, { action, kind: 'chat', targetName: name, after });
   try {
     switch (body.action) {
       case 'settings': {
         await saveBotSettings(body.settings);
+        await log('bot_changed', 'Settings');
         return reply({ ok: true, synced: await pingBotSync() });
       }
       case 'business': {
@@ -88,18 +97,22 @@ export async function POST(request: Request) {
         const problems = businessProblems(business);
         if (problems.length) return reply({ error: problems.join(' ') }, 400);
         await saveBusiness(business);
+        await log('bot_changed', 'Shop details');
         return reply({ ok: true, synced: await pingBotSync() });
       }
       case 'note.save': {
         await saveNote({ id: body.id, topic: body.topic, content: body.content, pinned: body.pinned });
+        await log('bot_changed', `Taught it: ${body.topic}`);
         return reply({ ok: true, synced: await pingBotSync() });
       }
       case 'note.delete': {
         await deleteNote(body.id);
+        await log('bot_changed', 'Deleted something it was taught');
         return reply({ ok: true, synced: await pingBotSync() });
       }
       case 'question.answer': {
         const question = await answerQuestion(body.id, body.answer);
+        await log('bot_changed', `Answered: ${question.question}`);
         const synced = await pingBotSync();
         let sent = 0;
         let failed = 0;
@@ -129,6 +142,7 @@ export async function POST(request: Request) {
       case 'inbox.reply': {
         await callBot('send', { phone: item.phone, text: body.text, resume: body.handBack });
         await updateInboxItem(item.id, { unread: 0, history: staffTurn(item, body.text), ...(body.handBack ? { status: 'done', note: 'Answered and handed back to the bot.' } : {}) });
+        await log('chat_answered', item.name || item.phone);
         return reply({ ok: true });
       }
       case 'inbox.approve': {
@@ -136,17 +150,19 @@ export async function POST(request: Request) {
         // The bot answers again and waits for this order's payment.
         await callBot('send', { phone: item.phone, text: body.text, resume: true, session: { awaitingPayment: item.id } });
         await updateInboxItem(item.id, { stage: 'awaiting_payment', unread: 0, history: staffTurn(item, body.text), note: 'Approved. Payment details sent.' });
+        await log('chat_answered', item.name || item.phone, { note: 'Approved the order and sent the payment details' });
         return reply({ ok: true });
       }
       case 'inbox.complete': {
         let done;
         try {
-          done = await completeWhatsAppOrder(item, { paymentMethod: body.paymentMethod, momoNetwork: body.momoNetwork, sendSms: body.sendSms, template: body.text, siteUrl: resolveSiteUrl(request) });
+          done = await completeWhatsAppOrder(item, { paymentMethod: body.paymentMethod, momoNetwork: body.momoNetwork, by: staff, sendSms: body.sendSms, template: body.text, siteUrl: resolveSiteUrl(request) });
         } catch (error) {
           if (error instanceof WhatsAppOrderError) return reply({ error: error.message }, error.status);
           throw error;
         }
         const { orderRef, message, smsSent } = done;
+        await log('chat_order', `${orderRef || 'New order'} · ${item.name || item.phone}`);
         if (!orderRef) {
           return reply({ ok: true, orderRef: 'created', warning: 'The order was created as paid, but it has no order number yet, so the customer was not messaged. Check it in Orders and reply from the inbox.' });
         }

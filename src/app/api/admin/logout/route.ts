@@ -1,13 +1,10 @@
 import { NextResponse } from 'next/server';
+import { signOutOn } from '@/lib/admin-auth';
+
+export const dynamic = 'force-dynamic';
 
 export async function POST() {
-  const response = NextResponse.json({ success: true, message: 'Logged out successfully!' });
-  
-  response.cookies.set('admin_session', '', {
-    httpOnly: true,
-    expires: new Date(0),
-    path: '/'
-  });
-
+  const response = NextResponse.json({ success: true });
+  await signOutOn(response);
   return response;
 }

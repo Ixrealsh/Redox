@@ -6,7 +6,8 @@ import { Steps } from '@/components/home/Steps';
 import { TypeTiles, type TypeTile } from '@/components/home/TypeTiles';
 import { WeightScale, type WeightItem } from '@/components/home/WeightScale';
 import { getVisibleDbProducts } from '@/lib/catalog-db';
-import { isAdminSessionValid, getAdminSessionToken } from '@/lib/admin-auth';
+import { currentStaff } from '@/lib/admin-auth';
+import { can } from '@/lib/staff-permissions';
 import { pickHeroProduct, resolveHero, stockedColors, type HeroSlide } from '@/lib/hero-product';
 import { getHeroPicksOrAutomatic } from '@/lib/homepage-settings-db';
 import { getProductStockSummary } from '@/lib/inventory';
@@ -113,10 +114,10 @@ function printShots(heroProducts: Product[], products: Product[]): PrintShot[] {
 
 export default async function HomePage() {
   // Already in the admin's shop order, so everything below follows it.
-  const [products, heroPicks, adminToken] = await Promise.all([
+  const [products, heroPicks, staff] = await Promise.all([
     getVisibleDbProducts(),
     getHeroPicksOrAutomatic(),
-    getAdminSessionToken()
+    currentStaff()
   ]);
   const hero = resolveHero(products, heroPicks);
   const looks = hero.slides.map(toLook);
@@ -126,7 +127,7 @@ export default async function HomePage() {
     <>
       {/* Keyed by what it shows, so a new choice in the admin starts from its first picture. */}
       <Hero
-        canEdit={isAdminSessionValid(adminToken)}
+        canEdit={can(staff, 'shop_look')}
         key={looks.map((look) => `${look.product.slug}:${look.color}`).join('|')}
         looks={looks}
       />

@@ -1,401 +1,309 @@
-import { after, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { onlyChanged } from '@/lib/activity';
+import { recordActivity } from '@/lib/activity-db';
+import { requireStaff, type Needs } from '@/lib/admin-auth';
+import { MOST_SLIPS, removeOrder, saveOrderContact, setPaidBy, takeForPrint } from '@/lib/admin-orders-db';
 import {
-  deleteDbOrder,
   editDbInPersonOrder,
   getDbOrderById,
-  getDbOrders,
   markDbOrderPaid,
   markDbOrderRefunded,
+  moveDbOrderStock,
   revertDbOrderToUnpaid,
   updateDbOrderSmsDetails
 } from '@/lib/catalog-db';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { sql } from '@/lib/db';
 import { isPhonePayment } from '@/lib/in-person-payment';
-import { summariseOrderPayments as summarise } from '@/lib/order-receipt';
-import {
-  notifyOrderOnce,
-  reconcilePendingPayments,
-  resendOrderSms,
-  settleOrderPayment
-} from '@/lib/payment-service';
-import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
-import { priceOrderDraft } from '@/lib/order-pricing';
-import { adminOrderEditSchema, resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
-import {
-  cancelRelayForOrder,
-  dispatchRelayForOrder,
-  queueRelayDispatch,
-  refreshStaleRelayDeliveries,
-  syncRelayOrder
-} from '@/lib/relay-dispatch';
-import { applyOrderStatus } from '@/lib/order-status';
-import { orderLabel } from '@/lib/order-reference';
-import { parseCleanupCriteria, SINGLE_ORDER_CRITERIA } from '@/lib/order-cleanup-rules';
 import { clearUnconfirmedOrders, describeCleanup } from '@/lib/order-cleanup';
+import { parseCleanupCriteria, SINGLE_ORDER_CRITERIA } from '@/lib/order-cleanup-rules';
+import { priceOrderDraft } from '@/lib/order-pricing';
+import { orderLabel } from '@/lib/order-reference';
+import { adminOrderEditSchema, resolveDiscount, sumOrderExtras } from '@/lib/order-schema';
+import { applyOrderStatus } from '@/lib/order-status';
+import { stepOf } from '@/lib/order-steps';
+import { notifyOrderOnce, reconcilePendingPayments, resendOrderSms, settleOrderPayment } from '@/lib/payment-service';
+import { formatGhanaPhone, isValidGhanaPhone } from '@/lib/phone';
+import { cancelRelayForOrder, dispatchRelayForOrder, queueRelayDispatch, syncRelayOrder } from '@/lib/relay-dispatch';
+import { SMS_HELD_TEXT } from '@/lib/sms';
+import { can, type Staff } from '@/lib/staff-permissions';
+import type { Order } from '@/types/product';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+/** What each button needs. An action that is not in this list does not exist. */
+const NEEDS: Record<string, Needs> = {
+  reconcile: ['orders_pack', 'orders_money'],
+  clearUnconfirmed: 'orders_remove',
+  editOrder: ['orders_sell', 'orders_money'],
+  editContact: 'orders_pack',
+  verifyPayment: 'orders_view',
+  markPaid: 'orders_money',
+  markUnpaid: 'orders_money',
+  markRefunded: 'orders_money',
+  resendSms: ['orders_pack', 'orders_sell'],
+  updateSms: ['orders_pack', 'orders_sell'],
+  relayDispatch: 'orders_pack',
+  relayRefresh: 'orders_pack',
+  relayCancel: 'orders_pack',
+  updateStatus: 'orders_pack',
+  print: 'orders_view',
+  cancel: 'orders_remove',
+  note: 'orders_view'
+};
 
-  try {
-    const orders = await getDbOrders();
-    // Riders on the road whose status updates may have been missed get a quiet
-    // refresh after this response; the next refresh of the panel shows it.
-    after(() => refreshStaleRelayDeliveries({ limit: 10, staleMs: 2 * 60_000 }));
-    return NextResponse.json({ success: true, orders, summary: summarise(orders) });
-  } catch (error: any) {
-    console.error('API admin orders GET error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to fetch customer orders.' },
-      { status: 500 }
-    );
-  }
+const no = (error: string, status: number, extra: Record<string, unknown> = {}) => NextResponse.json({ error, ...extra }, { status });
+const yes = (body: Record<string, unknown>) => NextResponse.json({ success: true, ...body });
+const nameOf = (order: Order) => `${order.orderNumber ?? 'Checkout'} · ${order.customerName || 'Walk-in customer'}`;
+const about = (order: Order) => ({ kind: 'order' as const, targetId: order.id, targetName: nameOf(order) });
+
+const contactSchema = z.object({
+  customerName: z.string().trim().min(1, 'Type the customer’s name.').max(255),
+  customerPhone: z.string().trim().max(100).refine((phone) => isValidGhanaPhone(formatGhanaPhone(phone)), 'Type a Ghana phone number, like 024 123 4567.'),
+  customerEmail: z.union([z.email('Check the email address.').max(255), z.literal('')]),
+  shippingAddress: z.string().trim().max(500),
+  shippingCity: z.string().trim().max(255)
+});
+
+/** Whoever recorded a sale may fix it. Anyone else's needs the "Confirm payments" switch. */
+async function mayEdit(staff: Staff, orderId: number): Promise<boolean> {
+  if (can(staff, 'orders_money')) return true;
+  const [row] = await sql`SELECT created_by_id FROM orders WHERE id = ${orderId}`;
+  return row?.created_by_id === staff.id;
 }
 
-/**
- * Order actions.
- *
- * `action` is optional so the original `{ orderId, status }` body keeps working.
- * The payment actions are what let the merchant settle anything the automatic
- * paths could not: re-ask Paystack, confirm an offline payment by hand, or undo
- * a mistake.
- */
+async function editInPerson(staff: Staff, order: Order, body: any) {
+  if (order.source !== 'admin') return no('Only sales recorded by the team can be changed like this.', 400);
+  if (!(await mayEdit(staff, order.id))) return no('Only the person who recorded this sale, or someone who confirms payments, can change it.', 403);
+  const parsed = adminOrderEditSchema.safeParse(body);
+  if (!parsed.success) return no(parsed.error.issues[0]?.message ?? 'Check the order.', 400);
+  const input = parsed.data;
+  // Pieces already sold on this order may have brought the count to zero. The
+  // database checks only the extra ones needed.
+  const pricing = await priceOrderDraft(input.items, { applyServiceCharge: false, allowOutOfStock: true });
+  if (!pricing.ok) return no(pricing.error, pricing.status);
+  const { draft } = pricing;
+  const extras = (input.extras || []).map((extra) => ({ label: extra.label.trim(), amount: Math.round(extra.amount * 100) / 100 }));
+  const bill = Math.round((draft.subtotal + sumOrderExtras(extras) + (order.deliveryFee || 0)) * 100) / 100;
+  const discount = resolveDiscount(bill, input.discountType, input.discountValue);
+  const total = Math.round((bill - discount) * 100) / 100;
+  const more = order.paymentStatus === 'paid' && total > (order.amountPaid ?? order.price);
+  if (more && body?.confirmAdditionalPaid !== true) return no('Confirm that the extra money was received first.', 400);
+  const primary = draft.items[0];
+  const updated = await editDbInPersonOrder(order.id, {
+    productId: primary.productId, productName: primary.productName, productSlug: primary.productSlug,
+    selectedColor: draft.summaryColor, selectedSize: draft.summarySize, items: draft.items, totalQuantity: draft.totalQuantity,
+    subtotal: draft.subtotal, extras, discount, price: total, amountPaid: more ? total : order.amountPaid,
+    customerName: input.customerName || 'Walk-in customer', customerPhone: input.customerPhone, customerEmail: input.customerEmail,
+    shippingAddress: input.shippingAddress, shippingCity: input.shippingCity, paymentNote: input.note
+  }, input.allowOutOfStock === true);
+  const shape = (o: Order) => ({
+    items: o.items.map((item) => `${item.quantity} × ${item.productName.trim()} ${item.color} ${item.size}`), total: o.price, customerName: o.customerName,
+    customerPhone: o.customerPhone, customerEmail: o.customerEmail, shippingAddress: o.shippingAddress, shippingCity: o.shippingCity, note: o.paymentNote ?? ''
+  });
+  const { before, after: now } = onlyChanged(shape(order), shape(updated));
+  if (Object.keys(now).length) await recordActivity(staff, { action: 'order_edited', ...about(updated), before, after: now });
+  return yes({ order: updated, message: 'Saved' });
+}
+
+/** Everything that can be done to an order. Each action checks its own switch, then writes down who did it. */
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const body = await request.json().catch(() => null);
+  const action = String(body?.action || '');
+  if (!(action in NEEDS)) return no('Unknown action.', 400);
+  const auth = await requireStaff(NEEDS[action]);
+  if ('response' in auth) return auth.response;
+  const { staff } = auth;
 
   try {
-    const body = await request.json().catch(() => null);
-    const action = String(body?.action || 'updateStatus');
-
-    // ── Bulk reconciliation ───────────────────────────────────────
     if (action === 'reconcile') {
-      const summary = await reconcilePendingPayments({
-        limit: Number(body?.limit) || 50,
-        // An admin pressing the button wants every pending order looked at now,
-        // not only the ones past the automatic sweep's age threshold.
-        minAgeSeconds: 0,
-        source: 'admin'
-      });
-
-      const orders = await getDbOrders();
-      return NextResponse.json({
-        success: true,
-        message:
-          `Checked ${summary.checked} pending order(s): ${summary.rescued} newly confirmed as paid, ` +
-          `${summary.abandoned} abandoned, ${summary.failed} declined, ${summary.pending} still processing.`,
-        reconciliation: summary,
-        orders,
-        summary: summarise(orders)
+      const result = await reconcilePendingPayments({ limit: 50, minAgeSeconds: 0, source: 'admin' });
+      return yes({
+        message: result.rescued > 0
+          ? `${result.rescued} order${result.rescued === 1 ? ' was' : 's were'} paid after all, and ${result.rescued === 1 ? 'is' : 'are'} now ready to pack.`
+          : result.checked > 0 ? `Checked ${result.checked}. No new payments.` : 'Nothing is waiting for a payment.'
       });
     }
 
-    // ── Clear checkouts that never became orders ──────────────────
-    // Bulk (by payment state and age), or one row: `orderId` with the
-    // single-order rules. Either way nothing with an order number is touched.
+    // Slips, one or many. Printing one that waits starts its packing, for people who pack.
+    if (action === 'print') {
+      const ids = [...new Set<number>(Array.isArray(body?.orderIds) ? body.orderIds.map(Number) : [])].filter((id) => Number.isSafeInteger(id) && id > 0 && id < 2 ** 31).slice(0, MOST_SLIPS);
+      if (!ids.length) return no('Which order?', 400);
+      const { orders, started, taken } = await takeForPrint(ids, { pack: can(staff, 'orders_pack'), onlyWaiting: body?.start === true && can(staff, 'orders_pack') });
+      for (const order of started) await recordActivity(staff, { action: 'order_status', ...about(order), before: { status: 'To pack' }, after: { status: stepOf(order).label } });
+      if (!orders.length) {
+        return taken.length ? no(`${taken[0]!.by ?? 'Someone'} already started ${taken.length === 1 ? `packing ${taken[0]!.number}` : 'packing these'}. Open the order if you need the slip again.`, 409, { taken }) : no('There is no slip for that yet.', 404);
+      }
+      const late = taken.length ? ` ${taken.length} left out: someone already started ${taken.length === 1 ? 'it' : 'them'}.` : '';
+      return yes({
+        orders, started: started.map((order) => order.id),
+        message: started.length ? `${started.length === 1 ? `${started[0]!.orderNumber} is` : `${started.length} orders are`} being packed.${late}` : orders.length === 1 ? 'Here is the slip' : `${orders.length} slips`
+      });
+    }
+
+    // Clear checkouts nobody paid for: many at once, or one row. Never anything with an order number.
     if (action === 'clearUnconfirmed') {
       const singleId = Number(body?.orderId);
       const single = Number.isSafeInteger(singleId) && singleId > 0;
       const criteria = single ? SINGLE_ORDER_CRITERIA : parseCleanupCriteria(body);
-      if (!criteria) {
-        return NextResponse.json({ error: 'Choose which unconfirmed orders to clear.' }, { status: 400 });
-      }
+      if (!criteria) return no('Choose which ones to clear.', 400);
       const cleanup = await clearUnconfirmedOrders(criteria, single ? { orderIds: [singleId] } : {});
-      const orders = await getDbOrders();
-      return NextResponse.json({
-        success: true,
-        message: single && cleanup.cleared === 0 && cleanup.kept[0]
-          ? `Not cleared: ${cleanup.kept[0].reason}`
-          : describeCleanup(cleanup),
-        cleanup,
-        orders,
-        summary: summarise(orders)
-      });
+      if (cleanup.cleared > 0) await recordActivity(staff, { action: 'orders_cleared', kind: 'order', after: { count: cleanup.cleared } });
+      return yes({ message: single && cleanup.cleared === 0 && cleanup.kept[0] ? `Not cleared: ${cleanup.kept[0].reason}` : describeCleanup(cleanup), cleanup });
     }
 
     const orderId = Number(body?.orderId);
-    if (!Number.isFinite(orderId) || orderId <= 0) {
-      return NextResponse.json({ error: 'A valid orderId is required.' }, { status: 400 });
-    }
-
+    if (!Number.isSafeInteger(orderId) || orderId <= 0) return no('Which order?', 400);
     const order = await getDbOrderById(orderId);
-    if (!order) {
-      return NextResponse.json({ error: 'That order no longer exists.' }, { status: 404 });
+    if (!order) return no('That order is not here any more.', 404);
+
+    const locked = isPhonePayment(order.paymentReference);
+    if (locked && (['editOrder', 'markPaid', 'markUnpaid', 'markRefunded'].includes(action) ||
+      (['updateSms', 'editContact'].includes(action) && String(body?.customerPhone || '').trim() !== order.customerPhone))) {
+      return no('A MoMo request was sent for this order, so Paystack decides if it is paid. Use “Check payment”.', 409);
     }
 
-    if (isPhonePayment(order.paymentReference) && (
-      ['editOrder', 'markPaid', 'markUnpaid', 'markRefunded'].includes(action) ||
-      (action === 'updateSms' && String(body?.customerPhone || '').trim() !== order.customerPhone)
-    )) {
-      return NextResponse.json({ error: 'This order has a phone payment request. Use Check Paystack; payment details cannot be changed manually.' }, { status: 409 });
-    }
+    switch (action) {
+      case 'editOrder':
+        return await editInPerson(staff, order, body);
 
-    if (action === 'editOrder') {
-      if (order.source !== 'admin') {
-        return NextResponse.json({ error: 'Only in-person orders can be edited here.' }, { status: 400 });
-      }
-      const parsed = adminOrderEditSchema.safeParse(body);
-      if (!parsed.success) {
-        const issue = parsed.error.issues[0];
-        return NextResponse.json({ error: `${issue.path.join('.')}: ${issue.message}` }, { status: 400 });
-      }
-      const input = parsed.data;
-      const pricing = await priceOrderDraft(input.items, {
-        applyServiceCharge: false,
-        // Existing paid units may already have brought the catalogue count to zero.
-        // The database edit transaction checks only the additional units needed.
-        allowOutOfStock: true
-      });
-      if (!pricing.ok) {
-        return NextResponse.json({ error: pricing.error }, { status: pricing.status });
-      }
-      const draft = pricing.draft;
-      const extras = (input.extras || []).map((extra) => ({
-        label: extra.label.trim(), amount: Math.round(extra.amount * 100) / 100
-      }));
-      const bill = Math.round((draft.subtotal + sumOrderExtras(extras) + (order.deliveryFee || 0)) * 100) / 100;
-      const discount = resolveDiscount(bill, input.discountType, input.discountValue);
-      const newTotal = Math.round((bill - discount) * 100) / 100;
-      if (order.paymentStatus === 'paid' && newTotal > (order.amountPaid ?? order.price) && body?.confirmAdditionalPaid !== true) {
-        return NextResponse.json({ error: 'Confirm the additional payment before increasing a paid order total.' }, { status: 400 });
-      }
-      const primary = draft.items[0];
-      const updated = await editDbInPersonOrder(orderId, {
-        productId: primary.productId,
-        productName: primary.productName,
-        productSlug: primary.productSlug,
-        selectedColor: draft.summaryColor,
-        selectedSize: draft.summarySize,
-        items: draft.items,
-        totalQuantity: draft.totalQuantity,
-        subtotal: draft.subtotal,
-        extras,
-        discount,
-        price: newTotal,
-        amountPaid: order.paymentStatus === 'paid' && newTotal > (order.amountPaid ?? order.price) ? newTotal : order.amountPaid,
-        customerName: input.customerName || 'Walk-in customer',
-        customerPhone: input.customerPhone,
-        customerEmail: input.customerEmail,
-        shippingAddress: input.shippingAddress,
-        shippingCity: input.shippingCity,
-        paymentNote: input.note
-      }, input.allowOutOfStock === true);
-      return NextResponse.json({ success: true, order: updated, message: `Order ${orderLabel(updated)} updated.` });
-    }
-
-    // ── Ask Paystack again for this one order ─────────────────────
-    if (action === 'verifyPayment') {
-      const result = await settleOrderPayment(order, {
-        source: 'admin',
-        // Verifying from the panel must never silently return stock to sale.
-        allowStockRelease: false
-      });
-
-      return NextResponse.json({
-        success: true,
-        outcome: result.outcome,
-        changed: result.transitioned,
-        message: result.message,
-        order: result.order
-      });
-    }
-
-    // ── Confirm an offline payment (cash, bank transfer, direct MoMo) ──
-    if (action === 'markPaid') {
-      const note = String(body?.note || '').trim().slice(0, 400) || 'Confirmed manually by an admin.';
-      const amount = Number(body?.amountPaid);
-
-      const transition = await markDbOrderPaid(orderId, {
-        amountPaid: Number.isFinite(amount) && amount > 0 ? amount : order.price,
-        paidAt: new Date().toISOString(),
-        channel: String(body?.channel || 'manual'),
-        note,
-        source: 'admin'
-      });
-
-      let smsSent = false;
-      if (transition.transitioned && transition.order && body?.notifyCustomer !== false) {
-        smsSent = await notifyOrderOnce(transition.order);
-      }
-      if (transition.order) queueRelayDispatch(transition.order);
-
-      return NextResponse.json({
-        success: true,
-        changed: transition.transitioned,
-        smsSent,
-        message: transition.transitioned
-          ? `Order ${orderLabel(transition.order || order)} marked as paid.`
-          : 'That order was already marked as paid.',
-        order: transition.order
-      });
-    }
-
-    // ── Undo a manual confirmation ────────────────────────────────
-    if (action === 'markUnpaid') {
-      const note = String(body?.note || '').trim().slice(0, 400) || 'Reverted to unpaid by an admin.';
-      const transition = await revertDbOrderToUnpaid(orderId, note);
-
-      return NextResponse.json({
-        success: true,
-        changed: transition.transitioned,
-        message: transition.transitioned
-          ? `Order ${orderLabel(order)} is marked unpaid again.`
-          : 'That order was already unpaid.',
-        order: transition.order
-      });
-    }
-
-    if (action === 'markRefunded') {
-      const note = String(body?.note || '').trim().slice(0, 400) || 'Refunded by an admin.';
-      const transition = await markDbOrderRefunded(orderId, note);
-
-      return NextResponse.json({
-        success: true,
-        changed: transition.transitioned,
-        message: transition.transitioned
-          ? `Order ${orderLabel(order)} marked as refunded.`
-          : 'That order was already refunded.',
-        order: transition.order
-      });
-    }
-
-    // ── Send the confirmation text again ──────────────────────────
-    if (action === 'resendSms' || action === 'updateSms') {
-      if (action === 'updateSms' && order.source !== 'admin') {
-        return NextResponse.json({ error: 'SMS contact editing is available for in-person orders.' }, { status: 400 });
-      }
-      const sendNow = action === 'resendSms' || body?.sendSms === true;
-      const phone = action === 'updateSms' ? String(body?.customerPhone || '').trim() : order.customerPhone;
-      if (phone.length < 8 || phone.length > 100) {
-        return NextResponse.json({ error: 'Enter a phone number with at least 8 characters.' }, { status: 400 });
-      }
-      if (sendNow && !isValidGhanaPhone(formatGhanaPhone(phone))) {
-        return NextResponse.json({ error: 'Enter a valid Ghanaian phone number before sending SMS.' }, { status: 400 });
-      }
-      // The message reads "Order confirmed!". Sending that to someone whose
-      // payment failed, or who walked away from checkout, would be false — and
-      // it is billable. Guarded here as well as in the UI.
-      const confirmable = order.paymentStatus === 'paid' || (order.source === 'admin' && !isPhonePayment(order.paymentReference));
-
-      if (sendNow && !confirmable) {
-        return NextResponse.json(
-          {
-            error:
-              `Order ${orderLabel(order)} has not been paid for, so a confirmation text would be misleading. ` +
-              'Confirm the payment first, then send it.'
-          },
-          { status: 400 }
-        );
+      case 'editContact': {
+        const parsed = contactSchema.safeParse(body);
+        if (!parsed.success) return no(parsed.error.issues[0]?.message ?? 'Check the details.', 400);
+        const updated = await saveOrderContact(orderId, parsed.data);
+        if (!updated) return no('It is already on its way, so these can’t change any more.', 409);
+        const shape = (o: Order) => ({ customerName: o.customerName, customerPhone: o.customerPhone, customerEmail: o.customerEmail, shippingAddress: o.shippingAddress, shippingCity: o.shippingCity });
+        const { before, after: now } = onlyChanged(shape(order), shape(updated));
+        if (Object.keys(now).length) await recordActivity(staff, { action: 'order_edited', ...about(updated), before, after: now });
+        return yes({ message: 'Saved' });
       }
 
-      const saved = await updateDbOrderSmsDetails(orderId, phone, sendNow);
-      if (!saved) return NextResponse.json({ error: 'That order no longer exists.' }, { status: 404 });
-      if (!sendNow) {
-        return NextResponse.json({
-          success: true,
-          smsSent: saved.smsSent,
-          message: saved.smsSent ? 'Phone number saved.' : 'Phone number saved. SMS is set for later.',
-          order: saved
+      case 'verifyPayment': {
+        // Asking from the admin must never quietly put pieces back on sale.
+        const result = await settleOrderPayment(order, { source: 'admin', allowStockRelease: false });
+        return yes({ outcome: result.outcome, changed: result.transitioned, message: result.message, order: result.order });
+      }
+
+      case 'markPaid': {
+        const note = String(body?.note || '').trim().slice(0, 400);
+        const amount = Number(body?.amountPaid);
+        const method = ['cash', 'mobile_money', 'bank_transfer'].includes(body?.channel) ? String(body.channel) : 'manual';
+        const paid = Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : order.price;
+        const result = await markDbOrderPaid(orderId, { amountPaid: paid, paidAt: new Date().toISOString(), channel: method, note: note || undefined, source: 'admin' });
+        if (!result.transitioned || !result.order) return yes({ changed: false, message: 'It was already paid.' });
+        await setPaidBy(orderId, staff);
+        await recordActivity(staff, {
+          action: 'order_paid', ...about(result.order),
+          after: { amount: paid, method: { cash: 'Cash', mobile_money: 'Mobile money', bank_transfer: 'Bank transfer', manual: 'Not said' }[method], ...(note ? { note } : {}) }
+        });
+        const smsSent = body?.notifyCustomer === true ? await notifyOrderOnce(result.order) : false;
+        queueRelayDispatch(result.order);
+        return yes({ changed: true, smsSent, message: `${result.order.orderNumber ?? 'The order'} is paid${smsSent ? ', and the customer got a text' : ''}.` });
+      }
+
+      case 'markUnpaid':
+      case 'markRefunded': {
+        const back = action === 'markRefunded';
+        const note = String(body?.note || '').trim().slice(0, 400);
+        const result = back ? await markDbOrderRefunded(orderId, note || undefined) : await revertDbOrderToUnpaid(orderId, note || undefined);
+        if (!result.transitioned) return yes({ changed: false, message: back ? 'It was already refunded.' : 'It was already not paid.' });
+        if (!back) await setPaidBy(orderId, null);
+        await recordActivity(staff, { action: back ? 'order_refunded' : 'order_unpaid', ...about(order), after: { amount: order.amountPaid ?? order.price, ...(note ? { note } : {}) } });
+        return yes({ changed: true, message: back ? 'Marked as refunded. Send the money back yourself.' : 'Marked as not paid.' });
+      }
+
+      case 'resendSms':
+      case 'updateSms': {
+        if (action === 'updateSms' && order.source !== 'admin') return no('Change the phone under “Customer”.', 400);
+        const sendNow = action === 'resendSms' || body?.sendSms === true;
+        const phone = action === 'updateSms' ? String(body?.customerPhone || '').trim() : order.customerPhone;
+        if (phone.length < 8 || phone.length > 100) return no('Type a phone number first.', 400);
+        if (sendNow && !isValidGhanaPhone(formatGhanaPhone(phone))) return no('That is not a Ghana phone number, so it can’t get a text.', 400);
+        // The text says "Order confirmed!". To someone who has not paid that would be a lie, and it costs money.
+        if (sendNow && order.paymentStatus !== 'paid' && !(order.source === 'admin' && !locked)) return no('It is not paid yet, so a “confirmed” text would be wrong.', 400);
+        const saved = await updateDbOrderSmsDetails(orderId, phone, sendNow);
+        if (!saved) return no('That order is not here any more.', 404);
+        if (!sendNow) return yes({ smsSent: saved.smsSent, message: 'Phone number saved.', order: saved });
+        const again = saved.smsSent ? await resendOrderSms(saved) : null;
+        const sent = again ? again.sent : await notifyOrderOnce(saved);
+        const now = await getDbOrderById(orderId);
+        if (sent) {
+          await recordActivity(staff, { action: 'order_text', ...about(saved) });
+          return yes({ smsSent: true, message: 'The customer got a text.', order: now });
+        }
+        const held = again?.reason ? SMS_HELD_TEXT[again.reason] : now?.smsDeferred ? SMS_HELD_TEXT.switched_off : undefined;
+        return no(held ?? 'The text did not go out. Try again later.', 409, { order: now });
+      }
+
+      case 'relayDispatch':
+      case 'relayRefresh':
+      case 'relayCancel': {
+        const result = action === 'relayDispatch'
+          ? await dispatchRelayForOrder(orderId, {
+              rebook: true,
+              // Only the price this person was shown and agreed to; Relay refuses any other.
+              ...(typeof body?.acceptPrice === 'number' && Number.isFinite(body.acceptPrice) && body.acceptPrice >= 0 ? { acceptPrice: body.acceptPrice } : {})
+            })
+          : action === 'relayRefresh' ? await syncRelayOrder(order) : await cancelRelayForOrder(order, String(body?.reason || '').trim() || undefined);
+        if (result.ok && action !== 'relayRefresh') await recordActivity(staff, { action: action === 'relayDispatch' ? 'order_rider' : 'order_rider_cancelled', ...about(order) });
+        return NextResponse.json({ success: result.ok, message: result.message, order: result.order || order, ...(result.ok ? {} : { error: result.message }) }, { status: result.ok ? 200 : 409 });
+      }
+
+      case 'updateStatus':
+      case 'cancel': {
+        const status = action === 'cancel' ? 'Cancelled' : String(body?.status || '');
+        // The screen it was pressed on may be old: someone else can have moved it since.
+        if (action === 'updateStatus' && body?.from && order.status !== body.from) return no(`${order.orderNumber ?? 'It'} was already moved. It is now: ${stepOf(order).label}.`, 409, { moved: true });
+        // Cancelling, and undoing it, belong to the people trusted with that.
+        if (action === 'updateStatus' && (status === 'Cancelled' || order.status === 'Cancelled') && !can(staff, 'orders_remove')) return no('You don’t have access to cancel orders. Ask the main admin.', 403);
+        const result = await applyOrderStatus(orderId, status);
+        if (!result.ok) return no(result.error, result.status);
+        let stock = '';
+        if (status === 'Cancelled' && body?.returnStock !== false && (await moveDbOrderStock(orderId, true))) stock = ' The pieces are back in stock.';
+        if (order.status === 'Cancelled' && status !== 'Cancelled' && (await moveDbOrderStock(orderId, false))) stock = ' The pieces were taken out of stock again.';
+        if (stock) for (const path of ['/', '/shop']) revalidatePath(path);
+        const updated = result.order ?? order;
+        if (order.status !== status) {
+          const reason = String(body?.reason || '').trim().slice(0, 300);
+          await recordActivity(staff, { action: 'order_status', ...about(updated), before: { status: stepOf(order).label }, after: { status: stepOf(updated).label, ...(reason ? { reason } : {}) } });
+        }
+        const texted = result.shippedSmsSent === true;
+        const failed = result.shippedSmsSent === false;
+        return yes({
+          order: updated, smsSent: texted, smsFailed: failed,
+          message: `${updated.orderNumber ?? 'Order'}: ${stepOf(updated).label}.${texted ? ' The customer got a text.' : failed ? (result.shippedSmsReason === 'daily_limit' ? ' Today’s text limit is reached, so no text went out.' : ' The text did not go out.') : ''}${stock}`
         });
       }
 
-      const result = saved.smsSent ? await resendOrderSms(saved) : null;
-      const smsSent = result ? result.sent : await notifyOrderOnce(saved);
-      return NextResponse.json({
-        success: true,
-        smsSent,
-        recipients: result?.recipients,
-        message: smsSent
-          ? `Confirmation SMS sent to ${formatGhanaPhone(phone)}.`
-          : 'The number was saved, but the SMS was not delivered. Check the SMS gateway and try again.',
-        order: await getDbOrderById(orderId)
-      });
+      case 'note': {
+        const note = String(body?.note || '').trim().slice(0, 500);
+        if (!note) return no('Type the note first.', 400);
+        await recordActivity(staff, { action: 'order_note', ...about(order), after: { note } });
+        return yes({ message: 'Note saved' });
+      }
     }
-
-    // ── Relay Dispatch rider ──────────────────────────────────────
-    if (action === 'relayDispatch' || action === 'relayRefresh' || action === 'relayCancel') {
-      const result = action === 'relayDispatch'
-        ? await dispatchRelayForOrder(orderId, {
-            rebook: true,
-            // Only the price the admin was shown and agreed to; Relay refuses any other.
-            ...(typeof body?.acceptPrice === 'number' && Number.isFinite(body.acceptPrice) && body.acceptPrice >= 0
-              ? { acceptPrice: body.acceptPrice }
-              : {})
-          })
-        : action === 'relayRefresh'
-          ? await syncRelayOrder(order)
-          : await cancelRelayForOrder(order, String(body?.reason || '').trim() || undefined);
-      return NextResponse.json(
-        { success: result.ok, message: result.message, order: result.order || order, ...(result.ok ? {} : { error: result.message }) },
-        { status: result.ok ? 200 : 409 }
-      );
-    }
-
-    // ── Fulfilment status ─────────────────────────────────────────
-    if (action === 'updateStatus') {
-      const result = await applyOrderStatus(orderId, String(body?.status || ''));
-      if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
-      return NextResponse.json({
-        success: true,
-        message: result.message,
-        shippedSmsSent: result.shippedSmsSent,
-        shippedSmsReason: result.shippedSmsReason,
-        order: result.order
-      });
-    }
-
-    return NextResponse.json({ error: `Unknown action "${action}".` }, { status: 400 });
+    return no('Unknown action.', 400);
   } catch (error: any) {
-    console.error('API admin orders POST error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to update this order.' },
-      { status: 500 }
-    );
+    console.error(`[orders] "${action}" failed:`, error);
+    // The database's own rules answer in words meant for people (P0001); anything else stays in the log.
+    return no(error?.code === 'P0001' ? error.message : 'That did not work. Nothing was changed; try again.', error?.code === 'P0001' ? 409 : 500);
   }
 }
 
 export async function DELETE(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
-
+  const auth = await requireStaff('orders_remove');
+  if ('response' in auth) return auth.response;
   try {
-    const { searchParams } = new URL(request.url);
-    const orderId = searchParams.get('orderId');
-
-    if (!orderId) {
-      return NextResponse.json({ error: 'orderId is required.' }, { status: 400 });
-    }
-
-    // Deleting a paid order destroys the only record of a real payment, so it
-    // has to be asked for explicitly.
-    const existing = await getDbOrderById(Number(orderId));
-    if (isPhonePayment(existing?.paymentReference)) {
-      return NextResponse.json({ error: 'Phone payment records must be retained for reconciliation.' }, { status: 409 });
-    }
-    if (existing?.paymentStatus === 'paid' && searchParams.get('force') !== 'true') {
-      return NextResponse.json(
-        {
-          error:
-            'This order has been paid for. Deleting it removes the payment record — ' +
-            'confirm again to proceed.',
-          requiresForce: true
-        },
-        { status: 409 }
-      );
-    }
-
-    if (!(await deleteDbOrder(Number(orderId)))) {
-      return NextResponse.json({ error: 'That order was not deleted. Refresh the list and try again.' }, { status: 409 });
-    }
-
-    return NextResponse.json({ success: true, message: 'Order deleted successfully!' });
-  } catch (error: any) {
-    console.error('API admin orders DELETE error:', error);
-    return NextResponse.json(
-      { error: error.message || 'Failed to delete order.' },
-      { status: 500 }
-    );
+    const orderId = Number(new URL(request.url).searchParams.get('orderId'));
+    const order = Number.isSafeInteger(orderId) && orderId > 0 ? await getDbOrderById(orderId) : undefined;
+    if (!order) return no('That order is not here any more.', 404);
+    if (isPhonePayment(order.paymentReference)) return no('Orders with a MoMo request are kept, so the money can always be traced.', 409);
+    const activityId = await removeOrder(auth.staff, orderId);
+    if (!activityId) return no('That order is not here any more.', 404);
+    return yes({ message: `${orderLabel(order)} was removed. You can bring it back from Activity for 30 days.`, activityId });
+  } catch (error) {
+    console.error('[orders] Removing failed:', error);
+    return no('Could not remove that order. Try again.', 500);
   }
 }

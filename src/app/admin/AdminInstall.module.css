@@ -7,16 +7,16 @@
   justify-content: center;
   gap: 6px;
   padding: 0 12px;
-  border: 1px solid rgba(215, 38, 56, 0.6);
+  border: 1px solid color-mix(in srgb, var(--bad) 60%, transparent);
   border-radius: 11px;
-  background: rgba(215, 38, 56, 0.16);
-  color: #ffd9de;
+  background: var(--bad-bg);
+  color: var(--bad);
   font: 700 0.82rem var(--font-body), sans-serif;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.navButton:hover { border-color: #d72638; background: rgba(215, 38, 56, 0.3); color: #fff; }
+.navButton:hover { border-color: var(--brand); background: var(--bad-bg); color: var(--ink); }
 
 /* ── Banner ───────────────────────────────────────── */
 .banner {
@@ -24,14 +24,11 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
-  margin: 0 0 24px;
+  margin: 18px 0 0;
   padding: 16px 18px;
-  border: 1px solid rgba(215, 38, 56, 0.5);
-  border-radius: 16px;
-  background:
-    radial-gradient(120% 160% at 0% 0%, rgba(215, 38, 56, 0.24), transparent 62%),
-    #0b0b0b;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
   animation: rise 0.32s ease-out;
 }
 
@@ -39,16 +36,16 @@
 .dialogIcon {
   flex-shrink: 0;
   border-radius: 14px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1);
+  box-shadow: 0 0 0 1px rgb(var(--tint) / 0.1);
 }
 
 .bannerText h2 {
   margin: 0 0 4px;
-  color: #fff;
-  font: 800 1.05rem/1.25 var(--font-display), sans-serif;
+  color: var(--ink);
+  font: 650 1.05rem/1.25 var(--font-body);
 }
 
-.bannerText p { margin: 0; color: #b8b8b8; font-size: 0.85rem; line-height: 1.45; }
+.bannerText p { margin: 0; color: var(--ink-2); font-size: 0.85rem; line-height: 1.45; }
 
 .bannerActions { display: flex; align-items: center; gap: 8px; }
 
@@ -60,40 +57,40 @@
   justify-content: center;
   gap: 8px;
   border-radius: 11px;
-  font: 800 0.9rem var(--font-body), sans-serif;
+  font: 600 0.94rem var(--font-body);
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.primary { padding: 0 20px; border: 0; background: #d72638; color: #fff; }
-.primary:hover { background: #ec3044; }
+.primary { padding: 0 20px; border: 0; background: var(--ink); color: var(--panel); }
+.primary:hover { opacity: 0.88; }
 .primary:disabled { opacity: 0.7; cursor: progress; }
-.secondary { padding: 0 14px; border: 1px solid rgba(255, 255, 255, 0.14); background: transparent; color: #c4c4c4; font-weight: 600; }
-.secondary:hover { border-color: rgba(255, 255, 255, 0.3); color: #fff; }
+.secondary { padding: 0 14px; border: 1px solid var(--line-2); background: transparent; color: var(--ink-2); font-weight: 600; }
+.secondary:hover { border-color: var(--line-2); color: var(--ink); }
 .wide { width: 100%; }
 
-:is(.navButton, .primary, .secondary, .close):focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+:is(.navButton, .primary, .secondary, .close):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 /* ── Install steps ────────────────────────────────── */
 .dialog {
   width: min(430px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--line);
   border-radius: 20px;
-  background: #0c0c0c;
-  color: #f3f3f3;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 0.22);
 }
 
 .dialog[open] { animation: rise 0.22s ease-out; }
-.dialog::backdrop { background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(3px); }
+.dialog::backdrop { background: rgb(0 0 0 / 0.75); backdrop-filter: blur(3px); }
 .dialogBody { padding: 20px; }
 
 .dialogHead { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-.dialogHead h2 { margin: 0; font: 800 1.15rem/1.2 var(--font-display), sans-serif; }
-.dialogHead p { margin: 3px 0 0; color: #9c9c9c; font-size: 0.8rem; }
+.dialogHead h2 { margin: 0; font: 650 1.15rem/1.2 var(--font-body); }
+.dialogHead p { margin: 3px 0 0; color: var(--ink-2); font-size: .84rem; }
 
 .close {
   display: inline-flex;
@@ -106,14 +103,14 @@
   margin-left: auto;
   border: 0;
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.07);
-  color: #ccc;
+  background: rgb(var(--tint) / 0.04);
+  color: var(--ink-2);
   cursor: pointer;
 }
 
-.close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.close:hover { background: rgb(var(--tint) / 0.07); color: var(--ink); }
 
-.lead { margin: 0 0 16px; color: #cfcfcf; font-size: 0.95rem; line-height: 1.5; }
+.lead { margin: 0 0 16px; color: var(--ink); font-size: 0.95rem; line-height: 1.5; }
 
 .steps { display: grid; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; counter-reset: step; }
 
@@ -123,9 +120,9 @@
   align-items: center;
   gap: 12px;
   padding: 11px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--line);
   border-radius: 13px;
-  background: #121212;
+  background: var(--panel);
   font-size: 0.93rem;
   line-height: 1.4;
 }
@@ -139,26 +136,26 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: rgba(215, 38, 56, 0.18);
-  color: #ff8d97;
+  background: var(--bad-bg);
+  color: var(--bad);
   font-weight: 800;
   font-size: 0.86rem;
 }
 
-.steps strong { color: #fff; }
-.inlineIcon { display: inline-block; margin: 0 1px; vertical-align: -3px; color: #3b9bff; }
+.steps strong { color: var(--ink); }
+.inlineIcon { display: inline-block; margin: 0 1px; vertical-align: -3px; color: var(--move); }
 
 .tip {
   margin: 0 0 16px;
   padding: 10px 12px;
   border-radius: 11px;
-  background: rgba(255, 255, 255, 0.045);
-  color: #ababab;
-  font-size: 0.8rem;
+  background: rgb(var(--tint) / 0.03);
+  color: var(--ink-2);
+  font-size: .84rem;
   line-height: 1.45;
 }
 
-.note { margin: 14px 0 0; color: #7b7b7b; font-size: 0.74rem; line-height: 1.45; text-align: center; }
+.note { margin: 14px 0 0; color: var(--ink-3); font-size: .84rem; line-height: 1.45; text-align: center; }
 
 @keyframes rise {
   from { opacity: 0; transform: translateY(8px); }

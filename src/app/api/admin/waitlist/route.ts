@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getDbWaitlist } from '@/lib/catalog-db';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
 
 export async function GET() {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('owner');
+  if ('response' in auth) return auth.response;
 
   try {
     const waitlist = await getDbWaitlist();

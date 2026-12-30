@@ -13,7 +13,7 @@ type Tab = 'inbox' | 'teach' | 'learning' | 'settings';
 const REFRESH_MS = 20000;
 
 /** The WhatsApp bot: what it needs from the team, what it knows, how it learns, and how it behaves. */
-export function BotPanel() {
+export function BotPanel({ owner }: { owner: boolean }) {
   const [data, setData] = useState<BotData | null>(null);
   const [loadError, setLoadError] = useState('');
   const [tab, setTab] = useState<Tab>('inbox');
@@ -33,7 +33,6 @@ export function BotPanel() {
       setData(body);
       setLoadedAt(Date.now());
       setLoadError('');
-      window.dispatchEvent(new CustomEvent('redox:bot-waiting', { detail: waitingFor(body) }));
     } catch (error) {
       if (!quiet) setLoadError(error instanceof Error ? error.message : 'Could not load the bot.');
     } finally {
@@ -105,22 +104,23 @@ export function BotPanel() {
     { key: 'inbox', label: 'Inbox', count: waiting },
     { key: 'teach', label: 'Teach' },
     { key: 'learning', label: 'Learning', count: suggestions },
-    { key: 'settings', label: 'Settings' }
+    // The bot's switches and the payment details are the main admin's alone.
+    ...(owner ? [{ key: 'settings' as const, label: 'Settings' }] : [])
   ];
 
   return (
     <div className={ds.wrap}>
-      <div className={ds.summary}>
+      <div className={ds.summary} data-tour="chat-state">
         <div className={waiting > 0 ? ds.summaryWarn : ''}><strong>{waiting}</strong><span>{waiting === 1 ? 'thing needs you' : 'things need you'}</span></div>
         <div>
           <strong><span className={`${styles.dot} ${data.bot.online ? styles.dotOn : styles.dotOff}`} />{data.bot.online ? 'Online' : 'Offline'}</strong>
           <span>{data.settings.whatsapp === 'off' ? data.settings.only ? 'answering only people you tagged' : 'WhatsApp replies are off' : data.bot.online ? 'answering on WhatsApp' : 'bot not reachable'}</span>
         </div>
         <div><strong>{known}</strong><span>things it knows</span></div>
-        <div className={!hasPayment ? ds.summaryWarn : ''}>
+        {owner && <div className={!hasPayment ? ds.summaryWarn : ''}>
           <strong>{hasPayment ? '✓' : '!'}</strong>
           <span>{hasPayment ? 'payment details set' : 'add payment details'}</span>
-        </div>
+        </div>}
       </div>
 
       {!data.bot.online && (
@@ -130,7 +130,7 @@ export function BotPanel() {
         </p>
       )}
 
-      <nav aria-label="Bot sections" className={`${ds.subTabs} ${styles.tabs}`}>
+      <nav aria-label="Bot sections" className={`${ds.subTabs} ${styles.tabs}`} data-tour="chat-tabs">
         {tabs.map((item) => (
           <button
             aria-pressed={tab === item.key}
@@ -152,7 +152,7 @@ export function BotPanel() {
       )}
 
       {tab === 'inbox' && <BotInbox act={act} busy={busy} data={data} goTeach={() => setTab('teach')} />}
-      {tab === 'teach' && <BotTeach act={act} busy={busy} data={data} />}
+      {tab === 'teach' && <BotTeach act={act} busy={busy} data={data} owner={owner} />}
       {tab === 'learning' && <BotLearning act={act} busy={busy} data={data} />}
       {tab === 'settings' && <BotSettingsSection act={act} busy={busy} data={data} />}
 

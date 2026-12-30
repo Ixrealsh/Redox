@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDbConfigured, sql } from './db';
 import { phonePaymentGuardSql } from './phone-payment-sql';
 import { orderNumberIndexSql, orderNumberSchemaSql } from './order-number-sql';
@@ -36,6 +37,7 @@ import type {
   PaymentStatus,
   PaymentVerificationSource
 } from '@/types/product';
+import type { Actor } from '@/lib/activity';
 
 export interface WaitlistSignup {
   id: number;
@@ -83,7 +85,7 @@ function safeStringArray(val: any, fallback: string[] = []): string[] {
   return fallback;
 }
 
-function mapProductRow(row: any): Product {
+export function mapProductRow(row: any): Product {
   const parsedVariants = safeParseJson<any[]>(row.variants, []);
   const variants = Array.isArray(parsedVariants) ? parsedVariants.map(normalizeVariantStock) : [];
   const price = Number(row.price) || 0;
@@ -114,7 +116,7 @@ function mapProductRow(row: any): Product {
     care: safeStringArray(row.care, []),
     material: String(row.material || '100% Cotton'),
     fit: String(row.fit || 'True to size'),
-    rating: Number(row.rating) || 5.0,
+    rating: Number(row.rating) || 0,
     reviewCount: Number(row.review_count) || 0,
     colorImages: safeParseJson<Record<string, string[]>>(row.color_images, {})
   };
@@ -178,11 +180,42 @@ function mapLookbookRow(row: any): LookbookIssue {
  */
 let productsSchemaPromise: Promise<void> | null = null;
 
-async function ensureProductsSchema(): Promise<void> {
+/**
+ * Runs a set of table changes once per version of itself, for every server
+ * together. Each new server used to repeat all of them (some thirty questions to
+ * the database) before its first customer got an answer; now it asks one. The
+ * version is read from the statements themselves, so changing them is enough.
+ */
+async function applyOncePerVersion(name: string, source: string, apply: () => Promise<void>): Promise<void> {
+  const mark = `${name}:${createHash('sha256').update(source).digest('hex').slice(0, 24)}`;
+  try {
+    if ((await sql`SELECT 1 FROM schema_migrations WHERE name = ${mark}`).length > 0) return;
+  } catch (error: any) {
+    // 42P01: a brand-new database without the table yet.
+    if (error?.code !== '42P01') throw error;
+  }
+  await apply();
+  await sql`CREATE TABLE IF NOT EXISTS schema_migrations (name VARCHAR(160) PRIMARY KEY, applied_at TIMESTAMP WITH TIME ZONE DEFAULT NOW())`;
+  // Only the newest version stays marked, so going back to an older build applies that build's again.
+  await sql`DELETE FROM schema_migrations WHERE name LIKE ${name + ':%'} AND name <> ${mark}`;
+  await sql`INSERT INTO schema_migrations (name) VALUES (${mark}) ON CONFLICT DO NOTHING`;
+}
+
+export async function ensureProductsSchema(): Promise<void> {
   if (!isDbConfigured) return;
 
   if (!productsSchemaPromise) {
-    productsSchemaPromise = (async () => {
+    productsSchemaPromise = applyOncePerVersion('products_schema', applyProductsSchema.toString(), applyProductsSchema).catch((error) => {
+      // Let the next caller retry rather than caching a permanent failure.
+      productsSchemaPromise = null;
+      throw error;
+    });
+  }
+
+  return productsSchemaPromise;
+}
+
+async function applyProductsSchema(): Promise<void> {
       // `sort_order` is the shop order the admin arranges: lowest shows first.
       // NULL (never arranged) falls back to newest first, which is exactly how
       // the shop was ordered before the column existed.
@@ -191,16 +224,17 @@ async function ensureProductsSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS visibility VARCHAR(20) NOT NULL DEFAULT 'visible',
           ADD COLUMN IF NOT EXISTS wholesale_min_quantity INTEGER,
           ADD COLUMN IF NOT EXISTS wholesale_price NUMERIC,
-          ADD COLUMN IF NOT EXISTS sort_order INTEGER
+          ADD COLUMN IF NOT EXISTS sort_order INTEGER,
+          -- Who added it, and whether it still waits for an OK. Only the admin
+          -- reads these (admin-products-db.ts); the shop never sees them.
+          ADD COLUMN IF NOT EXISTS created_by_id TEXT,
+          ADD COLUMN IF NOT EXISTS created_by_name TEXT,
+          ADD COLUMN IF NOT EXISTS approval VARCHAR(12) NOT NULL DEFAULT 'ok',
+          ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE,
+          ADD COLUMN IF NOT EXISTS updated_by_name TEXT
       `;
-    })().catch((error) => {
-      // Let the next caller retry rather than caching a permanent failure.
-      productsSchemaPromise = null;
-      throw error;
-    });
-  }
-
-  return productsSchemaPromise;
+      // The old editor stamped every product with the same invented "4.8 from 24 reviews".
+      await sql`UPDATE products SET rating = 0, review_count = 0 WHERE rating = 4.8 AND review_count = 24`;
 }
 
 /**
@@ -300,71 +334,6 @@ export async function getDbCollectionProducts(collectionSlug: string): Promise<P
   return allProducts.filter((p) => p.collectionSlug === collectionSlug);
 }
 
-export async function saveDbProduct(p: Product): Promise<boolean> {
-  if (!isDbConfigured) return false;
-  try {
-    await ensureProductsSchema();
-
-    const wholesale = normalizeWholesaleRule(p.wholesale, Number(p.price));
-
-    const normalizedProduct = {
-      ...p,
-      visibility: p.visibility === 'hidden' ? 'hidden' : 'visible',
-      variants: (p.variants || []).map(normalizeVariantStock)
-    };
-
-    // A new product takes the front of the shop (one place ahead of the current
-    // first). Editing an existing product never moves it: `sort_order` is
-    // deliberately absent from the UPDATE list below.
-    await sql`
-      INSERT INTO products (
-        id, slug, name, collection_slug, collection_name, category, price, badge,
-        image, secondary_image, image_alt, colors, color_hex, variants,
-        description, story, details, care, material, fit, rating, review_count, color_images,
-        visibility, wholesale_min_quantity, wholesale_price, sort_order
-      ) VALUES (
-        ${normalizedProduct.id}, ${normalizedProduct.slug}, ${normalizedProduct.name}, ${normalizedProduct.collectionSlug}, ${normalizedProduct.collectionName}, ${normalizedProduct.category},
-        ${normalizedProduct.price}, ${normalizedProduct.badge || null}, ${normalizedProduct.image}, ${normalizedProduct.secondaryImage || null}, ${normalizedProduct.imageAlt},
-        ${normalizedProduct.colors}, ${JSON.stringify(normalizedProduct.colorHex)}, ${JSON.stringify(normalizedProduct.variants)},
-        ${normalizedProduct.description}, ${normalizedProduct.story}, ${normalizedProduct.details}, ${normalizedProduct.care}, ${normalizedProduct.material}, ${normalizedProduct.fit},
-        ${normalizedProduct.rating}, ${normalizedProduct.reviewCount}, ${JSON.stringify(normalizedProduct.colorImages || {})},
-        ${normalizedProduct.visibility}, ${wholesale?.minQuantity ?? null}, ${wholesale?.unitPrice ?? null},
-        (SELECT COALESCE(MIN(sort_order), 1) - 1 FROM products)
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        visibility = EXCLUDED.visibility,
-        wholesale_min_quantity = EXCLUDED.wholesale_min_quantity,
-        wholesale_price = EXCLUDED.wholesale_price,
-        slug = EXCLUDED.slug,
-        name = EXCLUDED.name,
-        collection_slug = EXCLUDED.collection_slug,
-        collection_name = EXCLUDED.collection_name,
-        category = EXCLUDED.category,
-        price = EXCLUDED.price,
-        badge = EXCLUDED.badge,
-        image = EXCLUDED.image,
-        secondary_image = EXCLUDED.secondary_image,
-        image_alt = EXCLUDED.image_alt,
-        colors = EXCLUDED.colors,
-        color_hex = EXCLUDED.color_hex,
-        variants = EXCLUDED.variants,
-        description = EXCLUDED.description,
-        story = EXCLUDED.story,
-        details = EXCLUDED.details,
-        care = EXCLUDED.care,
-        material = EXCLUDED.material,
-        fit = EXCLUDED.fit,
-        rating = EXCLUDED.rating,
-        review_count = EXCLUDED.review_count,
-        color_images = EXCLUDED.color_images;
-    `;
-    return true;
-  } catch (error) {
-    console.error('Failed to save product to Neon Postgres:', error);
-    throw error;
-  }
-}
-
 /**
  * Saves the shop order the admin arranged: `ids[0]` shows first everywhere the
  * storefront lists products. One statement, so the shop never shows a
@@ -388,31 +357,14 @@ export async function saveDbProductOrder(ids: string[]): Promise<number> {
   return rows.length;
 }
 
-export async function deleteDbProduct(productId: string): Promise<boolean> {
-  if (!isDbConfigured) return false;
-  try {
-    await sql`
-      DELETE FROM products
-      WHERE id = ${productId} OR slug = ${productId}
-    `;
-    return true;
-  } catch (error) {
-    console.error('Failed to delete product from Neon Postgres:', error);
-    throw error;
-  }
-}
-
 export interface StockSelection {
   color: string;
   size: string;
   quantity: number;
 }
 
-async function persistProduct(product: Product, slug: string) {
-  if (isDbConfigured) {
-    await saveDbProduct(product);
-    return;
-  }
+/** Only for running without a database. A real one changes stock in a single statement. */
+function persistProduct(product: Product, slug: string) {
   const index = mockProducts.findIndex((candidate) => candidate.slug === slug || candidate.id === product.id);
   if (index > -1) mockProducts[index] = product;
 }
@@ -538,7 +490,7 @@ export async function applyDbProductStockDelta(
     })
   };
 
-  await persistProduct(nextProduct, slug);
+  persistProduct(nextProduct, slug);
   return nextProduct;
 }
 
@@ -601,7 +553,7 @@ export async function restoreDbProductStock(slug: string, selections: StockSelec
     })
   };
 
-  await persistProduct(nextProduct, slug);
+  persistProduct(nextProduct, slug);
 }
 
 // ----------------------------------------------------
@@ -800,11 +752,22 @@ let ordersSchemaPromise: Promise<void> | null = null;
 /** Applied exactly once across every instance, guarded by `schema_migrations`. */
 const PAYMENT_LEDGER_MIGRATION = 'orders_payment_ledger_v1';
 
-async function ensureOrdersSchema(): Promise<void> {
+export async function ensureOrdersSchema(): Promise<void> {
   if (!isDbConfigured) return;
 
   if (!ordersSchemaPromise) {
-    ordersSchemaPromise = (async () => {
+    const source = [applyOrdersSchema.toString(), ...orderNumberSchemaSql, orderNumberIndexSql, phonePaymentGuardSql].join('\n');
+    ordersSchemaPromise = applyOncePerVersion('orders_schema', source, applyOrdersSchema).catch((error) => {
+      // Let the next caller retry rather than caching a permanent failure.
+      ordersSchemaPromise = null;
+      throw error;
+    });
+  }
+
+  return ordersSchemaPromise;
+}
+
+async function applyOrdersSchema(): Promise<void> {
       await sql`
         CREATE TABLE IF NOT EXISTS orders (
           id SERIAL PRIMARY KEY,
@@ -887,6 +850,16 @@ async function ensureOrdersSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS delivery_method VARCHAR(20) NOT NULL DEFAULT 'none',
           ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(10, 2) NOT NULL DEFAULT 0,
           ADD COLUMN IF NOT EXISTS relay JSONB
+      `;
+
+      // The person who recorded the order, and the one who confirmed its money.
+      // Empty on website orders (the customer did it) and on everything older.
+      await sql`
+        ALTER TABLE orders
+          ADD COLUMN IF NOT EXISTS created_by_id TEXT,
+          ADD COLUMN IF NOT EXISTS created_by_name TEXT,
+          ADD COLUMN IF NOT EXISTS paid_by_id TEXT,
+          ADD COLUMN IF NOT EXISTS paid_by_name TEXT
       `;
 
       // Automatic delivery (see lib/auto-delivery.ts). `fulfilment_started_at`
@@ -1380,6 +1353,49 @@ async function ensureOrdersSchema(): Promise<void> {
         END;
         $fn$;
       `;
+      // Cancelling puts the pieces back on sale; bringing the order back takes
+      // them out again. `stock_released` says where they are, so doing either
+      // twice moves nothing.
+      await sql`
+        CREATE OR REPLACE FUNCTION move_order_stock(p_id INTEGER, p_back BOOLEAN)
+        RETURNS BOOLEAN LANGUAGE plpgsql AS $fn$
+        DECLARE
+          order_row orders%ROWTYPE;
+          product_row products%ROWTYPE;
+          item RECORD;
+          variant JSONB;
+          updated_variants JSONB;
+          quantity_to_move INTEGER;
+          remaining INTEGER;
+        BEGIN
+          SELECT * INTO order_row FROM orders WHERE id = p_id FOR UPDATE;
+          IF NOT FOUND OR NOT order_row.stock_reserved OR order_row.stock_released = p_back THEN RETURN FALSE; END IF;
+          FOR item IN
+            SELECT DISTINCT x."productSlug" AS slug FROM jsonb_to_recordset(order_row.items) AS x("productSlug" TEXT) ORDER BY slug
+          LOOP
+            SELECT * INTO product_row FROM products WHERE slug = item.slug FOR UPDATE;
+            IF NOT FOUND THEN CONTINUE; END IF;
+            updated_variants := '[]'::jsonb;
+            FOR variant IN SELECT value FROM jsonb_array_elements(product_row.variants)
+            LOOP
+              SELECT COALESCE(SUM(x.quantity), 0)::INTEGER INTO quantity_to_move
+              FROM jsonb_to_recordset(order_row.items) AS x("productSlug" TEXT, color TEXT, size TEXT, quantity INTEGER)
+              WHERE x."productSlug" = item.slug AND x.color = variant->>'color' AND x.size = variant->>'size';
+              IF quantity_to_move > 0 AND jsonb_typeof(variant->'inventory') = 'number' THEN
+                remaining := GREATEST((variant->>'inventory')::INTEGER + CASE WHEN p_back THEN quantity_to_move ELSE -quantity_to_move END, 0);
+                variant := jsonb_set(variant, '{inventory}', to_jsonb(remaining));
+                variant := jsonb_set(variant, '{stockStatus}', to_jsonb(CASE WHEN remaining = 0 THEN 'out_of_stock' ELSE 'in_stock' END));
+              END IF;
+              updated_variants := updated_variants || jsonb_build_array(variant);
+            END LOOP;
+            UPDATE products SET variants = updated_variants WHERE id = product_row.id;
+          END LOOP;
+          UPDATE orders SET stock_released = p_back WHERE id = p_id;
+          RETURN TRUE;
+        END;
+        $fn$;
+      `;
+
       const query = sql as ReturnType<typeof import('@neondatabase/serverless').neon>;
       await query.query(phonePaymentGuardSql);
       await sql`
@@ -1387,14 +1403,6 @@ async function ensureOrdersSchema(): Promise<void> {
         BEFORE UPDATE OR DELETE ON orders
         FOR EACH ROW EXECUTE FUNCTION guard_phone_payment()
       `;
-    })().catch((error) => {
-      // Let the next caller retry rather than caching a permanent failure.
-      ordersSchemaPromise = null;
-      throw error;
-    });
-  }
-
-  return ordersSchemaPromise;
 }
 
 /**
@@ -1469,7 +1477,7 @@ function safeJsonParse(value: string): any {
   }
 }
 
-function mapOrderRow(row: any): Order {
+export function mapOrderRow(row: any): Order {
   const price = Number(row.price);
   const rawItems = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
 
@@ -1827,20 +1835,32 @@ export async function addDbOrder(o: NewOrderInput): Promise<Order> {
 export async function createDbOrderWithStock(
   order: NewOrderInput,
   lines: StockSelectionWithSlug[],
-  allowShortfall = false
+  allowShortfall = false,
+  by?: Actor
 ): Promise<Order> {
   if (!isDbConfigured) {
     throw new Error('Checkout is temporarily unavailable. Please try again later.');
   }
   await ensureProductsSchema();
   await ensureOrdersSchema();
-  const rows = await sql`
+  const create = sql`
     SELECT * FROM create_order_with_reservation(
       ${JSON.stringify(order)}::jsonb,
       ${JSON.stringify(lines)}::jsonb,
       ${allowShortfall}
     )
   `;
+  // Saved together with the order, so an order never exists without its maker's name.
+  const rows = by && order.clientRequestId
+    ? (await (sql as any).transaction([
+        create,
+        sql`
+          UPDATE orders SET created_by_id = ${by.id}, created_by_name = ${by.name},
+            paid_by_id = CASE WHEN payment_status = 'paid' THEN ${by.id} END, paid_by_name = CASE WHEN payment_status = 'paid' THEN ${by.name} END
+          WHERE client_request_id = ${order.clientRequestId}
+        `
+      ]))[0]
+    : await create;
   if (!rows[0]) throw new Error('The order could not be saved. Please try again.');
   return mapOrderRow(rows[0]);
 }
@@ -2245,6 +2265,18 @@ export async function releaseDbOrderSmsClaim(id: number): Promise<void> {
   }
 }
 
+/** The shop has confirmation texts switched off: nothing was sent, and no sweep should try. */
+export async function holdDbOrderSms(id: number): Promise<void> {
+  if (!isDbConfigured) return;
+  await sql`UPDATE orders SET sms_sent = FALSE, sms_deferred = TRUE WHERE id = ${id}`;
+}
+
+/** Today's text limit is reached. The try is given back, so tomorrow's sweep still sends it. */
+export async function postponeDbOrderSms(id: number): Promise<void> {
+  if (!isDbConfigured) return;
+  await sql`UPDATE orders SET sms_sent = FALSE, sms_attempts = GREATEST(sms_attempts - 1, 0) WHERE id = ${id}`;
+}
+
 /** Save the SMS number and hold or release an in-person order's confirmation. */
 export async function updateDbOrderSmsDetails(id: number, phone: string, sendNow: boolean): Promise<Order | undefined> {
   if (!isDbConfigured) {
@@ -2370,6 +2402,14 @@ export async function setDbOrderStatus(id: number, status: string): Promise<Orde
   await ensureOrdersSchema();
   const rows = await sql`SELECT * FROM set_order_status(${id}::INTEGER, ${status}::TEXT)`;
   return rows.length > 0 ? mapOrderRow(rows[0]) : undefined;
+}
+
+/** Puts a cancelled order's pieces back on sale, or takes them out again. Says whether anything moved. */
+export async function moveDbOrderStock(id: number, back: boolean): Promise<boolean> {
+  if (!isDbConfigured) return false;
+  await ensureOrdersSchema();
+  const [row] = await sql`SELECT move_order_stock(${id}::INTEGER, ${back}::BOOLEAN) AS moved`;
+  return row?.moved === true;
 }
 
 // ── Relay Dispatch ────────────────────────────────────────────────
@@ -2538,29 +2578,6 @@ export async function releaseDbOrderShippedSmsClaim(id: number): Promise<void> {
 
   await ensureOrdersSchema();
   await sql`UPDATE orders SET shipped_sms_sent = FALSE WHERE id = ${id}`;
-}
-
-export async function deleteDbOrder(id: number): Promise<boolean> {
-  if (!isDbConfigured) {
-    const idx = sandboxOrders.findIndex((o) => o.id === id);
-    if (idx !== -1) {
-      sandboxOrders.splice(idx, 1);
-      return true;
-    }
-    return false;
-  }
-  try {
-    await ensureOrdersSchema();
-    const rows = await sql`
-      DELETE FROM orders
-      WHERE id = ${id}
-      RETURNING id
-    `;
-    return rows.length > 0;
-  } catch (error) {
-    console.error('Failed to delete order from Neon Postgres:', error);
-    throw error;
-  }
 }
 
 // ── Clearing unconfirmed orders ────────────────────────────────────

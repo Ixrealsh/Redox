@@ -37,6 +37,8 @@ const mocks = {
     export const touchDbOrderVerification = async () => {};
     export const claimDbOrderSms = async () => false;
     export const claimDbOrderAdminSms = async () => false;
+    export const holdDbOrderSms = async () => {};
+    export const postponeDbOrderSms = async () => {};
     export const releaseDbOrderSmsClaim = async () => {};
     export const claimDbOrderStockRelease = async () => { s.releases++; return undefined; };
     export const unclaimDbOrderStockRelease = async () => {};
@@ -45,7 +47,10 @@ const mocks = {
   `),
   '@/lib/order-pricing': mod('export const releaseOrderStock = async () => ({ failed: [], restored: [] });'),
   '@/lib/relay-dispatch': mod('export const queueRelayDispatch = () => {};'),
-  '@/lib/sms': mod('export const sendOrderSms = async () => ({ sent: true });'),
+  '@/lib/sms': mod('export const sendOrderSms = async () => ({ sent: true }); export const sendTeamOrderSms = async () => 0;'),
+  '@/lib/alerts': mod('export const alertTeam = () => {};'),
+  '@/lib/admin-settings-db': mod('export const getShopSettings = async () => ({ smsTeam: "off" });'),
+  '@/lib/staff-db': mod('export const listTeam = async () => [];'),
   '@/lib/rate-limit': mod('export const rateLimit = () => ({ allowed: true }); export const requestKey = () => "test";'),
   '@/lib/site-url': mod('export const resolveSiteUrl = () => "https://shop.example";')
 };

@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { isDbConfigured } from '@/lib/db';
 import { getDbProducts, saveDbProductOrder } from '@/lib/catalog-db';
-import { requireAdminSession } from '@/lib/admin-auth';
+import { requireStaff } from '@/lib/admin-auth';
+import { recordActivity } from '@/lib/activity-db';
 import { parseProductOrder } from '@/lib/product-order';
 
 export const dynamic = 'force-dynamic';
@@ -15,8 +16,8 @@ export const dynamic = 'force-dynamic';
  * admin panel shows exactly what the database now holds.
  */
 export async function POST(request: Request) {
-  const authError = await requireAdminSession();
-  if (authError) return authError;
+  const auth = await requireStaff('shop_look');
+  if ('response' in auth) return auth.response;
 
   if (!isDbConfigured) {
     return NextResponse.json(
@@ -37,6 +38,7 @@ export async function POST(request: Request) {
 
   try {
     const placed = await saveDbProductOrder(order);
+    if (placed > 0) await recordActivity(auth.staff, { action: 'products_arranged', kind: 'product' });
 
     if (placed === 0) {
       return NextResponse.json(
