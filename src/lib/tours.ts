@@ -123,7 +123,7 @@ const tours = {
   discount: {
     path: '/admin/discounts/new', auto: true,
     stops: [
-      { at: 'discount-kind', title: 'What they get', text: 'Percent, cedis, free pieces or free delivery.' },
+      { at: 'discount-kind', title: 'What they get', text: 'Percent, cedis, free pieces or free delivery. Cedis can come off every piece, or once per order.' },
       { at: 'discount-need', title: 'What they must buy', text: 'Ask for a little more than people usually spend, and orders get bigger.' },
       { at: 'discount-limits', title: 'Keep it safe', text: 'Give it an end, or a number of orders, so it can’t cost more than you want.' },
       { at: 'discount-check', title: 'See it before it starts', text: 'What customers read, and what it would have cost on your own past orders.' }

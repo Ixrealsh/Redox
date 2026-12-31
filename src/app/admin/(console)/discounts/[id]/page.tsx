@@ -27,7 +27,7 @@ export default async function DiscountPage({ params }: PageProps<'/admin/discoun
       </div>
       {discount.state === 'ended' && <p className={cx(ui.note, ui.noteWarn, ui.mt)}>{discount.maxUses !== null && discount.uses >= discount.maxUses ? 'It is all used. Allow more orders to start it again.' : 'It is over. Choose a later end to start it again.'}</p>}
       {discount.state === 'off' && <p className={cx(ui.note, ui.noteWarn, ui.mt)}>It is switched off, so nobody gets it. Switch it on in the list.</p>}
-      <DiscountForm id={discount.id} others={discounts.filter((entry) => entry.id !== discount.id && !entry.code && (entry.state === 'running' || entry.state === 'soon')).map(({ name }) => name)} products={products} start={discount} usual={habits.spend} />
+      <DiscountForm id={discount.id} uses={discount.uses} others={discounts.filter((entry) => entry.id !== discount.id && !entry.code && (entry.state === 'running' || entry.state === 'soon')).map(({ name }) => name)} products={products} start={discount} usual={habits.spend} />
     </div>
   );
 }

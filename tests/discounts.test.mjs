@@ -51,6 +51,23 @@ test('a percent, money off, and spend more save more', () => {
   assert.equal(applyRule(rule({ give: 'amount', by: 'pieces', steps: [{ min: 1, value: 500 }] }), [line(1)], null).off, 90, 'the shop always keeps a tenth');
 });
 
+test('cedis off come off every piece, or once from the order, as the admin chose', () => {
+  const five = (more = {}) => rule({ give: 'amount', each: true, steps: [{ min: 0, value: 5 }], ...more });
+  const shirts = (count) => line(count, 75, { price: 75 });
+  assert.deepEqual([1, 2, 3, 10].map((count) => applyRule(five(), [shirts(count)], null).off), [5, 10, 15, 50], 'two T-shirts of 75: 10 off, not 5');
+  assert.equal(applyRule(five(), [shirts(1), line(2, 60, { slug: 'cap', kind: 'caps', price: 60 })], null).off, 15, 'different products count together');
+  // One saved before there was a choice keeps coming off once.
+  for (const each of [false, undefined]) assert.deepEqual([1, 2, 3].map((count) => applyRule(five({ each, by: 'pieces', steps: [{ min: 1, value: 5 }] }), [shirts(count)], null).off), [5, 5, 5]);
+  assert.equal(applyRule(five({ on: 'types', types: ['caps'] }), [shirts(2), line(2, 60, { slug: 'cap', kind: 'caps', price: 60 })], null).off, 10, 'only the pieces it is for');
+  assert.equal(applyRule(five(), [line(10, 60, { price: 75 })], null).off, 0, 'not on wholesale prices, unless you say so');
+  assert.equal(applyRule(five({ most: 12 }), [shirts(4)], null).off, 12, 'never more than the most for one order');
+  assert.equal(applyRule(five({ steps: [{ min: 0, value: 50 }] }), [shirts(1), line(1, 20, { slug: 'pin', price: 20 })], null).off, 68, 'a cheap piece keeps a tenth of its own price: 50 + 18');
+  const more = five({ by: 'pieces', steps: [{ min: 2, value: 5 }, { min: 5, value: 8 }] });
+  assert.deepEqual([1, 2, 4, 5].map((count) => applyRule(more, [shirts(count)], null).off), [0, 10, 20, 40]);
+  assert.deepEqual(applyRule(more, [shirts(4)], null).next, { missing: 1, by: 'pieces', value: 8, gain: 40 });
+  assert.equal(nudgeWords(more, applyRule(more, [shirts(4)], null).next), 'Add 1 more piece to get GH₵8 off each piece');
+});
+
 test('buy some, get some free: the cheapest ones, and every full round counts', () => {
   const three = rule({ give: 'gift', steps: [], buy: 3, free: 1 });
   const mixed = [line(2, 100), line(2, 60, { slug: 'cap', price: 60 })];
@@ -84,6 +101,13 @@ test('it reads like a person wrote it', () => {
   assert.equal(discountWords(rule({ give: 'gift', buy: 3, free: 1 })), 'Buy 3, get 1 free');
   assert.equal(discountWords(rule({ give: 'delivery', steps: [{ min: 400, value: 0 }] })), 'Free delivery when you spend GH₵400');
   assert.equal(discountLabel(rule(percent(10, 5, 'pieces'))), '10% off from 5');
+  // Cedis always say what they come off.
+  const cash = (each, min, by = 'spend', more = {}) => rule({ give: 'amount', each, by, steps: [{ min, value: 5 }], ...more });
+  assert.deepEqual([discountWords(cash(true, 0)), discountLabel(cash(true, 0))], ['GH₵5 off each piece', 'GH₵5 off each']);
+  assert.equal(discountWords(cash(true, 0, 'spend', { on: 'types', types: ['tees'] })), 'GH₵5 off each piece on Tees');
+  assert.deepEqual([discountWords(cash(true, 2, 'pieces')), discountLabel(cash(true, 2, 'pieces'))], ['GH₵5 off each piece when you buy 2 pieces', 'GH₵5 off each from 2']);
+  assert.deepEqual([discountWords(cash(false, 200)), discountLabel(cash(false, 200))], ['GH₵5 off your order when you spend GH₵200', 'GH₵5 off from GH₵200']);
+  assert.deepEqual([discountWords(cash(undefined, 1, 'pieces')), discountWords(cash(false, 1, 'pieces', { on: 'types', types: ['caps'] }))], ['GH₵5 off your order', 'GH₵5 off your order when you buy Caps']);
 });
 
 test('mistakes that would cost money are refused, in plain words', () => {
@@ -91,6 +115,7 @@ test('mistakes that would cost money are refused, in plain words', () => {
   assert.equal(wrong(percent(10)), null);
   assert.match(wrong(percent(95)), /1 to 90/);
   assert.match(wrong({ give: 'amount', steps: [{ min: 40, value: 50 }] }), /more than the GH₵50/);
+  assert.equal(wrong({ give: 'amount', each: true, steps: [{ min: 0, value: 5 }] }), null, 'off each piece it needs no amount to spend first');
   assert.match(wrong({ steps: [{ min: 200, value: 10 }, { min: 400, value: 5 }] }), /give more/);
   assert.match(wrong({ steps: [{ min: 400, value: 5 }, { min: 200, value: 10 }] }), /ask for more/);
   assert.match(wrong({ give: 'gift', buy: 1, free: 2 }), /more free pieces/);
@@ -119,6 +144,66 @@ test('the bag, the payment and the saved order all say the same', async () => {
   const saved = await row(paid.orderId);
   assert.deepEqual([Number(saved.discount), Number(saved.price), saved.discount_id, saved.discount_name], [24, 220.32, discount.id, 'Big bag']);
   assert.ok(paid.metadata.custom_fields.some((field) => field.display_name === 'Discount' && /24/.test(field.value)));
+});
+
+test('GH₵5 off each piece: two T-shirts pay GH₵10 less, in the bag, at the payment and in person', async () => {
+  await clear();
+  const each = { give: 'amount', each: true, steps: [{ min: 0, value: 5 }] };
+  const discount = await save(fields('Five off', each));
+  assert.equal(discount.rule.each, true);
+  assert.deepEqual([(await ask(bag(1))).offer.off, (await ask(bag(2))).offer.off, (await ask(bag(2))).offer.words], [5, 10, 'GH₵5 off each piece']);
+  const paid = await pay(bag(2), { expectedDiscount: 10 });
+  // 240 − 10 = 230, and 2% of it: 4.60.
+  assert.deepEqual([paid.status, paid.discount, paid.total], [200, 10, 234.6], paid.error);
+  assert.equal(Number((await row(paid.orderId)).discount), 10);
+  assert.equal((await pay(bag(2), { expectedDiscount: 5 })).status, 409, 'never charged another price than the one they saw');
+  const made = await owner.post('admin/orders/create', { items: bag(2), deliveryMode: 'pickup', expectedDeliveryFee: 0, paidNow: true, paymentMethod: 'CASH', clientRequestId: `each-piece-${turn += 1}`, offerId: discount.id });
+  assert.deepEqual([made.status, made.order.discount, made.order.price], [200, 10, 230], made.error);
+  const { past } = await owner.post('admin/discounts', { action: 'try', rule: rule(each) });
+  assert.ok(past.cost >= 10);
+  // Changed to once per order: it counts at once, and the record says what changed.
+  await save(fields('Five off', { give: 'amount', each: false, steps: [{ min: 100, value: 5 }] }), discount.id);
+  assert.equal((await ask(bag(2))).offer.off, 5);
+  const { rows: [change] } = await db.query("SELECT before, after FROM admin_activity WHERE target_name = 'Five off' AND action = 'discount_edited'");
+  assert.deepEqual([change.before.deal, change.after.deal], ['GH₵5 off each piece', 'GH₵5 off your order when you spend GH₵100']);
+  // A choice left over from cedis never counts on another kind.
+  assert.equal((await save(fields('Ten', { ...percent(10), each: true }))).rule.each, false);
+});
+
+test('changing a running discount counts at once, everywhere, and touches no order that is already made', async () => {
+  await clear();
+  const five = { give: 'amount', each: true, steps: [{ min: 0, value: 5 }] };
+  const discount = await save(fields('Promo', five, { endsAt: '2999-01-01T00:00:00.000Z' }));
+  const old = await pay(bag(2), { expectedDiscount: 10 });
+  await settle(old.orderId);
+  const sale = (more) => owner.post('admin/orders/create', { items: bag(2), deliveryMode: 'pickup', expectedDeliveryFee: 0, paidNow: true, paymentMethod: 'CASH', clientRequestId: `edit-promo-${turn += 1}`, offerId: discount.id, ...more });
+
+  const now = await save(fields('Promo', { ...five, steps: [{ min: 0, value: 8 }], most: 40, on: 'products', products: ['sample-tee'] }, { endsAt: '2999-01-01T00:00:00.000Z', maxUses: 50 }), discount.id);
+  assert.deepEqual([now.id, now.isOn], [discount.id, true], 'the same one, still on');
+  assert.deepEqual([(await ask(bag(2))).offer.off, (await ask(bag(9))).offer.off], [16, 40]);
+  assert.equal((await shop.send('GET', 'offers')).offers[0].words, 'GH₵8 off each piece on chosen products');
+  // Someone at the payment, and a worker in the middle of a sale, are told before anything is saved.
+  const late = await pay(bag(2), { expectedDiscount: 10 });
+  assert.deepEqual([late.status, late.code, late.offered.offer.off], [409, 'discount_changed', 16]);
+  const told = await sale({ expectedDiscount: 10 });
+  assert.deepEqual([told.status, told.code, told.stillOn], [409, 'discount_changed', true]);
+  assert.match(told.error, /“Promo” was just changed\. Now it is GH₵16\.00 off/);
+  const made = await sale({ expectedDiscount: 16 });
+  assert.deepEqual([made.status, made.order.discount], [200, 16], made.error);
+  assert.deepEqual([Number((await row(old.orderId)).discount), Number((await row(old.orderId)).price)], [10, 234.6], 'what was paid stays paid');
+
+  // Switched off, changed, and on again: it stays off until someone switches it on.
+  await owner.post('admin/discounts', { action: 'switch', id: discount.id, on: false });
+  assert.equal((await save(fields('Promo', five), discount.id)).isOn, false);
+  assert.equal((await ask(bag(2))).offer, null);
+  await owner.post('admin/discounts', { action: 'switch', id: discount.id, on: true });
+  assert.equal((await ask(bag(2))).offer.off, 10);
+
+  // Everything that was changed is written down, not only the deal.
+  const { rows: [first] } = await db.query("SELECT before, after FROM admin_activity WHERE target_name = 'Promo' AND action = 'discount_edited' ORDER BY id LIMIT 1");
+  assert.deepEqual(first.after, { deal: 'GH₵8 off each piece on chosen products', most: 'GH₵40', chosen: ['sample-tee'], limit: '50 times' });
+  await owner.post('admin/discounts', { action: 'remove', id: discount.id });
+  assert.equal((await owner.post('admin/discounts', { action: 'save', id: discount.id, fields: fields('Promo', five) })).status, 404, 'a removed one does not come back');
 });
 
 test('one order gets one discount, the best one. They never add up', async () => {
@@ -228,9 +313,10 @@ test('the ready-made ideas are good as they are, and fit the shop', async () => 
   const { discountIdeas, niceAmount, weekend } = await load('discount-ideas');
   const now = new Date('2027-01-06T10:00:00Z');
   const ideas = discountIdeas({ orders: 40, spend: 240, slow: ['sample-tee'] }, ['WELCOME10'], now);
-  assert.equal(ideas.length, 9);
+  assert.equal(ideas.length, 10);
   for (const { key, fields: made } of ideas) assert.equal(discountProblem({ ...made, name: made.name || discountLabel(made.rule) }, now), null, key);
-  assert.equal(ideas[0].fields.rule.steps[0].min, 300, 'a quarter more than the usual order');
+  assert.equal(applyRule(ideas[0].fields.rule, [line(2)], null).off, 10, 'the first one takes GH₵5 off every piece');
+  assert.equal(ideas.find(({ key }) => key === 'bigger').fields.rule.steps[0].min, 300, 'a quarter more than the usual order');
   assert.equal(ideas.find(({ key }) => key === 'welcome').fields.code, 'WELCOME102', 'never a code that is taken');
   assert.deepEqual([niceAmount(301), niceAmount(1210), niceAmount(62)], [310, 1250, 65]);
   // Wednesday looks ahead; Saturday is in the middle of it.

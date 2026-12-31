@@ -2,7 +2,7 @@ import { cleanCode, emptyDiscount, type DiscountFields, type DiscountRule } from
 
 /** Ready-made discounts that work, with amounts that fit this shop's own orders. */
 
-export type IdeaKey = 'bigger' | 'gift' | 'steps' | 'delivery' | 'welcome' | 'back' | 'weekend' | 'slow' | 'blank';
+export type IdeaKey = 'each' | 'bigger' | 'gift' | 'steps' | 'delivery' | 'welcome' | 'back' | 'weekend' | 'slow' | 'blank';
 export interface Idea { key: IdeaKey; title: string; why: string; fields: DiscountFields }
 
 /** Amounts people remember: 310, 450, 1,250. */
@@ -39,6 +39,7 @@ export function discountIdeas({ orders, spend, slow }: { orders: number; /** The
   const above = niceAmount(usual * 1.25);
   const steps = [niceAmount(usual * 1.15), niceAmount(usual * 1.7), niceAmount(usual * 2.5)];
   const ideas: Array<Idea | false> = [
+    { key: 'each', title: 'Money off every piece', why: 'GH₵5 off each one, so two pieces are GH₵10 off and three are GH₵15 off.', fields: make({ give: 'amount', each: true, steps: [{ min: 0, value: 5 }] }, { endsAt: days(now, 7) }) },
     { key: 'bigger', title: 'Make orders bigger', why: known ? `10% off from GH₵${is(above)}. Your usual order is GH₵${is(usual)}, so many will add one more thing.` : `10% off once they spend GH₵${is(above)}.`, fields: make({ steps: [{ min: above, value: 10 }] }, { endsAt: days(now, 14) }) },
     { key: 'gift', title: 'Buy 3, get 1 free', why: 'Sells more pieces at once. The cheapest one is free, never the dearest.', fields: make({ give: 'gift', steps: [], buy: 3, free: 1 }, { endsAt: days(now, 7) }) },
     { key: 'steps', title: 'Spend more, save more', why: `5% from GH₵${is(steps[0]!)}, 10% from GH₵${is(steps[1]!)}, 15% from GH₵${is(steps[2]!)}. There is always a next step to reach.`, fields: make({ steps: steps.map((min, index) => ({ min, value: (index + 1) * 5 })) }, { endsAt: days(now, 14) }) },

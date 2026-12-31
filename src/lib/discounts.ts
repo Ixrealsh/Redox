@@ -18,6 +18,8 @@ export interface DiscountStep { min: number; value: number }
 
 export interface DiscountRule {
   give: DiscountGive;
+  /** Cedis off every piece: two pieces, twice the money. Without it they come off once, from the whole order. */
+  each?: boolean;
   /** What `min` counts: cedis, or pieces. */
   by: 'spend' | 'pieces';
   /** From small to big. For free delivery the value is the most it pays, 0 for all of it. */
@@ -79,6 +81,7 @@ export const MOST_PERCENT = 90;
 
 const round = (value: number) => Math.round(value * 100) / 100;
 export const money = (value: number): string => `GH₵${value.toLocaleString('en-GH', { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
+export const perPiece = (rule: Pick<DiscountRule, 'give' | 'each'>): boolean => rule.give === 'amount' && rule.each === true;
 const pieces = (count: number) => `${count} piece${count === 1 ? '' : 's'}`;
 
 export const isOn = (rule: Pick<DiscountRule, 'on' | 'types' | 'products'>, product: { slug: string; kind: ProductKind }): boolean =>
@@ -116,20 +119,23 @@ export function applyRule(rule: DiscountRule, lines: OfferLine[], fee: number | 
   const have = rule.by === 'spend' ? spend : count;
   const at = [...rule.steps].reverse().find((step) => have >= step.min && have > 0);
   const up = rule.steps.find((step) => have < step.min);
-  const next = up && count > 0 ? { missing: round(up.min - have), by: rule.by, value: up.value, gain: rule.give === 'percent' ? round((Math.max(spend, rule.by === 'spend' ? up.min : 0) * up.value) / 100) : up.value } : null;
+  const gain = (step: DiscountStep) => (rule.give === 'percent' ? round((Math.max(spend, rule.by === 'spend' ? step.min : 0) * step.value) / 100) : perPiece(rule) ? round(step.value * Math.max(count, rule.by === 'pieces' ? step.min : 0)) : step.value);
+  const next = up && count > 0 ? { missing: round(up.min - have), by: rule.by, value: up.value, gain: gain(up) } : null;
   if (!at) return { ...none, next };
   if (rule.give === 'delivery') {
     const delivery = fee === null ? 0 : round(Math.min(fee, at.value || Infinity));
     return { goods: 0, delivery, off: delivery, reached: fee === null || delivery > 0, next: null };
   }
-  const goods = round(Math.min(rule.give === 'percent' ? (spend * at.value) / 100 : at.value, limit));
+  // Off each piece, no piece goes under a tenth of its own price: a big discount on a cheap cap never eats into the shirt beside it.
+  const taken = rule.give === 'percent' ? (spend * at.value) / 100 : perPiece(rule) ? counted.reduce((sum, line) => sum + round(Math.min(at.value, (line.unitPrice * MOST_PERCENT) / 100)) * line.quantity, 0) : at.value;
+  const goods = round(Math.min(taken, limit));
   return { goods, delivery: 0, off: goods, reached: goods > 0, next };
 }
 
 // ── In words ──────────────────────────────────────────────────────
 
 const gives = (rule: DiscountRule, value: number) =>
-  rule.give === 'percent' ? `${value}% off` : rule.give === 'amount' ? `${money(value)} off` : value > 0 ? `up to ${money(value)} off delivery` : 'free delivery';
+  rule.give === 'percent' ? `${value}% off` : rule.give === 'amount' ? `${money(value)} off ${rule.each ? 'each piece' : 'your order'}` : value > 0 ? `up to ${money(value)} off delivery` : 'free delivery';
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const listed = (names: string[]) => (names.length < 2 ? names.join('') : names.length === 2 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`);
 
@@ -138,7 +144,7 @@ export const kindWords = (kind: ProductKind): string => (kind === 'other' ? 'Oth
 /** What it is on: "Tees and Caps", "chosen products", or nothing for the whole shop. */
 export const scopeWords = (rule: DiscountRule): string => (rule.on === 'all' ? '' : rule.on === 'types' ? listed(rule.types.map(kindWords)) : 'chosen products');
 
-/** The whole deal in one sentence: "10% off when you spend GH₵300 on Tees". */
+/** The whole deal in one sentence: "10% off when you spend GH₵300 on Tees". Cedis always say what they come off: each piece, or the order. */
 export function discountWords(rule: DiscountRule): string {
   const scope = scopeWords(rule);
   const on = scope ? ` on ${scope}` : '';
@@ -147,7 +153,9 @@ export function discountWords(rule: DiscountRule): string {
   if (rule.steps.length > 1) return rule.steps.map((step) => capital(`${needs(step)}, get ${gives(rule, step.value)}`)).join('. ') + (on ? `. Only${on}` : '');
   const [step] = rule.steps;
   if (!step) return '';
-  if (step.min <= 0 || (rule.by === 'pieces' && step.min <= 1)) return `${capital(gives(rule, step.value))}${rule.give === 'delivery' ? (on ? ` when you buy ${scope}` : '') : scope ? ` ${scope}` : ' everything'}`;
+  const any = step.min <= 0 || (rule.by === 'pieces' && step.min <= 1);
+  if (any && rule.give === 'amount') return `${capital(gives(rule, step.value))}${rule.each ? on : on && ` when you buy ${scope}`}`;
+  if (any) return `${capital(gives(rule, step.value))}${rule.give === 'delivery' ? (on ? ` when you buy ${scope}` : '') : scope ? ` ${scope}` : ' everything'}`;
   return `${capital(gives(rule, step.value))} when you ${needs(step)}${on}`;
 }
 
@@ -156,9 +164,10 @@ export function discountLabel(rule: DiscountRule): string {
   if (rule.give === 'gift') return `Buy ${rule.buy} get ${rule.free} free`;
   const last = rule.steps.at(-1);
   if (!last) return '';
-  if (rule.steps.length > 1) return `Up to ${gives(rule, last.value)}`;
+  const short = rule.give === 'amount' ? `${money(last.value)} off${rule.each ? ' each' : ''}` : gives(rule, last.value);
+  if (rule.steps.length > 1) return `Up to ${short}`;
   const from = last.min <= 0 || (rule.by === 'pieces' && last.min <= 1) ? '' : ` from ${rule.by === 'spend' ? money(last.min) : last.min}`;
-  return `${capital(gives(rule, last.value))}${from}`;
+  return `${capital(short)}${from}`;
 }
 
 /** What to add to the bag to get it. */
@@ -207,7 +216,7 @@ export function discountProblem({ name, code, rule, startsAt, endsAt, maxUses }:
       if (give === 'delivery' && !(step.value >= 0 && step.value <= 10_000)) return 'Check the most it pays for delivery.';
       if (!(step.min >= 0 && step.min <= 1_000_000)) return 'Check how much they must buy.';
       if (by === 'pieces' && (!whole(step.min) || step.min > 1000)) return 'Pieces are whole numbers.';
-      if (give === 'amount' && by === 'spend' && step.min <= step.value) return `Say how much they must spend first. It has to be more than the ${money(step.value)} that comes off.`;
+      if (give === 'amount' && !rule.each && by === 'spend' && step.min <= step.value) return `Say how much they must spend first. It has to be more than the ${money(step.value)} that comes off.`;
       if (steps.length > 1 && step.min <= 0) return 'Each step needs its own amount to buy.';
       if (before && step.min <= before.min) return 'Each step has to ask for more than the one before.';
       if (before && step.value <= before.value) return 'Each step has to give more than the one before.';

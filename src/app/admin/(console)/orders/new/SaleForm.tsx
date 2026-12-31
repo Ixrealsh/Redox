@@ -203,20 +203,20 @@ export function SaleForm({ products, order, texts, offers }: { products: Product
           items: lines.map((line) => ({ productSlug: line.slug, color: line.color, size: line.size, quantity: line.quantity })),
           paidNow: pay === 'paid', paymentMethod: pay === 'request' ? 'MOMO' : pay === 'paid' ? method : 'COD',
           ...(pay === 'request' ? { phonePayment: { provider: network, expectedTotal: total, customerConsented: true } } : {}),
-          extras: goodExtras, ...(given ? { offerId: given.id } : { discountType, discountValue: discount.trim() ? Number(discount) : undefined }), allowOutOfStock: lines.some((line) => line.override),
+          extras: goodExtras, ...(given ? { offerId: given.id, expectedDiscount: off } : { discountType, discountValue: discount.trim() ? Number(discount) : undefined }), allowOutOfStock: lines.some((line) => line.override),
           note: note.trim(), clientRequestId: requestId, sendSmsNow: textThem && texts && phoneOk
         });
         if (order) {
           toast.ok(difference < 0 ? `Saved. Give ${cedis(-difference)} back.` : 'Saved');
           router.push(orderHref({ id: order.id, number: order.orderNumber }));
           router.refresh();
-        } else setMade(result);
+        } else { toast.clear(); setMade(result); }
       } catch (error) {
-        const { code } = (error as { data?: { code?: string; deliveryFee?: number } }).data ?? {};
+        const { code, stillOn } = (error as { data?: { code?: string; deliveryFee?: number; stillOn?: boolean } }).data ?? {};
         if (code) delivery.handleServerError((error as any).data);
         // The delivery price moved: show the new one before anyone pays the old.
         if (code === 'delivery_price_changed' || code === 'relay_unavailable') { setAgreedTo(''); setStep(1); }
-        if (code === 'discount_changed') { setOfferId(null); setAgreedTo(''); router.refresh(); }
+        if (code === 'discount_changed') { if (!stillOn) setOfferId(null); setAgreedTo(''); router.refresh(); }
         toast.bad(error);
       } finally {
         once.current = false;

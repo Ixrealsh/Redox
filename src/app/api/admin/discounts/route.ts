@@ -4,7 +4,7 @@ import { onlyChanged } from '@/lib/activity';
 import { recordActivity } from '@/lib/activity-db';
 import { requireStaff } from '@/lib/admin-auth';
 import { can } from '@/lib/staff-permissions';
-import { cleanCode, discountProblem, discountWords, type Discount, type DiscountFields } from '@/lib/discounts';
+import { cleanCode, discountProblem, discountWords, perPiece, type Discount, type DiscountFields } from '@/lib/discounts';
 import { CodeTaken, getDiscount, removeDiscount, saveDiscount, switchDiscount, tryOnPast } from '@/lib/discounts-db';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +16,7 @@ const amount = z.number().finite();
 const day = z.iso.datetime({ offset: true }).nullable();
 const ruleSchema = z.object({
   give: z.enum(['percent', 'amount', 'gift', 'delivery']),
+  each: z.boolean().optional(),
   by: z.enum(['spend', 'pieces']),
   steps: z.array(z.object({ min: amount, value: amount })).max(5),
   buy: amount, free: amount,
@@ -43,13 +44,14 @@ function tidy(fields: DiscountFields): DiscountFields {
   const { rule } = fields;
   return {
     ...fields,
-    rule: { ...rule, steps: rule.give === 'gift' ? [] : rule.steps, types: rule.on === 'types' ? rule.types : [], products: rule.on === 'products' ? rule.products : [], most: rule.give === 'delivery' || rule.give === 'amount' ? null : rule.most }
+    rule: { ...rule, each: perPiece(rule), steps: rule.give === 'gift' ? [] : rule.steps, types: rule.on === 'types' ? rule.types : [], products: rule.on === 'products' ? rule.products : [], most: rule.give === 'delivery' || (rule.give === 'amount' && !rule.each) ? null : rule.most }
   };
 }
 
 /** How it reads in the record of who did what. */
 const shape = (discount: Discount) => ({
   name: discount.name, deal: discountWords(discount.rule), code: discount.code ?? 'None', starts: discount.startsAt?.slice(0, 16).replace('T', ' ') ?? 'At once', ends: discount.endsAt?.slice(0, 16).replace('T', ' ') ?? 'Never',
+  most: discount.rule.most === null ? 'No limit' : `GH₵${discount.rule.most}`, bulk: discount.rule.wholesaleToo, chosen: discount.rule.products,
   limit: discount.maxUses === null ? 'No limit' : `${discount.maxUses} times`, who: [discount.newOnly && 'First orders', discount.once && 'Once each'].filter(Boolean).join(', ') || 'Everyone'
 });
 

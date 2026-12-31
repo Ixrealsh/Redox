@@ -78,7 +78,7 @@ const FIELDS: Record<string, string> = {
   variants: 'Stock', wholesale: 'Bulk price', material: 'Material', fit: 'Fit', details: 'Details', care: 'Care', story: 'Story', slug: 'Link', colorHex: 'Colours',
   status: 'Step', items: 'Items', total: 'Total', customerName: 'Customer', customerPhone: 'Phone', customerEmail: 'Email', shippingAddress: 'Address', shippingCity: 'Area',
   amount: 'Amount', note: 'Note', message: 'Message', people: 'People', reason: 'Why', method: 'Paid with', job: 'Job', can: 'Can do', count: 'How many',
-  deal: 'What it does', code: 'Code', starts: 'Starts', ends: 'Ends', limit: 'Can be used', who: 'For',
+  deal: 'What it does', code: 'Code', starts: 'Starts', ends: 'Ends', limit: 'Can be used', who: 'For', most: 'Most off one order', bulk: 'Also on wholesale prices', chosen: 'Products',
   smsMaster: 'All texts', smsConfirmed: 'Text: order confirmed', smsSent: 'Text: order sent', smsTeam: 'Text the team about paid orders', smsDailyLimit: 'Most texts in a day',
   alertPaid: 'Alert: paid order', alertApprove: 'Alert: product to approve', alertTeam: 'Alert: team'
 };

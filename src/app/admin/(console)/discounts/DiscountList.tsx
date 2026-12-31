@@ -8,6 +8,7 @@ import { cedis } from '@/lib/activity';
 import { discountWords, type DiscountState } from '@/lib/discounts';
 import type { DiscountRow } from '@/lib/discounts-db';
 import { call } from '../../_ui/call';
+import { EditIcon } from '../../_ui/icons';
 import { cx, ui, until, when } from '../../_ui/kit';
 import { toast } from '../../_ui/toast';
 import { ShareSheet } from './Share';
@@ -64,6 +65,7 @@ export function DiscountList({ discounts, figures, texts, share, now }: { discou
                           {discount.code && <span className={styles.code}>{discount.code}</span>}
                           <span>{timing(discount, at)}</span>
                           <span>{discount.maxUses !== null ? `Used ${discount.uses.toLocaleString('en-GH')} of ${discount.maxUses.toLocaleString('en-GH')}` : discount.uses === 0 ? 'Not used yet' : `Used ${discount.uses === 1 ? 'once' : `${discount.uses.toLocaleString('en-GH')} times`}`}{figures && discount.given > 0 && `, gave ${cedis(discount.given)}`}</span>
+                          <span className={styles.edit}><EditIcon size={16} />Edit</span>
                         </span>
                       </span>
                     </Link>

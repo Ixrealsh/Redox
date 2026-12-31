@@ -24,7 +24,9 @@ function show(text: string, bad: boolean, action?: Toast['action']) {
 /** A short message at the bottom of the screen: `toast.ok('Saved')`. */
 export const toast = {
   ok: (text: string, action?: Toast['action']) => show(text, false, action),
-  bad: (error: unknown) => show(error instanceof Error ? error.message : String(error), true)
+  bad: (error: unknown) => show(error instanceof Error ? error.message : String(error), true),
+  /** What went wrong before does not matter any more. */
+  clear: () => publish([])
 };
 
 const NONE: Toast[] = [];

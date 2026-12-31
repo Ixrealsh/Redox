@@ -122,6 +122,9 @@ export async function createAdminOrder(request: Request, by: Actor, expectedTota
     const picked = input.offerId ? await offerById(input.offerId, draft.offerLines, { phone: input.customerPhone, fee: delivery.fee }) : null;
     if (picked && 'error' in picked) return NextResponse.json({ error: picked.error, code: 'discount_changed' }, { status: 409 });
     const offer = picked?.offer;
+    if (offer && input.expectedDiscount !== undefined && Math.round(input.expectedDiscount * 100) !== Math.round(offer.off * 100)) {
+      return NextResponse.json({ error: `“${offer.name}” was just changed. Now it is GH₵${offer.off.toFixed(2)} off. Check the total, then save again.`, code: 'discount_changed', stillOn: true }, { status: 409 });
+    }
     const discount = offer ? offer.off : resolveDiscount(billBeforeDiscount, input.discountType, input.discountValue);
     const grandTotal = Math.round((billBeforeDiscount - discount) * 100) / 100;
     if (expectedTotal !== undefined && Math.round(expectedTotal * 100) !== Math.round(grandTotal * 100)) {

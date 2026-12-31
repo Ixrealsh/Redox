@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { CheckIcon, PlusIcon, SearchIcon, TrashIcon, TruckIcon } from '@/components/ui/Icons';
-import { applyRule, cleanCode, discountLabel, discountProblem, discountWarnings, discountWords, isOn, kindWords, MAX_STEPS, money, type DiscountFields, type DiscountGive, type DiscountRule } from '@/lib/discounts';
+import { applyRule, cleanCode, discountLabel, discountProblem, discountWarnings, discountWords, isOn, kindWords, MAX_STEPS, money, perPiece, type DiscountFields, type DiscountGive, type DiscountRule } from '@/lib/discounts';
 import type { PastCheck } from '@/lib/discounts-db';
 import { KIND_LABELS, type ProductKind } from '@/lib/product-display';
 import { call } from '../../_ui/call';
@@ -19,7 +19,7 @@ const KINDS: Array<[give: DiscountGive, label: string, icon: typeof GiftIcon | t
 type Need = 'nothing' | 'spend' | 'pieces';
 /** What is typed, as it is typed. It becomes a discount only when it is read. */
 interface Draft {
-  name: string; named: boolean; give: DiscountGive; need: Need; steps: Array<{ min: string; value: string }>; buy: string; free: string;
+  name: string; named: boolean; give: DiscountGive; /** Cedis off every piece, not once for the order. */ each: boolean; need: Need; /** The form chose this need itself, so it may take it back. */ forced: boolean; steps: Array<{ min: string; value: string }>; buy: string; free: string;
   on: DiscountRule['on']; types: ProductKind[]; products: string[]; most: string; wholesaleToo: boolean;
   withCode: boolean; code: string; starts: string; ends: string; uses: string; once: boolean; newOnly: boolean;
 }
@@ -33,23 +33,32 @@ const digits = (value: string) => value.replace(/\D/g, '').slice(0, 7);
 const cash = (value: string) => value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1').slice(0, 9);
 
 const toDraft = ({ name, rule, code, startsAt, endsAt, maxUses, once, newOnly }: DiscountFields): Draft => ({
-  name, named: Boolean(name), give: rule.give, need: !rule.steps.some((step) => step.min > 0) ? 'nothing' : rule.by, steps: rule.steps.length ? rule.steps.map((step) => ({ min: text(step.min), value: text(step.value) })) : [{ min: '', value: '10' }],
+  name, named: Boolean(name) && name !== discountLabel(rule), give: rule.give, each: rule.give !== 'amount' || perPiece(rule), forced: false,
+  // Once per order always asks for something, even if that is one piece.
+  need: rule.steps.some((step) => step.min > 0) ? rule.by : rule.give === 'amount' && !rule.each ? 'pieces' : 'nothing',
+  steps: rule.steps.length ? rule.steps.map((step) => ({ min: text(step.min) || (rule.give === 'amount' && !rule.each ? '1' : ''), value: text(step.value) })) : [{ min: '', value: '10' }],
   buy: text(rule.buy), free: text(rule.free), on: rule.on, types: rule.types, products: rule.products, most: text(rule.most), wholesaleToo: rule.wholesaleToo,
   withCode: code !== null, code: code ?? '', starts: local(startsAt), ends: local(endsAt), uses: text(maxUses), once, newOnly
 });
 
+/** Once per order is its own limit already. Everything that grows with the bag can have one. */
+const hasMost = ({ give, each }: Pick<Draft, 'give' | 'each'>) => give === 'percent' || give === 'gift' || (give === 'amount' && each);
+
 function toFields(draft: Draft): DiscountFields {
   const rule: DiscountRule = {
-    give: draft.give, by: draft.need === 'pieces' ? 'pieces' : 'spend',
+    give: draft.give, each: draft.give === 'amount' && draft.each, by: draft.need === 'pieces' ? 'pieces' : 'spend',
     steps: draft.give === 'gift' ? [] : (draft.need === 'nothing' ? draft.steps.slice(0, 1) : draft.steps).map((step) => ({ min: draft.need === 'nothing' ? 0 : number(step.min), value: number(step.value) })),
     buy: number(draft.buy), free: number(draft.free), on: draft.on, types: draft.on === 'types' ? draft.types : [], products: draft.on === 'products' ? draft.products : [],
-    most: draft.most.trim() && (draft.give === 'percent' || draft.give === 'gift') ? number(draft.most) : null, wholesaleToo: draft.wholesaleToo
+    most: draft.most.trim() && hasMost(draft) ? number(draft.most) : null, wholesaleToo: draft.wholesaleToo
   };
   return { name: (draft.named ? draft.name : discountLabel(rule)).trim(), rule, code: draft.withCode ? cleanCode(draft.code) : null, startsAt: iso(draft.starts), endsAt: iso(draft.ends), maxUses: draft.uses.trim() ? number(draft.uses) : null, once: draft.once, newOnly: draft.newOnly };
 }
 
 const endOf = (from: string, days: number | 'month') => {
-  const day = from ? new Date(`${from}:00.000Z`) : new Date();
+  const now = new Date();
+  const start = from ? new Date(`${from}:00.000Z`) : now;
+  // On one that runs already, a week is a week from today.
+  const day = start > now ? start : now;
   if (days === 'month') day.setUTCMonth(day.getUTCMonth() + 1, 0);
   else day.setUTCDate(day.getUTCDate() + days);
   return `${day.toISOString().slice(0, 10)}T23:59`;
@@ -65,18 +74,24 @@ function example(rule: DiscountRule, products: PickProduct[], usual: number): st
   const price = [...mine].sort((a, b) => a.price - b.price)[Math.floor(mine.length / 2)]!.price;
   const piece = { slug: mine[0]!.slug, kind: mine[0]!.kind };
   const min = rule.steps[0]?.min ?? 0;
-  const quantity = rule.give === 'gift' ? rule.buy + rule.free : rule.by === 'pieces' ? Math.max(1, min) : 1;
-  const each = rule.give === 'gift' || rule.by === 'pieces' ? price : Math.max(min, usual || price);
+  const every = perPiece(rule);
+  // Two pieces or more, so it is plain that each of them gets it.
+  const quantity = rule.give === 'gift' ? rule.buy + rule.free : every ? Math.max(2, rule.by === 'pieces' ? min : Math.ceil(min / price)) : rule.by === 'pieces' ? Math.max(1, min) : 1;
+  const each = every || rule.give === 'gift' || rule.by === 'pieces' ? price : Math.max(min, usual || price);
   const total = each * quantity;
   const applied = applyRule(rule, [{ ...piece, price: each, unitPrice: each, quantity }], 40);
   if (!applied.off) return null;
   const what = quantity > 1 ? `${quantity} pieces of ${money(each)}` : `An order of ${money(total)}`;
-  return rule.give === 'delivery' ? `${what} with GH₵40 delivery: they pay ${money(40 - applied.off)} for the delivery.` : `${what}: they pay ${money(Math.round((total - applied.off) * 100) / 100)} instead of ${money(total)}.`;
+  return rule.give === 'delivery' ? `${what} with GH₵40 delivery: they pay ${money(40 - applied.off)} for the delivery.` : `${what}: they pay ${money(Math.round((total - applied.off) * 100) / 100)} instead of ${money(total)}.${every ? ` That is ${money(applied.off)} off.` : ''}`;
 }
 
-export function DiscountForm({ id, start, products, usual, others }: { /** None while it is new. */ id?: number; start: DiscountFields; products: PickProduct[]; /** What the shop's usual order is worth. */ usual: number; /** Others that come off by themselves, now or soon. */ others: string[] }) {
+export function DiscountForm({ id, uses = 0, start, products, usual, others }: { /** None while it is new. */ id?: number; /** Orders that used it already. */ uses?: number; start: DiscountFields; products: PickProduct[]; /** What the shop's usual order is worth. */ usual: number; /** Others that come off by themselves, now or soon. */ others: string[] }) {
   const router = useRouter();
   const [draft, setDraft] = useState(() => toDraft(start));
+  const [first] = useState(() => JSON.stringify(toFields(draft)));
+  // What was typed for another kind waits here, so looking around never loses it.
+  const [kinds, setKinds] = useState<Partial<Record<DiscountGive, Pick<Draft, 'need' | 'forced' | 'steps'>>>>({});
+  const [mins, setMins] = useState<Partial<Record<Need, Draft['steps']>>>({});
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [asked, setAsked] = useState(false);
@@ -86,11 +101,14 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
 
   const fields = useMemo(() => toFields(draft), [draft]);
   const { rule } = fields;
+  const changed = JSON.stringify(fields) !== first;
   const problem = discountProblem(fields);
   const ruleGood = !discountProblem({ ...fields, name: 'Any name', code: null, startsAt: null, endsAt: null, maxUses: null });
   const types = (Object.keys(KIND_LABELS) as ProductKind[]).map((type) => [type, products.filter((product) => product.kind === type).length] as const).filter(([, count]) => count > 0);
   const bulk = products.some((product) => product.bulk);
-  const warnings = ruleGood ? discountWarnings(fields) : [];
+  const top = rule.steps.at(-1)?.value ?? 0;
+  const cheapest = products.filter((product) => isOn(rule, product)).sort((a, b) => a.price - b.price)[0];
+  const warnings = !ruleGood ? [] : [...(id && fields.maxUses !== null && uses >= fields.maxUses ? [`${uses === 1 ? 'One order' : `${uses.toLocaleString('en-GH')} orders`} used it already, so it is over as soon as you save. Allow more orders to keep it running.`] : []), ...(perPiece(rule) && cheapest && top > cheapest.price / 2 ? [`${money(top)} is more than half the price of ${cheapest.name} (${money(cheapest.price)}), and it comes off every piece.`] : []), ...discountWarnings(fields)];
   const shown = ruleGood ? example(rule, products, usual) : null;
 
   // Tried on real orders while it is being made, a moment after the last change.
@@ -106,15 +124,33 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
 
   const kind = (give: DiscountGive) => {
     if (give === draft.give) return;
+    setKinds((all) => ({ ...all, [draft.give]: { need: draft.need, forced: draft.forced, steps: draft.steps } }));
+    setMins({});
+    const before = kinds[give];
+    if (before) return set({ give, ...before });
     const first = draft.steps[0]!;
-    const need: Need = give === 'amount' && draft.need === 'nothing' ? 'spend' : draft.need;
+    const need: Need = give === 'amount' && !draft.each && draft.need === 'nothing' ? 'spend' : draft.need;
     const min = first.min || String(Math.ceil((usual || 200) / 10) * 10);
-    set({ give, need, steps: give === 'gift' ? draft.steps : [{ min: need === 'nothing' ? '' : min, value: give === 'percent' ? '10' : give === 'amount' ? '30' : '' }] });
+    set({ give, need, forced: false, steps: give === 'gift' ? draft.steps : [{ min: need === 'nothing' ? '' : min, value: give === 'percent' ? '10' : give === 'amount' ? '5' : '' }] });
   };
-  const needs = (need: Need) => {
-    if (need === draft.need) return;
-    const first = { min: need === 'pieces' ? '3' : need === 'spend' ? String(Math.ceil((usual || 200) / 10) * 10) : '', value: draft.steps[0]!.value };
-    set({ need, steps: [first] });
+  const count = (each: boolean) => {
+    if (each === draft.each) return;
+    // Once per order always asks for something first. Back to every piece, that goes away again.
+    if (!each && draft.need === 'nothing') needs('spend', { each, forced: true });
+    else if (each && draft.forced) needs('nothing', { each });
+    else set({ each });
+  };
+  /** The steps for another need: as they were typed before, with the money that is on the screen now. */
+  const stepsFor = (need: Need): Draft['steps'] => {
+    const { value } = draft.steps[0]!;
+    const before = mins[need];
+    if (before) return before.length > 1 ? before : [{ ...before[0]!, value }];
+    return [{ min: need === 'pieces' ? '3' : need === 'spend' ? String(Math.ceil((usual || 200) / 10) * 10) : '', value }];
+  };
+  const needs = (need: Need, more: Partial<Draft> = {}) => {
+    if (need === draft.need) return set(more);
+    setMins((all) => ({ ...all, [draft.need]: draft.steps }));
+    set({ need, forced: false, steps: stepsFor(need), ...more });
   };
   const addStep = () => {
     const last = draft.steps.at(-1)!;
@@ -139,16 +175,25 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
 
   const check = past?.check;
   const share = check?.orders ? check.got / check.orders : 0;
-  const gets = draft.give === 'percent' ? 'They get off' : draft.give === 'amount' ? 'They get off' : 'It pays at most';
+  const gets = draft.give === 'percent' ? 'They get off' : draft.give === 'amount' ? (draft.each ? 'Off each piece' : 'Off the order') : 'It pays at most';
+  const sample = number(draft.steps[0]!.value) || 5;
 
   return (
     <>
-      <div className={ui.two}>
+      <div className={ui.two} data-unsaved={id && changed ? '' : undefined}>
         <div className={ui.stack}>
           <Block title="What do they get?" tour="discount-kind">
             <div aria-label="What do they get" className={styles.kinds} role="radiogroup">
               {KINDS.map(([give, label, Icon]) => <button aria-checked={draft.give === give} className={cx(styles.kind, draft.give === give && styles.kindOn)} key={give} onClick={() => kind(give)} role="radio" type="button">{Icon ? <Icon size={22} /> : <span style={{ fontSize: 19, lineHeight: '22px' }}>₵</span>}{label}</button>)}
             </div>
+            {draft.give === 'amount' && (
+              <div className={styles.under}>
+                <p className={ui.label} id="count-by">What does the {money(sample)} come off?</p>
+                <div aria-labelledby="count-by" className={styles.ways} role="radiogroup">
+                  {([[true, 'Every piece', sample * 2], [false, 'The order, once', sample]] as const).map(([each, label, off]) => <button aria-checked={draft.each === each} className={styles.way} key={label} onClick={() => count(each)} role="radio" type="button"><b>{label}</b><span>Buy 2: {money(off)} off</span></button>)}
+                </div>
+              </div>
+            )}
           </Block>
 
           <Block title={draft.give === 'gift' ? 'How many?' : 'What do they have to buy?'} tour="discount-need">
@@ -160,7 +205,7 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
             ) : (
               <>
                 <div aria-label="What do they have to buy" className={ui.segments} role="radiogroup">
-                  {([['nothing', 'Anything'], ['spend', 'Spend an amount'], ['pieces', 'Buy some pieces']] as const).filter(([need]) => need !== 'nothing' || draft.give !== 'amount').map(([need, label]) => <button aria-checked={draft.need === need} className={cx(ui.segment, draft.need === need && ui.segmentOn)} key={need} onClick={() => needs(need)} role="radio" type="button">{label}</button>)}
+                  {([['nothing', 'Anything'], ['spend', 'Spend an amount'], ['pieces', 'Buy some pieces']] as const).filter(([need]) => need !== 'nothing' || draft.give !== 'amount' || draft.each).map(([need, label]) => <button aria-checked={draft.need === need} className={cx(ui.segment, draft.need === need && ui.segmentOn)} key={need} onClick={() => needs(need)} role="radio" type="button">{label}</button>)}
                 </div>
                 <div className={styles.steps}>
                   {(draft.need === 'nothing' ? draft.steps.slice(0, 1) : draft.steps).map((step, index) => (
@@ -218,7 +263,7 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
               </div>
               <div className={ui.pair}>
                 <Field help="Empty: no limit." id="uses" label="How many orders can use it"><input className={ui.input} id="uses" inputMode="numeric" onChange={(event) => set({ uses: digits(event.target.value) })} placeholder="No limit" value={draft.uses} /></Field>
-                {(draft.give === 'percent' || draft.give === 'gift') && <Field help="Keeps one very big order from costing too much." id="most" label="Most it takes off one order"><span className={cx(styles.unit, styles.unitBefore)}><input className={ui.input} id="most" inputMode="decimal" onChange={(event) => set({ most: cash(event.target.value) })} placeholder="No limit" value={draft.most} /><i>GH₵</i></span></Field>}
+                {hasMost(draft) && <Field help="Keeps one very big order from costing too much." id="most" label="Most it takes off one order"><span className={cx(styles.unit, styles.unitBefore)}><input className={ui.input} id="most" inputMode="decimal" onChange={(event) => set({ most: cash(event.target.value) })} placeholder="No limit" value={draft.most} /><i>GH₵</i></span></Field>}
               </div>
               <div>
                 <button aria-checked={draft.once} className={ui.switchRow} onClick={() => set({ once: !draft.once })} role="switch" type="button"><span className={ui.switchText}><b>Once for each customer</b><small>Goes by their phone number.</small></span><span className={ui.switch} /></button>
@@ -278,7 +323,7 @@ export function DiscountForm({ id, start, products, usual, others }: { /** None 
 
       <div className={ui.saveBar} data-bar>
         <div>
-          <p>{asked && problem ? <span className={ui.wrong}>{problem}</span> : ruleGood ? fields.name : 'Almost there'}</p>
+          <p>{asked && problem ? <span className={ui.wrong}>{problem}</span> : id && changed ? 'Not saved yet' : ruleGood ? fields.name : 'Almost there'}</p>
           <button className={cx(ui.btn, ui.main)} disabled={saving} onClick={() => void save()} type="button">{saving ? 'Saving…' : id ? 'Save' : draft.starts && new Date(iso(draft.starts)!) > new Date() ? 'Save' : 'Start it'}</button>
         </div>
       </div>

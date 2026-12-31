@@ -144,6 +144,8 @@ const adminOrderBaseSchema = z.object({
   discountValue: z.number().nonnegative().max(1_000_000).optional(),
   /** A discount from the admin (lib/discounts.ts), instead of one typed in by hand. */
   offerId: z.number().int().positive().optional(),
+  /** What the seller saw come off, when it is one of the running discounts. */
+  expectedDiscount: z.number().finite().min(0).max(1_000_000).optional(),
 
   /** Sells a variant the catalogue believes is sold out. */
   allowOutOfStock: z.boolean().optional(),
